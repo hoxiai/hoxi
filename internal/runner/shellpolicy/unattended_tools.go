@@ -35,21 +35,88 @@ var (
 		"show-index", "get-tar-commit-id", "mailinfo", "mailsplit", "merge-index", "replay", "unpack-file")
 )
 
+// Global flags that consume the following word as their value before a tool's
+// subcommand. Keeping exact arity avoids mistaking flag values (such as
+// `pnpm --filter publish build` or `npm --prefix "$DIR" run build`) for the
+// subcommand while still catching `npm --prefix sub publish`.
+var toolGlobalValueFlags = map[string]map[string]bool{
+	"npm":       setOf("--prefix", "-C", "--userconfig", "--globalconfig", "--cache", "--registry", "--workspace", "-w", "--loglevel"),
+	"pnpm":      setOf("--dir", "-C", "--filter", "-F", "--filter-prod", "--config", "--store-dir", "--loglevel", "--reporter"),
+	"yarn":      setOf("--cwd", "--registry", "--cache-folder", "--modules-folder"),
+	"bun":       setOf("--cwd", "-c", "--config", "--env-file"),
+	"cargo":     setOf("--manifest-path", "--target-dir", "--color", "--config", "-Z", "-C"),
+	"gh":        setOf("-R", "--repo", "--hostname"),
+	"docker":    setOf("-H", "--host", "--context", "-c", "--config", "-l", "--log-level", "--tlscacert", "--tlscert", "--tlskey"),
+	"terraform": setOf("-chdir"),
+	"kubectl":   setOf("-n", "--namespace", "--context", "--kubeconfig", "--cluster", "--user", "-s", "--server", "--token", "--as", "--as-group", "--as-uid", "--cache-dir", "--certificate-authority", "--client-certificate", "--client-key", "--request-timeout", "-v", "--v"),
+	"helm":      setOf("-n", "--namespace", "--kube-context", "--kubeconfig", "--kube-apiserver", "--kube-as-user", "--kube-as-group", "--kube-ca-file", "--kube-token", "--registry-config", "--repository-cache", "--repository-config"),
+	"security":  setOf("-p"),
+	"aws":       setOf("--profile", "--region", "--output", "--endpoint-url", "--ca-bundle", "--cli-connect-timeout", "--cli-read-timeout"),
+	"gcloud":    setOf("--project", "--account", "--configuration", "--impersonate-service-account", "--format", "--verbosity"),
+	"az":        setOf("--subscription", "-o", "--output", "--query"),
+}
+
+func firstNonFlagString(args []string) (string, []string, bool) {
+	for i, a := range args {
+		if a == "--" {
+			return "", nil, false
+		}
+		if strings.HasPrefix(a, "-") {
+			continue
+		}
+		return a, args[i+1:], true
+	}
+	return "", nil, false
+}
+
+func toolSubcommandStrings(base string, args []string) (string, []string, bool) {
+	valFlags := toolGlobalValueFlags[base]
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			return "", nil, false
+		}
+		if base == "cargo" && strings.HasPrefix(a, "+") {
+			continue
+		}
+		if strings.HasPrefix(a, "-") {
+			if valFlags[a] {
+				i++
+			}
+			continue
+		}
+		return a, args[i+1:], true
+	}
+	return "", nil, false
+}
+
 // unattendedToolCategory judges tools whose subcommand decides what they
 // change: a subcommand built at run time is refused.
 func unattendedToolCategory(base string, args []uWord, depth int, ctx *unattendedCtx) string {
 	if base == "git" {
 		return unattendedGitCategory(args, depth, ctx)
 	}
+	valFlags := toolGlobalValueFlags[base]
 	idx := -1
-	for i, a := range args {
-		if a.dynamic && !strings.HasPrefix(a.text, "-") {
-			return unattendedCategoryDynamic
-		}
-		if !strings.HasPrefix(a.text, "-") {
-			idx = i
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a.text == "--" && !a.dynamic {
 			break
 		}
+		if base == "cargo" && !a.dynamic && strings.HasPrefix(a.text, "+") {
+			continue
+		}
+		if strings.HasPrefix(a.text, "-") {
+			if !a.dynamic && valFlags[a.text] {
+				i++
+			}
+			continue
+		}
+		if a.dynamic {
+			return unattendedCategoryDynamic
+		}
+		idx = i
+		break
 	}
 	if idx < 0 {
 		return ""
@@ -64,6 +131,20 @@ func unattendedToolCategory(base string, args []uWord, depth int, ctx *unattende
 	case "npm", "pnpm", "yarn", "bun":
 		if len(sub) >= 3 && strings.HasPrefix("publish", sub) {
 			return unattendedCategoryPublish // npm resolves `npm publ` to publish
+		}
+		if base == "yarn" && sub == "npm" {
+			for _, w := range rest {
+				if strings.HasPrefix(w.text, "-") {
+					continue
+				}
+				if w.dynamic {
+					return unattendedCategoryDynamic
+				}
+				if len(w.text) >= 3 && strings.HasPrefix("publish", w.text) {
+					return unattendedCategoryPublish
+				}
+				break
+			}
 		}
 	case "gh":
 		if len(rest) > 0 && rest[0].dynamic {

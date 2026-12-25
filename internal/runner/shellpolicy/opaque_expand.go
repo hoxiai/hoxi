@@ -745,3 +745,25 @@ func isSafeShellScriptSegmentIn(base string, rawArgs []string, piped, allowFileS
 	}
 	return true
 }
+
+// constEscapesAndChain reports whether a variable assigned after `&&` at
+// assignIdx is referenced (or could be referenced by an unparseable expansion)
+// in any segment after the unbroken `&&` chain ends.
+func constEscapesAndChain(command string, segs []constSeg, assignIdx int, name string) bool {
+	chainEnd := assignIdx
+	for chainEnd+1 < len(segs) && segs[chainEnd].next == sepAnd && segs[chainEnd+1].before == sepAnd {
+		chainEnd++
+	}
+	for j := chainEnd + 1; j < len(segs); j++ {
+		names, ok := shellExpansionNames(segs[j].text(command))
+		if !ok {
+			return true
+		}
+		for _, n := range names {
+			if n == name {
+				return true
+			}
+		}
+	}
+	return false
+}

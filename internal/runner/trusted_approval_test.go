@@ -147,4 +147,22 @@ func TestMCPServerScopedSessionGrant(t *testing.T) {
 	if len(grants) != 1 || grants[0].Pattern != "mcp_call_tool (demo)" {
 		t.Fatalf("unexpected MCP grants list: %+v", grants)
 	}
+
+	// Antigravity call_mcp_tool and Claude Code mcp__<server>__<tool> share server-scoped grants,
+	// while built-in hoxi-browser never gets a blanket server-wide MCP grant.
+	if got := hookToolGrantKey("call_mcp_tool", map[string]interface{}{"ServerName": "github", "ToolName": "list_issues"}); got != "tool:call_mcp_tool:server:github" {
+		t.Fatalf("unexpected call_mcp_tool grant key: %q", got)
+	}
+	if got := hookToolGrantKey("mcp__github__list_issues", nil); got != "tool:mcp:server:github" {
+		t.Fatalf("unexpected Claude MCP grant key: %q", got)
+	}
+	if got := hookToolGrantKey("mcp__github__get_issue", nil); got != "tool:mcp:server:github" {
+		t.Fatalf("expected same server grant key for second github MCP tool, got: %q", got)
+	}
+	if got := mcpServerGrantName("call_mcp_tool", map[string]interface{}{"ServerName": "hoxi-browser", "ToolName": "hoxi_browser"}); got != "" {
+		t.Fatalf("hoxi-browser must not get a blanket MCP server grant, got: %q", got)
+	}
+	if got := mcpServerGrantName("mcp__hoxi-browser__hoxi_browser", nil); got != "" {
+		t.Fatalf("mcp__hoxi-browser must not get a blanket MCP server grant, got: %q", got)
+	}
 }

@@ -6,6 +6,7 @@ import { isSecretPath } from "./external-path-risk.js";
 import { unwrapCommandPrefixes as unwrapPrefixes } from "./command-wrappers.js";
 import {
   commandRebindsTMPDIR,
+  constEscapesAndChain,
   constSegmentsHaveSecret,
   containsMktempPlaceholder,
   isFilterFlagBraceList,
@@ -469,7 +470,8 @@ function constBindings(command, segs) {
     bound.delete(name);
   };
   const usedBefore = new Set();
-  for (const seg of segs) {
+  for (let segIdx = 0; segIdx < segs.length; segIdx++) {
+    const seg = segs[segIdx];
     const text = command.slice(seg.start, seg.end).trim();
     if (isPathPrependExport(text)) continue; // PATH stays unbound (constBindings in opaque_constants.go)
     const insideLoop = indexInside(seg.start, loops) || indexInside(seg.start, subshells);
@@ -485,7 +487,9 @@ function constBindings(command, segs) {
       else invalid.add(assign.name);
       continue;
     }
-    const uncertain = seg.before === "&" || seg.before === "|" || seg.before === "p" || seg.before === "b" || seg.next === "p";
+    const uncertain =
+      seg.before === "|" || seg.before === "p" || seg.before === "b" || seg.next === "p" ||
+      (seg.before === "&" && constEscapesAndChain(command, segs, segIdx, assign.name, shellExpansionNames));
     if (!assign || uncertain || usedBefore.has(assign.name) || HARMLESS_ENV_VARS.has(assign.name) || invalid.has(assign.name) || poisoned.has(assign.name) || bound.has(assign.name)) {
       poison(assign.name);
       continue;
@@ -643,7 +647,8 @@ function replaceValueSubAssignments(command, segs, bound) {
   }
   let out = "";
   let prev = 0;
-  for (const seg of segs) {
+  for (let segIdx = 0; segIdx < segs.length; segIdx++) {
+    const seg = segs[segIdx];
     const text = command.slice(seg.start, seg.end).trim();
     const assign = pureAssignment(text);
     const v = assign ? bound.get(assign.name) : null;

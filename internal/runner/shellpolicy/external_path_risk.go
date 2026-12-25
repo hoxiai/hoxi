@@ -256,7 +256,7 @@ func isProtectedShellReadPath(p string) bool {
 	slash := stripWorktreePrefix(rawSlash)
 	if isRoutineHoxiSubpath(slash) || isProjectHoxiScratchPath(p) ||
 		isProjectHoxiBareDir(p) || isProjectHoxiScratchReadPath(p) ||
-		isProjectHoxiMemorySessionReadPath(p) || isProjectClaudeConfigReadPath(p) {
+		isProjectHoxiMemorySessionReadPath(p) || isProjectHoxiDocReadPath(p) || isProjectClaudeConfigReadPath(p) {
 		return false
 	}
 	return isProtectedRelPath(p)
@@ -303,7 +303,7 @@ func isSensitiveExternalPathWith(rawPath string, checkProtected bool) bool {
 		if isRoutineHoxiSubpath(slash) || isProjectHoxiScratchPath(cand) {
 			continue
 		}
-		if !checkProtected && (isProjectHoxiBareDir(cand) || isProjectHoxiScratchReadPath(cand) || isProjectHoxiMemorySessionReadPath(cand) || isProjectClaudeConfigReadPath(cand)) {
+		if !checkProtected && (isProjectHoxiBareDir(cand) || isProjectHoxiScratchReadPath(cand) || isProjectHoxiMemorySessionReadPath(cand) || isProjectHoxiDocReadPath(cand) || isProjectClaudeConfigReadPath(cand)) {
 			continue
 		}
 		if checkProtected && isProtectedRelPath(cand) {
@@ -370,7 +370,7 @@ func isSecretFilePathLexical(p string) bool {
 	}
 	if isRoutineHoxiSubpath(slash) || isProjectHoxiScratchPath(p) ||
 		isProjectHoxiBareDir(p) || isProjectHoxiScratchReadPath(p) ||
-		isProjectHoxiMemorySessionReadPath(p) || isProjectClaudeConfigReadPath(p) {
+		isProjectHoxiMemorySessionReadPath(p) || isProjectHoxiDocReadPath(p) || isProjectClaudeConfigReadPath(p) {
 		return false
 	}
 	norm := "/" + strings.TrimLeft(slash, "/") + "/"

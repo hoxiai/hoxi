@@ -49,6 +49,67 @@ const (
 
 var caseLeadingIntroKeywords = setOf("{", "!", "if", "then", "else", "elif", "do", "while", "until", "time", "coproc", "noglob")
 
+// arithCloseIndex returns the index of the first `)` in a balanced `$((...))`
+// closing `))` starting after `$((`, or -1 if malformed or actually a subshell
+// inside `$(...)` like `$((cmd); cmd2)`.
+func arithCloseIndex(s string, start int) int {
+	var subDQ []bool
+	var quote byte
+	for i := start; i < len(s); i++ {
+		c := s[i]
+		if quote == '\'' {
+			if c == '\'' {
+				quote = 0
+			}
+			continue
+		}
+		if c == '\\' && i+1 < len(s) {
+			i++
+			continue
+		}
+		if quote == '"' {
+			if c == '"' {
+				quote = 0
+			} else if c == '$' && i+1 < len(s) && s[i+1] == '(' {
+				subDQ = append(subDQ, true)
+				quote = 0
+				i++
+			} else if c == '`' {
+				end := strings.IndexByte(s[i+1:], '`')
+				if end < 0 {
+					return -1
+				}
+				i += end + 1
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"':
+			quote = c
+		case '`':
+			end := strings.IndexByte(s[i+1:], '`')
+			if end < 0 {
+				return -1
+			}
+			i += end + 1
+		case '(':
+			subDQ = append(subDQ, false)
+		case ')':
+			if len(subDQ) > 0 {
+				if subDQ[len(subDQ)-1] {
+					quote = '"'
+				}
+				subDQ = subDQ[:len(subDQ)-1]
+			} else if i+1 < len(s) && s[i+1] == ')' {
+				return i
+			} else {
+				return -1
+			}
+		}
+	}
+	return -1
+}
+
 // splitTrustedCommandSegments performs a single-pass split of a shell command
 // into executable segments for trusted-mode structural checks (glob command
 // words, cd tracking, destructive targets, shell/ssh inspection), tracking
@@ -177,16 +238,21 @@ func splitTrustedCommandSegments(command string) []string {
 		if i+1 < len(s) {
 			next = s[i+1]
 		}
+		inArith := len(subStack) > 0 && subStack[len(subStack)-1].kind == 'a'
 		if quote == '\'' {
 			if c == '\'' {
 				quote = 0
 			}
-			cur.WriteByte(c)
+			if !inArith {
+				cur.WriteByte(c)
+			}
 			continue
 		}
 		if c == '\\' && i+1 < len(s) {
-			cur.WriteByte(c)
-			cur.WriteByte(next)
+			if !inArith {
+				cur.WriteByte(c)
+				cur.WriteByte(next)
+			}
 			i++
 			continue
 		}
@@ -194,8 +260,16 @@ func splitTrustedCommandSegments(command string) []string {
 			switch {
 			case c == '"':
 				quote = 0
-				cur.WriteByte(c)
+				if !inArith {
+					cur.WriteByte(c)
+				}
 			case c == '$' && next == '(':
+				if i+2 < len(s) && s[i+2] == '(' && arithCloseIndex(s, i+3) >= 0 {
+					quote = 0
+					subStack = append(subStack, subFrame{kind: 'a', fromDQ: true})
+					i += 2
+					continue
+				}
 				if topState() == caseStateInPattern {
 					popCase()
 				}
@@ -213,7 +287,44 @@ func splitTrustedCommandSegments(command string) []string {
 				subStack = append(subStack, subFrame{kind: '`', fromDQ: true})
 				atSegStart = true
 			default:
-				cur.WriteByte(c)
+				if !inArith {
+					cur.WriteByte(c)
+				}
+			}
+			continue
+		}
+		if inArith {
+			topA := &subStack[len(subStack)-1]
+			switch {
+			case c == '\'' || c == '"':
+				quote = c
+			case c == '$' && next == '(':
+				if i+2 < len(s) && s[i+2] == '(' && arithCloseIndex(s, i+3) >= 0 {
+					subStack = append(subStack, subFrame{kind: 'a'})
+					i += 2
+				} else {
+					flush()
+					subStack = append(subStack, subFrame{kind: '(', parenDepth: 1})
+					atSegStart = true
+					i++
+				}
+			case c == '`':
+				flush()
+				subStack = append(subStack, subFrame{kind: '`'})
+				atSegStart = true
+			case c == '(':
+				topA.parenDepth++
+			case c == ')':
+				if topA.parenDepth > 0 {
+					topA.parenDepth--
+				} else if next == ')' {
+					fromDQ := topA.fromDQ
+					subStack = subStack[:len(subStack)-1]
+					if fromDQ {
+						quote = '"'
+					}
+					i++
+				}
 			}
 			continue
 		}
@@ -287,10 +398,15 @@ func splitTrustedCommandSegments(command string) []string {
 				subStack = append(subStack, subFrame{kind: '`'})
 				atSegStart = true
 			case c == '$' && next == '(':
-				flush()
-				subStack = append(subStack, subFrame{kind: '(', parenDepth: 1})
-				atSegStart = true
-				i++
+				if i+2 < len(s) && s[i+2] == '(' && arithCloseIndex(s, i+3) >= 0 {
+					subStack = append(subStack, subFrame{kind: 'a'})
+					i += 2
+				} else {
+					flush()
+					subStack = append(subStack, subFrame{kind: '(', parenDepth: 1})
+					atSegStart = true
+					i++
+				}
 			case c == ')':
 				// Pattern closed cleanly; branch body starts after `)`.
 				cur.Reset()
@@ -360,10 +476,15 @@ func splitTrustedCommandSegments(command string) []string {
 			setTopState(caseStateInPattern)
 			atSegStart = true
 		case c == '$' && next == '(':
-			flush()
-			subStack = append(subStack, subFrame{kind: '(', parenDepth: 1})
-			atSegStart = true
-			i++
+			if i+2 < len(s) && s[i+2] == '(' && arithCloseIndex(s, i+3) >= 0 {
+				subStack = append(subStack, subFrame{kind: 'a'})
+				i += 2
+			} else {
+				flush()
+				subStack = append(subStack, subFrame{kind: '(', parenDepth: 1})
+				atSegStart = true
+				i++
+			}
 		case c == '(':
 			if len(subStack) > 0 && subStack[len(subStack)-1].kind == '(' {
 				subStack[len(subStack)-1].parenDepth++

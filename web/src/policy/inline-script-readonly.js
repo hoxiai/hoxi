@@ -77,7 +77,7 @@ export function readOnlyScriptCategory(family, code) {
   if (!openModesOK || MUTATION_RE.test(masked)) return "writes";
   if (SQLITE_MENTION_RE.test(masked) && !hasOnlyReadOnlySQLiteConnect(code)) return "writes";
   if (REACH_RE.test(masked) || DYNAMIC_STRING_RE.test(masked) || !filesOK) return "secret";
-  if (PATHLIB_RE.test(masked) && REPLACE_RE.test(masked)) return "writes";
+  if (!isJS && PATHLIB_RE.test(masked) && REPLACE_RE.test(masked) && hasUnsafePathlibReplace(rawLex.toks, pathVars)) return "writes";
   for (const m of masked.matchAll(OS_ATTR_RE)) {
     if (!OS_READ_ATTRS.has(m[1])) return "writes";
   }
@@ -85,6 +85,80 @@ export function readOnlyScriptCategory(family, code) {
     if (isDisallowedInlineLiteral(raw)) return "secret";
   }
   return "";
+}
+
+const SAFE_PY_STRING_CALLS = new Set([
+  "read_text", "strip", "lstrip", "rstrip", "lower", "upper", "title",
+  "capitalize", "casefold", "swapcase", "decode", "join", "format",
+  "replace", "as_posix", "str", "repr", "dumps", "readline", "read",
+  "sub", "group",
+]);
+const SAFE_PY_STRING_ATTRS = new Set(["name", "stem", "suffix"]);
+const PY_PATH_CLASS_NAMES = new Set(["Path", "PurePath", "PosixPath", "WindowsPath", "PurePosixPath", "PureWindowsPath", "pathlib"]);
+
+function matchingOpenParen(toks, closeIdx) {
+  let depth = 0;
+  for (let i = closeIdx; i >= 0; i--) {
+    if (toks[i].kind === "op") {
+      if (toks[i].val === ")") depth++;
+      else if (toks[i].val === "(") {
+        depth--;
+        if (depth === 0) return i;
+      }
+    }
+  }
+  return -1;
+}
+
+function hasUnsafePathlibReplace(toks, pathVars) {
+  const pathAliases = new Set(pathVars instanceof Map ? pathVars.keys() : Object.keys(pathVars || {}));
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i];
+    if (t.kind === "id" && t.val === "class") return true;
+    if (t.kind === "id" && t.val === "as" && i + 1 < toks.length && toks[i + 1].kind === "id") {
+      pathAliases.add(toks[i + 1].val);
+    }
+    if (t.kind === "id" && i + 2 < toks.length && toks[i + 1].kind === "op" && toks[i + 1].val === "=") {
+      const rhs = toks[i + 2];
+      if (rhs.kind === "id" && (PY_PATH_CLASS_NAMES.has(rhs.val) || pathAliases.has(rhs.val))) {
+        const isStrChain = i + 4 < toks.length && toks[i + 3].kind === "op" && toks[i + 3].val === "." &&
+          toks[i + 4].kind === "id" && (SAFE_PY_STRING_CALLS.has(toks[i + 4].val) || SAFE_PY_STRING_ATTRS.has(toks[i + 4].val));
+        if (!isStrChain) pathAliases.add(t.val);
+      }
+    }
+  }
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i];
+    if (t.kind !== "id" || t.val !== "replace") continue;
+    if (i === 0 || toks[i - 1].kind !== "op" || toks[i - 1].val !== ".") continue;
+    if (i + 1 >= toks.length || toks[i + 1].kind !== "op" || toks[i + 1].val !== "(") return true;
+    const closeIdx = matchingCloseParen(toks, i + 1);
+    if (closeIdx >= toks.length) return true;
+    const args = splitCallArgs(toks.slice(i + 2, closeIdx));
+    if (!args || (args.length !== 2 && args.length !== 3)) return true;
+    for (const arg of args) {
+      if (arg.length === 0 || isKeywordArg(arg)) return true;
+      if (arg[0].kind === "op" && (arg[0].val === "*" || arg[0].val === "**")) return true;
+    }
+    if (i < 2) return true;
+    const recv = toks[i - 2];
+    if (recv.kind === "str") continue;
+    if (recv.kind === "id") {
+      const isAttr = i >= 3 && toks[i - 3].kind === "op" && toks[i - 3].val === ".";
+      if (isAttr) {
+        if (SAFE_PY_STRING_ATTRS.has(recv.val)) continue;
+        return true;
+      }
+      if (PY_PATH_CLASS_NAMES.has(recv.val) || pathAliases.has(recv.val) || /^[A-Z]/.test(recv.val)) return true;
+      continue;
+    }
+    if (recv.kind === "op" && recv.val === ")") {
+      const openIdx = matchingOpenParen(toks, i - 2);
+      if (openIdx > 0 && toks[openIdx - 1].kind === "id" && SAFE_PY_STRING_CALLS.has(toks[openIdx - 1].val)) continue;
+    }
+    return true;
+  }
+  return false;
 }
 
 function maskPrintIdioms(codeMask) {

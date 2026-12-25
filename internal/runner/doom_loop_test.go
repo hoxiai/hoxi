@@ -336,6 +336,26 @@ func TestDoomLoopGuardExemptsComputerAndBrowserReadOnlyPollingAndTripsMutations(
 			t.Fatalf("3rd identical guarded call %s %s must trip doom_loop", tc.tool, tc.input)
 		}
 	}
+
+	// Mutating UI interactions between screenshots reset the non-consecutive counter.
+	shot := json.RawMessage(`{"action":"screenshot","app":"Gemini"}`)
+	click := json.RawMessage(`{"action":"click","windowID":"w1","observationID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","elementID":2}`)
+	typeAct := json.RawMessage(`{"action":"type","windowID":"w1","observationID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","text":"hi"}`)
+	if g.observe("s_gui_flow", "m1", "hoxi_computer", shot) {
+		t.Fatal("1st screenshot should not trip")
+	}
+	if g.observe("s_gui_flow", "m1", "hoxi_computer", click) {
+		t.Fatal("click should not trip")
+	}
+	if g.observe("s_gui_flow", "m1", "hoxi_computer", shot) {
+		t.Fatal("2nd screenshot after click should not trip")
+	}
+	if g.observe("s_gui_flow", "m1", "hoxi_computer", typeAct) {
+		t.Fatal("type should not trip")
+	}
+	if g.observe("s_gui_flow", "m1", "hoxi_computer", shot) {
+		t.Fatal("3rd screenshot after mutating UI actions should not trip doom_loop")
+	}
 }
 
 func TestSubagentDoomLoopAlwaysGrantScopesToParentSurvivesTurnResetAndRevokes(t *testing.T) {

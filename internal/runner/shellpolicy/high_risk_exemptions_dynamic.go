@@ -67,6 +67,26 @@ func classifyDynamicScript(acc *highRiskAccumulator, j trustedJudge, sc *uScript
 }
 
 func classifyDynamicSegment(acc *highRiskAccumulator, j trustedJudge, seg, prev *uSeg, src string, depth int) {
+	if rawWords, _ := unwrapUnattendedWrappers(stripTrustedSegPrefix(seg.words)); len(rawWords) > 0 {
+		checkWords := rawWords
+		if !checkWords[0].dynamic {
+			b := strings.ToLower(filepath.Base(normalizeAbsoluteTool(checkWords[0].text)))
+			if b == "sudo" || b == "doas" {
+				texts := make([]string, len(checkWords))
+				for idx, w := range checkWords {
+					texts[idx] = w.text
+				}
+				rem := unwrapPrivilegePrefix(texts)
+				if len(rem) > 0 && isGlobCommandWord(rem[0]) {
+					acc.floor("glob_command_word")
+					return
+				}
+			} else if isGlobCommandWord(checkWords[0].text) {
+				acc.floor("glob_command_word")
+				return
+			}
+		}
+	}
 	if seg.pipedIn && segPipesIntoShell(seg) && !j.knownPipedScript(prev) {
 		classifyPipedPrev(acc, j, prev)
 	}

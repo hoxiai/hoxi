@@ -134,6 +134,7 @@ func TestSensitiveCredentialPaths(t *testing.T) {
 		filepath.Join(home, "project", "models.json"),
 		filepath.Join(home, ".claude", "settings.json"),
 		filepath.Join(home, ".gemini", "antigravity", "brain", "c1", "plan.md"),
+		filepath.Join(home, ".gemini", "antigravity-cli", "brain", "c1", "plan.md"),
 		filepath.Join(home, ".config", "ghostty", "config"),
 		filepath.Join(home, ".npmrc.d", "x"),
 	}

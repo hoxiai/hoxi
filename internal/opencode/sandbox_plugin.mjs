@@ -94,7 +94,8 @@ const POLLING_TOOLS = new Set([
   "command_status", "agent_status", "agent_wait", "bashoutput", "taskoutput", "taskget", "tasklist",
 ]);
 const MUTATING_UI_ACTIONS = new Set([
-  "click", "type", "navigate", "fill", "press", "key", "drag", "evaluate", "select",
+  "click", "type", "navigate", "back", "forward", "reload", "fill", "press", "key", "drag",
+  "evaluate", "select", "dialog", "upload", "tab_new", "tab_select", "tab_close", "close", "batch",
 ]);
 const DOOM_LOOP_THRESHOLD = 3;
 const MAX_GUARDED_SESSIONS = 256;
@@ -113,6 +114,20 @@ function isScrollToolCall(tool, args) {
   return false;
 }
 
+function hasNonEmptyArgField(args, ...keys) {
+  if (!args || typeof args !== "object") return false;
+  for (const k of keys) {
+    const v = args[k];
+    if (v === undefined || v === null) continue;
+    if (typeof v === "string") {
+      if (v.trim().replace(/^"+|"+$/g, "").trim() !== "") return true;
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 function isPollingToolCall(tool, args) {
   const name = String(tool || "").trim().toLowerCase();
   if (!name || POLLING_TOOLS.has(name)) return true;
@@ -122,6 +137,20 @@ function isPollingToolCall(tool, args) {
   }
   if (name === "manage_subagents") {
     return normalizeAction(args) === "list";
+  }
+  if (name === "hoxi_browser") {
+    const act = normalizeAction(args);
+    return act === "snapshot" || act === "screenshot" || act === "diagnostics" || act === "wait";
+  }
+  if (name === "hoxi_computer") {
+    const act = normalizeAction(args);
+    if (act === "status" || act === "apps" || act === "wait") return true;
+    if (act === "state" || act === "screenshot") {
+      return !hasNonEmptyArgField(args, "app", "App");
+    }
+    if (act === "menu") {
+      return !hasNonEmptyArgField(args, "menuPath", "MenuPath", "menu_path", "app", "App");
+    }
   }
   return false;
 }
@@ -146,7 +175,11 @@ function isMutatingToolCall(tool, args, cleanBashCommand) {
   const name = String(tool || "").trim().toLowerCase();
   if (MUTATING_TOOLS.has(name)) return true;
   if (name === "bash") return isMutatingBashCommand(cleanBashCommand ?? args?.command);
-  if (name === "hoxi_browser" || name === "hoxi_computer") return MUTATING_UI_ACTIONS.has(normalizeAction(args));
+  if (name === "hoxi_browser") return MUTATING_UI_ACTIONS.has(normalizeAction(args));
+  if (name === "hoxi_computer") {
+    const act = normalizeAction(args);
+    return MUTATING_UI_ACTIONS.has(act) || (act === "menu" && hasNonEmptyArgField(args, "menuPath", "MenuPath", "menu_path"));
+  }
   return false;
 }
 

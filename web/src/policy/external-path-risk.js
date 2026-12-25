@@ -12,9 +12,11 @@ import {
   SENSITIVE_PATH_PREFIXES,
   SENSITIVE_WINDOWS_STARTUP_FRAGMENT,
   SENSITIVE_WINDOWS_SYSTEM_PATH_RE,
+  isGlobalClaudeHomePath,
   isGlobalHoxiHomePath,
   isProjectClaudeConfigReadPath,
   isProjectHoxiBareDir,
+  isProjectHoxiDocReadPath,
   isProjectHoxiMemorySessionReadPath,
   isProjectHoxiScratchConstPath,
   isProjectHoxiScratchPath,
@@ -23,9 +25,11 @@ import {
 } from "./hoxi-path-risk.js";
 
 export {
+  isGlobalClaudeHomePath,
   isGlobalHoxiHomePath,
   isProjectClaudeConfigReadPath,
   isProjectHoxiBareDir,
+  isProjectHoxiDocReadPath,
   isProjectHoxiMemorySessionReadPath,
   isProjectHoxiScratchConstPath,
   isProjectHoxiScratchPath,
@@ -36,7 +40,7 @@ export {
 export const READ_PERMISSIONS = new Set(["read", "glob", "grep", "list", "lsp", "todoread"]);
 
 export const EDIT_PERMISSIONS = new Set([
-  "edit", "write", "patch", "multiedit", "apply_patch", "notebookedit", "notebook_edit",
+  "edit", "write", "patch", "multiedit", "multi_edit", "apply_patch", "notebookedit", "notebook_edit",
   "write_to_file", "write_file", "create_file", "edit_file", "replace", "replace_file_content",
   "multi_replace_file_content", "sed_file",
 ]);
@@ -210,6 +214,7 @@ export function isSecretPath(rawPath) {
     isProjectHoxiBareDir(rawPath) ||
     isProjectHoxiScratchReadPath(rawPath) ||
     isProjectHoxiMemorySessionReadPath(rawPath) ||
+    isProjectHoxiDocReadPath(rawPath) ||
     isProjectClaudeConfigReadPath(rawPath)
   ) {
     return false;
@@ -242,7 +247,7 @@ function isSensitiveExternalPathWith(rawPath, checkProtected) {
     const base = slash.slice(slash.lastIndexOf("/") + 1);
     if (SENSITIVE_BASENAMES.has(base) || SENSITIVE_ENV_BASENAME_RE.test(base) || SENSITIVE_KEY_BASENAME_RE.test(base)) return true;
     if (isRoutineHoxiSubpath(slash) || isProjectHoxiScratchPath(cand)) continue;
-    if (!checkProtected && (isProjectHoxiBareDir(cand) || isProjectHoxiScratchReadPath(cand) || isProjectHoxiMemorySessionReadPath(cand) || isProjectClaudeConfigReadPath(cand))) {
+    if (!checkProtected && (isProjectHoxiBareDir(cand) || isProjectHoxiScratchReadPath(cand) || isProjectHoxiMemorySessionReadPath(cand) || isProjectHoxiDocReadPath(cand) || isProjectClaudeConfigReadPath(cand))) {
       continue;
     }
     if (checkProtected && isProtectedPath(cand)) return true;
@@ -292,6 +297,7 @@ export function isProtectedShellReadPath(rawPath) {
     isProjectHoxiBareDir(rawPath) ||
     isProjectHoxiScratchReadPath(rawPath) ||
     isProjectHoxiMemorySessionReadPath(rawPath) ||
+    isProjectHoxiDocReadPath(rawPath) ||
     isProjectClaudeConfigReadPath(rawPath)
   ) {
     return false;
@@ -488,7 +494,7 @@ export const OWN_SESSION_READ_TOOLS = new Set([
   "read", "glob", "grep", "list", "lsp", "todoread", "hoxi_code_index",
   "code_search", "symbol_inspect", "impact_analysis",
   "ls", "notebookread", "notebook_read",
-  "read_file", "read_many_files", "view_file", "list_dir", "list_directory", "find_by_name", "grep_search",
+  "read_file", "read_many_files", "view_file", "view_file_outline", "view_code_item", "list_dir", "list_directory", "find_by_name", "grep_search",
   "search_file_content", "read_resource", "list_resources", "read_browser_page", "browser_get_dom",
   "browser_get_network_request", "browser_list_network_requests", "list_browser_pages",
   "capture_browser_console_logs", "capture_browser_screenshot", "list_permissions", "list_plugin_accounts",
@@ -588,7 +594,7 @@ function extractAttachedOutRedirectTarget(word) {
   return word.slice(i);
 }
 
-export function hasProtectedHoxiShellWrite(command, splitCommandChain, shellWords) {
+export function hasProtectedHoxiShellWrite(command, splitCommandChain, shellWords, resolveCopyTargets = null) {
   if (typeof command !== "string" || !command.toLowerCase().includes(".hoxi")) return false;
   for (const seg of splitCommandChain(command)) {
     let words = shellWords(seg);
@@ -622,8 +628,13 @@ export function hasProtectedHoxiShellWrite(command, splitCommandChain, shellWord
     }
     if (isRecursiveBareHoxiTraversal(base, cmdWords.slice(1))) return true;
     if (!isWriteCmd) continue;
-    for (let i = 1; i < cmdWords.length; i++) {
-      if (isProtectedHoxiWriteCandidate(cmdWords[i])) return true;
+    let targets = cmdWords.slice(1);
+    if ((base === "cp" || base === "rsync") && typeof resolveCopyTargets === "function") {
+      const parsed = resolveCopyTargets(base, targets);
+      if (parsed) targets = parsed;
+    }
+    for (const a of targets) {
+      if (isProtectedHoxiWriteCandidate(a)) return true;
     }
   }
   return false;

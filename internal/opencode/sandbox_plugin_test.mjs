@@ -380,13 +380,35 @@ test("sandbox plugin", async (t) => {
       { args: { filePath: targetFile } }
     );
 
-    // 5. Repeated scroll actions with identical parameters move the viewport and must not be rejected.
+    // 5. Repeated scroll and read-only GUI/browser polling calls must not be rejected,
+    // while repeated identical app-switching screenshots still trip doom_loop.
     for (let i = 1; i <= 5; i++) {
       await hooks["tool.execute.before"](
         { tool: "hoxi_computer", sessionID: "ses_scroll", callID: `sc_${i}` },
         { args: { action: "scroll", direction: "down", amount: 500 } }
       );
+      await hooks["tool.execute.before"](
+        { tool: "hoxi_browser", sessionID: "ses_poll_gui", callID: `br_${i}` },
+        { args: { action: "snapshot" } }
+      );
+      await hooks["tool.execute.before"](
+        { tool: "hoxi_computer", sessionID: "ses_poll_gui", callID: `cp_${i}` },
+        { args: { action: "status" } }
+      );
     }
+    for (let i = 1; i <= 2; i++) {
+      await hooks["tool.execute.before"](
+        { tool: "hoxi_computer", sessionID: "ses_app_switch", callID: `sw_${i}` },
+        { args: { action: "screenshot", app: "Gemini" } }
+      );
+    }
+    await assert.rejects(
+      hooks["tool.execute.before"](
+        { tool: "hoxi_computer", sessionID: "ses_app_switch", callID: "sw_3" },
+        { args: { action: "screenshot", app: "Gemini" } }
+      ),
+      /repeated tool call/i
+    );
 
     // 6. A new user message in messages.transform or session.idle event resets the turn guard.
     await hooks["experimental.chat.messages.transform"](

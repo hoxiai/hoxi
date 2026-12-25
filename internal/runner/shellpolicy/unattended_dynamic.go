@@ -160,7 +160,7 @@ func unattendedSegCategory(seg *uSeg, depth int, ctx *unattendedCtx) string {
 // command name.
 func unattendedArgvWordsCategory(seg *uSeg, words []uWord, depth int, ctx *unattendedCtx) string {
 	head := words[0]
-	if head.dynamic || head.procSub {
+	if head.dynamic || head.procSub || isGlobCommandWord(head.text) {
 		return unattendedCategoryDynamic
 	}
 	base := strings.ToLower(filepath.Base(head.text))
@@ -174,7 +174,7 @@ func unattendedArgvWordsCategory(seg *uSeg, words []uWord, depth int, ctx *unatt
 	if unattendedNetworkTools[base] && (base != "git" || !isLocalOnlyGitWords(words)) {
 		ctx.network = true
 	}
-	if unattendedEnvDumpers[base] && unattendedDumpsEnv(base, argv[1:], ctx) {
+	if unattendedEnvDumpers[base] && unattendedDumpsEnv(base, words[1:], ctx) {
 		ctx.envDump = true
 	}
 	args := words[1:]
@@ -302,11 +302,14 @@ func unwrapUnattendedWrappers(words []uWord) ([]uWord, string) {
 	return words, ""
 }
 
-func unattendedDumpsEnv(base string, args []string, ctx *unattendedCtx) bool {
+func unattendedDumpsEnv(base string, args []uWord, ctx *unattendedCtx) bool {
 	switch base {
 	case "printenv":
 		for _, a := range args {
-			if isCredentialEnvName(a) {
+			if a.dynamic {
+				return true
+			}
+			if isCredentialEnvName(a.text) {
 				ctx.credRef = true
 			}
 		}
@@ -314,9 +317,48 @@ func unattendedDumpsEnv(base string, args []string, ctx *unattendedCtx) bool {
 	case "env", "set":
 		return len(args) == 0
 	case "export", "declare", "typeset":
-		return len(args) == 0 || args[0] == "-p" || args[0] == "-x"
+		printFlag := false
+		var operands []uWord
+		afterDD := false
+		for _, a := range args {
+			if !afterDD && a.text == "--" && !a.dynamic {
+				afterDD = true
+				continue
+			}
+			if !afterDD && len(a.text) > 1 && (a.text[0] == '-' || a.text[0] == '+') {
+				if a.dynamic {
+					return true
+				}
+				if strings.ContainsRune(a.text[1:], 'p') {
+					printFlag = true
+				}
+				continue
+			}
+			operands = append(operands, a)
+		}
+		if len(operands) == 0 {
+			return true
+		}
+		if printFlag {
+			for _, op := range operands {
+				if op.dynamic {
+					return true
+				}
+				name, _, _ := strings.Cut(op.text, "=")
+				if isCredentialEnvName(name) {
+					ctx.credRef = true
+				}
+			}
+			return false
+		}
+		for _, op := range operands {
+			if op.dynamic && !strings.Contains(op.text, "=") {
+				return true
+			}
+		}
+		return false
 	case "compgen":
-		return len(args) > 0 && (args[0] == "-v" || args[0] == "-e")
+		return len(args) > 0 && (args[0].text == "-v" || args[0].text == "-e")
 	}
 	return false
 }
@@ -603,7 +645,7 @@ func unattendedInterpreterCategory(seg *uSeg, family string, args []uWord, ctx *
 			break
 		}
 		if strings.HasPrefix(t, "-") {
-			if ctx != nil && ctx.codeJudge != nil && !ctx.allowAnyNodeFlags && family == "node" && !inlineSafeNodeFlags[t] {
+			if ctx != nil && ctx.codeJudge != nil && !ctx.allowAnyNodeFlags && family == "node" && !isInlineSafeNodeFlag(t) {
 				return unattendedCategoryDynamic
 			}
 			options = append(options, t)

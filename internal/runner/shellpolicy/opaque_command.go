@@ -53,18 +53,6 @@ func isOpaqueShellCommandWith(command, worktree string, trust scriptTrust) bool 
 // subshells included, so the file-script relaxation can see the whole text.
 var shellScriptRunRe = regexp.MustCompile(`(?:^|[\s;&|(])(?:\S*/)?(?:ba|z)?sh[ \t]+(?:-o[ \t]+\S+[ \t]+|-\S+[ \t]+)*["']?([^\s;&|()<>'"]+\.(?:sh|bash|zsh))`)
 
-// runsScriptNamedElsewhere reports a shell running a script whose file name
-// appears more than once in the command: `curl -o x.sh … && bash x.sh`,
-// `cat > x.sh <<'EOF' … bash x.sh`, `(cp /tmp/a x.sh) && sh x.sh`.
-func runsScriptNamedElsewhere(command string) bool {
-	for _, m := range shellScriptRunRe.FindAllStringSubmatch(command, -1) {
-		if strings.Count(command, path.Base(filepath.ToSlash(m[1]))) > 1 {
-			return true
-		}
-	}
-	return false
-}
-
 // isOpaqueShellCommandDepth judges command, treating each (...) subshell as
 // its own command up to maxSubshellDepth. Deeper nesting stays opaque.
 // When the command is still opaque, literal assignments and literal for-loops

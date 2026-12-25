@@ -8,7 +8,9 @@ import { isSafeKillProbeArgs } from "./script-interpreter.js";
 import { splitShellCommandWithPipes } from "./trusted-case-split.js";
 import { setLiteralJudge } from "./shell-constants.js";
 import { destructiveScanForms } from "./shell-substitution.js";
+import { hasDestructiveGit } from "./git-destructive.js";
 import { hasProtectedGitOutput } from "./git-output.js";
+import { copyWriteTargets, hasProtectedControlShellWrite } from "./protected-shell-write.js";
 import { hasExecFlagOrEnvRisk } from "./exec-flag-risk.js";
 import { cleanPolicyPath, isAbsPolicyPath, isWindowsDriveRoot, joinPolicyPath, normalizeWindowsDrivePaths, policyPathWithin } from "./policy-paths.js";
 import { literalCDTarget } from "./shell-paths.js";
@@ -65,10 +67,9 @@ const DESTRUCTIVE_RE = new RegExp(
     String.raw`\bpkill\b`,
     // Redirections or pipes into /etc/ or user shell/credential dotfiles
     String.raw`[>|]\s*(?:\/etc\/|(?:\~|\$HOME|\$\{HOME\})\/\.(?:zshrc|zshenv|zprofile|bashrc|bash_profile|profile|ssh\b|gnupg\b|netrc\b|npmrc\b))`,
-    // Writes/copies/in-place edits targeting execution-controlling repo directories
-    String.raw`(?:>>?|\b(?:cp|mv|install|ln|rsync|tee)\b[^\n;&|]*|\bsed\b[^\n;&|]*[ \t]-[a-z0-9]*i[^\n;&|]*)[ \t]*(?:[^\s;&|]*\/)?\.(?:git\/(?:hooks\/|config\b)|opencode\/|claude\/|agents\/|hoxi\/(?:skills|commands|agents|hooks|memory)\/|vscode\/settings\.json\b|gemini\/(?:settings|config\/hooks)\.json\b)`,
-    // Credential directories and standalone credential files
-    String.raw`(?:>>?|\b(?:cp|mv|install|ln|rsync|tee)\b[^\n;&|]*|\bsed\b[^\n;&|]*[ \t]-[a-z0-9]*i[^\n;&|]*)[ \t]*(?:[^\s;&|]*\/)?hoxi\.json(?:$|[\s;&|)'"*?])`,
+    // Redirects targeting execution-controlling repo directories (`cp`/`mv`/`install`/`ln`/`rsync`/`tee`/`sed -i` are parsed by hasProtectedControlShellWrite)
+    String.raw`>>?[ \t]*(?:[^\s;&|]*\/)?\.(?:git\/(?:hooks\/|config\b)|opencode\/|claude\/|agents\/|hoxi\/(?:skills|commands|agents|hooks|memory)\/|vscode\/settings\.json\b|gemini\/(?:settings|config\/hooks)\.json\b)`,
+    String.raw`>>?[ \t]*(?:[^\s;&|]*\/)?hoxi\.json(?:$|[\s;&|)'"*?])`,
     String.raw`(?:^|[\s'"=(@<>:,])(?:[^\s;&|]*\/)?\.(?:ssh|aws|gnupg|kube|azure|codex)\/`,
     String.raw`(?:^|[\s'"=(@<>:,])(?:[^\s;&|]*\/)?(?:\.config\/(?:gh|gcloud|opencode)|\.local\/share\/opencode)\/`,
     String.raw`(?:^|[\s'"=(@<>:,])(?:[^\s;&|]*\/)?library\/keychains\/`,
@@ -93,28 +94,6 @@ const DESTRUCTIVE_RE = new RegExp(
   "i",
 );
 
-// Match Git global options, option abbreviations (`--forc`, `--har`), combined
-// short flags (`-uf`), `+refspec` force pushes and `:refspec` deletions.
-const DESTRUCTIVE_GIT_RE = new RegExp(
-  String.raw`\bgit\b[^\n;&|]*?\b(?:` +
-    [
-      String.raw`branch\b[^\n;&|]*(?:\s--(?:delete|force)(?:[=\s]|$)|\s-[a-zA-Z]*[dDf][a-zA-Z]*(?:\s|$))`,
-      String.raw`worktree\s+(?:remove|prune)\b`,
-      String.raw`push\b[^\n;&|]*(?:\s--f(?:o(?:r\S*)?)?(?:[=\s]|$)|\s--d(?:e(?:l\S*)?)?(?:[=\s]|$)|\s--mi\S*|\s--pru\S*|\s-[a-zA-Z]*[fd][a-zA-Z]*(?:\s|$)|\s\+\S|\s:\S)`,
-      String.raw`reset\b[^\n;&|]*\s--h(?:a\S*)?(?:[=\s]|$)`,
-      String.raw`checkout\b[^\n;&|]*(?:\s--(?:\s|$)|\s-[a-zA-Z]*f[a-zA-Z]*(?:\s|$)|\s\.(?:[;&|]|\s|\/|$))`,
-      String.raw`stash\s+(?:drop|clear)\b`,
-      String.raw`switch\b[^\n;&|]*(?:\s-[a-zA-Z]*f[a-zA-Z]*(?:\s|$)|\s--f(?:o(?:r\S*)?)?(?:[=\s]|$)|\s--di(?:s(?:c\S*)?)?(?:[=\s]|$))`,
-    ].join("|") +
-    String.raw`)`,
-);
-
-const DESTRUCTIVE_GIT_CLEAN_RESTORE_RE = /\bgit\b[^\n;&|()]*?\b(?:clean\b[^\n;&|()]*\s-[a-zA-Z]*f[^\n;&|()]*|restore\b[^\n;&|()]*)/g;
-const SAFE_GIT_RESTORE_STAGED_RE = /^git(?:\s+(?:-C\s+[^\s<>$`]+|--no-pager|--bare|--git-dir=[^\s<>$`]+|--work-tree=[^\s<>$`]+))*\s+restore((?:\s+(?:-[Sq]+|--staged|--quiet))+)(?:\s+--)?(?:\s+[^\s<>$`-][^\s<>$`]*)+(?:\s+(?:2?>\s*\/dev\/null|2>&1))*\s*$/;
-const SAFE_GIT_RESTORE_HAS_STAGED_RE = /(?:\s-[qS]*S[qS]*|\s--staged)(?:\s|$)/;
-const SAFE_GIT_CLEAN_DRY_RUN_RE = /^git(?:\s+(?:-C\s+[^\s<>$`]+|--no-pager))*\s+clean((?:\s+(?:-[fdxXnq]+|--force|--dry-run|--quiet))+)(?:\s+--)?(?:\s+[^\s<>$`-][^\s<>$`]*)*(?:\s+(?:2?>\s*\/dev\/null|2>&1))*\s*$/;
-const SAFE_GIT_CLEAN_HAS_DRY_RUN_RE = /(?:\s-[fdxXnq]*n[fdxXnq]*|\s--dry-run)(?:\s|$)/;
-
 const TRAILING_PAREN_RE = /\)\s*$/;
 export const DOLLAR_EXPAND_RE = /[A-Za-z0-9_{('"@*#?!$-]/;
 const REDIRECT_WORD_RE = /^(?:\d*|&)>>?$/;
@@ -132,16 +111,22 @@ const GIT_OUTPUT_RE = /^--(o(u[^=]*)?|ex(t[^=]*)?)(=|$)/;
 const NPM_SCRIPT_RE = /^(test|build|lint|check|typecheck)(:[\w.:-]+)?$/;
 const PNPM_SCRIPT_RE = /^(test|build|lint|check|typecheck)(:[\w.:-]+)?$/;
 const CARGO_UNSAFE_RE = /^(--config|-Z|--target-dir|--manifest-path)/;
+const SORT_WRITE_RE = /^-(?:[a-zA-Z]*o|-output(?:=|$))/;
 const GIT_BRANCH_SHORT_RE = /^-(?:[arv]+)$/;
 const GIT_BRANCH_LONG_RE = /^(?:--all|--remotes|--verbose|--show-current|--no-color)$/;
+const GIT_TAG_LIST_FLAG_RE = /^(?:-l|--list|-i|--ignore-case|-n\d*|--(?:no-)?(?:contains|merged|color|column)|--(?:sort|points-at|format|contains|no-contains|merged|no-merged|color|column)(?:=.*)?)$/;
 
 const SIMPLE_SAFE_TOOLS = new Set([
   "ls", "pwd", "cat", "head", "tail", "wc", "find", "grep", "rg", "fd",
   "lsof", "ps", "which", "whereis", "uname", "stat", "file", "du", "df", "pytest", "tsc",
+  "sort", "uniq", "cut", "tr", "diff", "cmp", "basename", "dirname", "realpath", "readlink",
+  "date", "shasum", "sha256sum", "md5", "md5sum", "nl",
 ]);
 const GIT_READ_SUBCOMMANDS = new Set([
   "status", "diff", "log", "show", "rev-parse", "ls-files",
   "check-ignore", "blame", "describe", "merge-base", "symbolic-ref",
+  "show-ref", "ls-tree", "rev-list", "shortlog", "for-each-ref", "name-rev",
+  "diff-tree", "diff-files", "diff-index",
 ]);
 const GO_READ_SUBCOMMANDS = new Set(["test", "vet", "build", "list", "version", "env"]);
 const GO_UNSAFE_FLAGS = new Set([
@@ -362,6 +347,25 @@ function isReadOnlyGitBranch(args) {
   return true;
 }
 
+function isReadOnlyGitInspectSubcommand(args) {
+  if (args.length === 0) return false;
+  if (args[0] === "remote") {
+    if (args.length === 1) return true;
+    if (args.length === 2 && (args[1] === "-v" || args[1] === "--verbose")) return true;
+    if (args.length === 3 && args[1] === "get-url" && !args[2].startsWith("-")) return true;
+    return args.length === 4 && args[1] === "show" && args[2] === "-n" && !args[3].startsWith("-");
+  }
+  if (args[0] === "tag") {
+    if (args.length === 1) return true;
+    if (args[1] !== "-l" && args[1] !== "--list") return false;
+    return !args.slice(2).some((a) => a.startsWith("-") && !GIT_TAG_LIST_FLAG_RE.test(a));
+  }
+  if (args[0] === "stash") {
+    return args.length >= 2 && (args[1] === "list" || args[1] === "show") && noneMatch(args.slice(2), GIT_OUTPUT_RE);
+  }
+  return false;
+}
+
 function noneMatch(args, re) {
   return !args.some((a) => re.test(a));
 }
@@ -371,6 +375,7 @@ function toolArgsSafe(cmd, args) {
   if (cmd === "rg") return noneMatch(args, RG_EXEC_RE);
   if (cmd === "pytest") return noneMatch(args, PYTEST_WRITE_RE);
   if (cmd === "tsc") return noneMatch(args, TSC_WRITE_RE);
+  if (cmd === "sort") return noneMatch(args, SORT_WRITE_RE);
   return true;
 }
 
@@ -448,7 +453,7 @@ function isSafeWords(words) {
   if (cmd === "git") {
     const gitArgs = stripSafeGitGlobalArgs(args);
     if (!gitArgs || gitArgs.length === 0) return false;
-    if (isReadOnlyGitBranch(gitArgs) || (gitArgs[0] === "worktree" && gitArgs[1] === "list")) return true;
+    if (isReadOnlyGitBranch(gitArgs) || isReadOnlyGitInspectSubcommand(gitArgs) || (gitArgs[0] === "worktree" && gitArgs[1] === "list")) return true;
     return GIT_READ_SUBCOMMANDS.has(gitArgs[0]) && noneMatch(gitArgs.slice(1), GIT_OUTPUT_RE);
   }
   if (cmd === "go") {
@@ -528,21 +533,6 @@ function isSafeCommand(command, worktree) {
   return segments.length > 0 && segments.every(isSafeSegment);
 }
 
-function isSafeGitCleanOrRestoreMatch(m) {
-  const restoreSub = SAFE_GIT_RESTORE_STAGED_RE.exec(m);
-  if (restoreSub) return SAFE_GIT_RESTORE_HAS_STAGED_RE.test(restoreSub[1]);
-  const cleanSub = SAFE_GIT_CLEAN_DRY_RUN_RE.exec(m);
-  if (cleanSub) return SAFE_GIT_CLEAN_HAS_DRY_RUN_RE.test(cleanSub[1]);
-  return false;
-}
-
-function hasDestructiveGitCleanOrRestore(blob) {
-  for (const [m] of blob.matchAll(DESTRUCTIVE_GIT_CLEAN_RESTORE_RE)) {
-    if (!isSafeGitCleanOrRestoreMatch(m)) return true;
-  }
-  return false;
-}
-
 const HOXI_SCHEDULE_READ_SUBS = new Set(["list", "ls", "history", "runs", "help", "-h", "--help"]);
 const ENV_ASSIGN_WORD_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
@@ -576,7 +566,7 @@ export function hasMutatingHoxiScheduleCommand(blob) {
 }
 
 function matchesDestructive(blob) {
-  return DESTRUCTIVE_RE.test(blob) || DESTRUCTIVE_GIT_RE.test(blob) || hasDestructiveGitCleanOrRestore(blob) || hasProtectedGitOutput(blob, splitCommandChain, shellWords) || hasProtectedHoxiShellWrite(blob, splitCommandChain, shellWords) || hasUnsafeClaudeSkillShellAccess(blob, splitCommandChain, shellWords) || hasMutatingHoxiScheduleCommand(blob) || hasExecFlagOrEnvRisk(blob, splitCommandChain, shellWords);
+  return DESTRUCTIVE_RE.test(blob) || hasDestructiveGit(blob, shellWords) || hasProtectedControlShellWrite(blob, shellWords) || hasProtectedGitOutput(blob, splitCommandChain, shellWords) || hasProtectedHoxiShellWrite(blob, splitCommandChain, shellWords, copyWriteTargets) || hasUnsafeClaudeSkillShellAccess(blob, splitCommandChain, shellWords) || hasMutatingHoxiScheduleCommand(blob) || hasExecFlagOrEnvRisk(blob, splitCommandChain, shellWords);
 }
 
 function foldedArgString(argsObj, key) {

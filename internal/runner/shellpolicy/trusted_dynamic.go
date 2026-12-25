@@ -162,6 +162,9 @@ func executesUnknownText(seg *uSeg, src, fullSrc string) bool {
 			return true
 		}
 	}
+	if len(words) > 0 && !words[0].dynamic && isGlobCommandWord(words[0].text) {
+		return true
+	}
 	if len(words) > 0 && words[0].dynamic {
 		head := words[0]
 		if src == "" || head.start < 0 || head.end > len(src) || head.start >= head.end {

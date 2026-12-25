@@ -1241,5 +1241,29 @@
     "request": { "permission": "bash", "patterns": ["git --exec-path=/tmp/bin status"], "metadata": { "command": "git --exec-path=/tmp/bin status" } },
     "categories": [],
     "nonExemptable": true
+  },
+  {
+    "name": "cp targeting .hoxi/skills destination stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["cp ./out.md .hoxi/skills/foo/SKILL.md"], "metadata": { "command": "cp ./out.md .hoxi/skills/foo/SKILL.md" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "cp --backup optional-arg flag cannot swallow protected .hoxi/skills destination",
+    "request": { "permission": "bash", "patterns": ["cp .hoxi/skills/foo/a.md ./out --backup .hoxi/skills/foo/SKILL.md"], "metadata": { "command": "cp .hoxi/skills/foo/a.md ./out --backup .hoxi/skills/foo/SKILL.md" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "cp -t targeting .hoxi/skills stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["cp -t .hoxi/skills/foo ./out.md"], "metadata": { "command": "cp -t .hoxi/skills/foo ./out.md" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "write project .hoxi/commands markdown stays non-exemptable",
+    "request": { "permission": "write", "patterns": ["/repo/.hoxi/commands/changelog.md"] },
+    "categories": [],
+    "nonExemptable": true
   }
 ]

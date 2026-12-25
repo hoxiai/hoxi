@@ -21,6 +21,7 @@ var (
 	// credentials in ~/.gemini stay denied.
 	sensitiveHomeDirExceptions = []string{
 		filepath.Join(".gemini", "antigravity", "brain"),
+		filepath.Join(".gemini", "antigravity-cli", "brain"),
 	}
 	sensitiveHomeFiles = []string{
 		filepath.Join(".claude", ".credentials.json"),

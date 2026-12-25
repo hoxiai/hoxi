@@ -132,7 +132,7 @@ func classifyReadOnlyScript(family, code string, discoveryDir *string) string {
 	if inlineReachRe.MatchString(masked) || inlineDynamicStringRe.MatchString(masked) || (!filesOK && discoveryDir == nil) {
 		return unattendedCategorySecret
 	}
-	if inlinePathlibRe.MatchString(masked) && inlineReplaceRe.MatchString(masked) {
+	if !isJS && inlinePathlibRe.MatchString(masked) && inlineReplaceRe.MatchString(masked) && hasUnsafePathlibReplace(rawToks, pathVars) {
 		return inlineCategoryWrites // Path.replace moves a file
 	}
 	for _, m := range inlineOSAttrRe.FindAllStringSubmatch(masked, -1) {
@@ -640,7 +640,7 @@ func extractInlineSegmentCode(seg string) (string, string, bool) {
 			idx += 2
 			break
 		}
-		if (family == "node" && inlineSafeNodeFlags[w]) || (family != "node" && inlineSafePyFlags[w]) {
+		if (family == "node" && isInlineSafeNodeFlag(w)) || (family != "node" && inlineSafePyFlags[w]) {
 			idx++
 			continue
 		}
@@ -702,7 +702,7 @@ func rewriteInlineSegmentWith(seg string, judge func(family, code string) string
 			idx += 2
 			break
 		}
-		if (family == "node" && inlineSafeNodeFlags[w]) || (family != "node" && inlineSafePyFlags[w]) {
+		if (family == "node" && isInlineSafeNodeFlag(w)) || (family != "node" && inlineSafePyFlags[w]) {
 			idx++
 			continue
 		}

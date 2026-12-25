@@ -66,6 +66,9 @@ func trustedControllableClassesAt(command, workspaceDir string, classes map[stri
 		return false
 	}
 	command = joinLineContinuations(normalizeWindowsDrivePaths(command))
+	if runsScriptNamedElsewhere(command) {
+		return false
+	}
 	if strings.Contains(command, "<<") {
 		stripped, ok := stripTrustedControllableHeredocs(command, workspaceDir)
 		if !ok {
@@ -496,7 +499,7 @@ func isScriptFileExecutorSegment(base string, args []string) bool {
 			if _, _, attached := attachedInlineCode(family, a); attached || unattendedInlineFlag(family, a) {
 				return false
 			}
-			if (family == "node" && inlineSafeNodeFlags[a]) || (family != "node" && inlineSafePyFlags[a]) {
+			if (family == "node" && isInlineSafeNodeFlag(a)) || (family != "node" && inlineSafePyFlags[a]) {
 				continue
 			}
 		}

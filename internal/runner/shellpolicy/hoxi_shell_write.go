@@ -81,7 +81,13 @@ func hasProtectedHoxiShellWrite(command string) bool {
 		if !isWriteCmd {
 			continue
 		}
-		for _, a := range words[1:] {
+		targets := words[1:]
+		if base == "cp" || base == "rsync" {
+			if parsed, ok := copyWriteTargets(base, words[1:]); ok {
+				targets = parsed
+			}
+		}
+		for _, a := range targets {
 			if isProtectedHoxiWriteCandidate(a) {
 				return true
 			}

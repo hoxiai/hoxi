@@ -291,6 +291,19 @@ func isDoomLoopMutatingCall(tool string, input json.RawMessage) bool {
 			cmd := firstString(parsed["command"], parsed["CommandLine"], parsed["cmd"])
 			return isDoomLoopMutatingBash(cmd)
 		}
+	case "hoxi_computer":
+		switch extractDoomLoopToolAction(input) {
+		case "click", "type", "key", "drag", "batch":
+			return true
+		case "menu":
+			return hasDoomLoopNonEmptyField(input, "menuPath", "MenuPath", "menu_path")
+		}
+	case "hoxi_browser":
+		switch extractDoomLoopToolAction(input) {
+		case "click", "type", "navigate", "back", "forward", "reload", "drag", "select", "key",
+			"dialog", "upload", "evaluate", "tab_new", "tab_select", "tab_close", "close":
+			return true
+		}
 	}
 	return false
 }

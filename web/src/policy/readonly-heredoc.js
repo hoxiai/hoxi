@@ -4,7 +4,7 @@
 // readOnlyScriptCategory proves the script only reads and prints.
 import { scanShellWordSpans, unquoteStrictInlineCodeArg } from "./command-data-args.js";
 import { timeoutPrefixLength } from "./command-wrappers.js";
-import { attachedInlineCode } from "./inline-script-arguments.js";
+import { attachedInlineCode, isInlineSafeNodeFlag } from "./inline-script-arguments.js";
 import { lexInlineScript } from "./inline-script-literals.js";
 import { cleanPolicyPath } from "./policy-paths.js";
 import { inlineScriptTool } from "./script-interpreter.js";
@@ -84,7 +84,7 @@ function isScriptFileExecutorSegment(base, args) {
     if (a === "-" || a === "-v" || a === "-V" || a === "--version" || a === "-h" || a === "--help") continue;
     if (family === "node" || family === "python" || family === "python3") {
       if (attachedInlineCode(family, a) || (family === "node" ? NODE_INLINE_FLAGS.has(a) : a === "-c")) return false;
-      if (family === "node" ? SAFE_NODE_FLAGS.has(a) : SAFE_PY_FLAGS.has(a)) continue;
+      if (family === "node" ? isInlineSafeNodeFlag(a) : SAFE_PY_FLAGS.has(a)) continue;
     }
     return true;
   }
@@ -162,7 +162,7 @@ export function unmaskedInlineScriptLiterals(s, mapTopLevelSegments, { unwrapCom
         idx += 2;
         break;
       }
-      if ((family === "node" && SAFE_NODE_FLAGS.has(w)) || (family !== "node" && SAFE_PY_FLAGS.has(w))) {
+      if ((family === "node" && isInlineSafeNodeFlag(w)) || (family !== "node" && SAFE_PY_FLAGS.has(w))) {
         idx++;
         continue;
       }
@@ -481,7 +481,7 @@ function validateReadOnlyHeredocSegment(rawSeg, normalizeAbsoluteTool) {
       idx++;
       continue;
     }
-    if ((family === "node" && SAFE_NODE_FLAGS.has(w)) || (family !== "node" && SAFE_PY_FLAGS.has(w))) {
+    if ((family === "node" && isInlineSafeNodeFlag(w)) || (family !== "node" && SAFE_PY_FLAGS.has(w))) {
       idx++;
       continue;
     }

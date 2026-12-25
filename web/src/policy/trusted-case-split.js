@@ -98,6 +98,37 @@ export function isSubshellBoundary(s, openIdx) {
   return SUBSHELL_INTRO_KEYWORDS.has(s.slice(j + 1, end));
 }
 
+function arithCloseIndex(s, start) {
+  const subDQ = [];
+  let quote = "";
+  for (let i = start; i < s.length; i++) {
+    const c = s[i];
+    if (quote === "'") {
+      if (c === "'") quote = "";
+      continue;
+    }
+    if (c === "\\" && i + 1 < s.length) {
+      i++;
+      continue;
+    }
+    if (quote === '"') {
+      if (c === '"') quote = "";
+      else if (c === "$" && s[i + 1] === "(") { subDQ.push(true); quote = ""; i++; }
+      else if (c === "`") { const e = s.indexOf("`", i + 1); if (e < 0) return -1; i = e; }
+      continue;
+    }
+    if (c === "'" || c === '"') quote = c;
+    else if (c === "`") { const e = s.indexOf("`", i + 1); if (e < 0) return -1; i = e; }
+    else if (c === "(") subDQ.push(false);
+    else if (c === ")") {
+      if (subDQ.length > 0) { if (subDQ.pop()) quote = '"'; }
+      else if (s[i + 1] === ")") return i;
+      else return -1;
+    }
+  }
+  return -1;
+}
+
 // Single-pass split of a shell command into executable segments + pipe flags,
 // tracking POSIX `case <word> in <pat>[|<pat>]) <body...>;; esac` and nested
 // `$(...)` / backtick substitutions.
@@ -190,33 +221,54 @@ export function splitShellCommandWithPipes(command, options = {}) {
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     const next = i + 1 < s.length ? s[i + 1] : "";
+    const inArith = subStack.length > 0 && subStack[subStack.length - 1].kind === "a";
     if (quote === "'") {
       if (c === "'") quote = "";
-      cur += c;
+      if (!inArith) cur += c;
       continue;
     }
     if (c === "\\" && i + 1 < s.length) {
-      cur += c + next;
+      if (!inArith) cur += c + next;
       i++;
       continue;
     }
     if (quote === '"') {
       if (c === '"') {
         quote = "";
-        cur += c;
+        if (!inArith) cur += c;
       } else if (c === "$" && next === "(") {
-        flush(false);
-        quote = "";
-        subStack.push({ kind: "(", depth: 1, fromDQ: true });
-        atSegStart = true;
-        i++;
+        if (s[i + 2] === "(" && arithCloseIndex(s, i + 3) >= 0) {
+          quote = "";
+          subStack.push({ kind: "a", depth: 0, fromDQ: true });
+          i += 2;
+        } else {
+          flush(false);
+          quote = "";
+          subStack.push({ kind: "(", depth: 1, fromDQ: true });
+          atSegStart = true;
+          i++;
+        }
       } else if (c === "`") {
         flush(false);
         quote = "";
         subStack.push({ kind: "`", depth: 0, fromDQ: true });
         atSegStart = true;
-      } else {
+      } else if (!inArith) {
         cur += c;
+      }
+      continue;
+    }
+    if (inArith) {
+      const topA = subStack[subStack.length - 1];
+      if (c === "'" || c === '"') quote = c;
+      else if (c === "$" && next === "(") {
+        if (s[i + 2] === "(" && arithCloseIndex(s, i + 3) >= 0) { subStack.push({ kind: "a", depth: 0, fromDQ: false }); i += 2; }
+        else { flush(false); subStack.push({ kind: "(", depth: 1, fromDQ: false }); atSegStart = true; i++; }
+      } else if (c === "`") { flush(false); subStack.push({ kind: "`", depth: 0, fromDQ: false }); atSegStart = true; }
+      else if (c === "(") topA.depth++;
+      else if (c === ")") {
+        if (topA.depth > 0) topA.depth--;
+        else if (next === ")") { subStack.pop(); if (topA.fromDQ) quote = '"'; i++; }
       }
       continue;
     }
@@ -280,10 +332,15 @@ export function splitShellCommandWithPipes(command, options = {}) {
         subStack.push({ kind: "`", depth: 0, fromDQ: false });
         atSegStart = true;
       } else if (c === "$" && next === "(") {
-        flush(false);
-        subStack.push({ kind: "(", depth: 1, fromDQ: false });
-        atSegStart = true;
-        i++;
+        if (s[i + 2] === "(" && arithCloseIndex(s, i + 3) >= 0) {
+          subStack.push({ kind: "a", depth: 0, fromDQ: false });
+          i += 2;
+        } else {
+          flush(false);
+          subStack.push({ kind: "(", depth: 1, fromDQ: false });
+          atSegStart = true;
+          i++;
+        }
       } else if (c === ")") {
         cur = "";
         setTopState(CASE_IN_BODY);
@@ -344,10 +401,15 @@ export function splitShellCommandWithPipes(command, options = {}) {
       setTopState(CASE_IN_PATTERN);
       atSegStart = true;
     } else if (c === "$" && next === "(") {
-      flush(false);
-      subStack.push({ kind: "(", depth: 1, fromDQ: false });
-      atSegStart = true;
-      i++;
+      if (s[i + 2] === "(" && arithCloseIndex(s, i + 3) >= 0) {
+        subStack.push({ kind: "a", depth: 0, fromDQ: false });
+        i += 2;
+      } else {
+        flush(false);
+        subStack.push({ kind: "(", depth: 1, fromDQ: false });
+        atSegStart = true;
+        i++;
+      }
     } else if (c === "(") {
       if (subStack.length > 0 && subStack[subStack.length - 1].kind === "(") subStack[subStack.length - 1].depth++;
       cur += c;

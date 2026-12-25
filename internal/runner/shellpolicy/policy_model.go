@@ -275,13 +275,24 @@ var (
 	)
 	credentialNameFragments = []string{"TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "APIKEY", "API_KEY", "ACCESS_KEY", "PRIVATE_KEY"}
 	credentialNameParts     = setOf("AUTH", "PAT", "AUTHTOKEN")
+	nonCredentialEnvNames   = setOf(
+		"MAX_TOKENS", "INPUT_TOKENS", "OUTPUT_TOKENS", "PROMPT_TOKENS",
+		"COMPLETION_TOKENS", "TOTAL_TOKENS", "CONTEXT_TOKENS", "CACHE_TOKENS",
+		"TOKEN_COUNT", "TOKEN_LIMIT", "TOKEN_BUDGET", "MAX_OUTPUT_TOKENS", "MAX_INPUT_TOKENS",
+		"CACHE_KEY", "SORT_KEY", "I18N_KEY", "LOCALE_KEY", "PRIMARY_KEY", "FOREIGN_KEY",
+		"GROUP_KEY", "PARTITION_KEY", "ROUTE_KEY", "QUERY_KEY", "STATE_KEY", "STORAGE_KEY",
+		"FILTER_KEY", "LABEL_KEY", "TITLE_KEY", "ITEM_KEY", "ROW_KEY", "COL_KEY",
+		"COLUMN_KEY", "FIELD_KEY", "INDEX_KEY", "MAP_KEY", "HOT_KEY", "SHORTCUT_KEY",
+		"FILE_PAT", "GREP_PAT", "SEARCH_PAT", "TEST_PAT", "GLOB_PAT", "REGEX_PAT",
+		"MATCH_PAT", "URL_PAT", "LINE_PAT", "PATH_PAT", "NAME_PAT",
+	)
 )
 
 func IsCredentialEnvName(name string) bool { return isCredentialEnvName(name) }
 
 func isCredentialEnvName(name string) bool {
 	upper := strings.ToUpper(strings.TrimSpace(name))
-	if upper == "" {
+	if upper == "" || nonCredentialEnvNames[upper] {
 		return false
 	}
 	if credentialEnvNames[upper] || strings.HasPrefix(upper, "GIT_CONFIG_KEY_") || strings.HasPrefix(upper, "GIT_CONFIG_VALUE_") {

@@ -25,8 +25,6 @@ import (
 var (
 	trustedPublishRe = regexp.MustCompile(`(?i)(?:^|[;&|(\n]|&&|\|\|)\s*(?:nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(?:gh\s+(?:release\s+create|pr\s+merge)|(?:npm|pnpm|yarn|bun)\s+(?:-r\s+|--recursive\s+)?publish|cargo\s+publish|twine\s+upload|gem\s+push|docker\s+push|terraform\s+(?:apply|destroy)|kubectl\s+(?:apply|delete)|helm\s+(?:install|upgrade)|(?:\./)?scripts/ai-release\.sh)\b`)
 
-	trustedWrappedHighRiskRe = regexp.MustCompile(`(?i)(?:^|[;&|(\n]|&&|\|\|)\s*(?:nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(?:(?:ba|z|da)?sh|eval|xargs)\b[^\n]*\b(?:sudo|su|doas|gh\s+(?:release\s+create|pr\s+merge)|(?:npm|pnpm|yarn|bun)\s+(?:-r\s+|--recursive\s+)?publish|cargo\s+publish|twine\s+upload|gem\s+push|docker\s+push|terraform\s+(?:apply|destroy)|kubectl\s+(?:apply|delete)|helm\s+(?:install|upgrade)|(?:\./)?scripts/ai-release\.sh)\b`)
-
 	trustedCredentialDirRe = regexp.MustCompile(`(?i)(?:^|[\s'"=(@<>:,/])(?:\.ssh|\.aws|\.gnupg|\.kube|\.azure|\.codex)(?:$|[\s;&|)'"/*?:,])`)
 
 	trustedHomeHoxiWildcardRe = regexp.MustCompile(`(?i)(?:^|[\s'"=(@<>:,])(?:~|\$HOME|\$\{HOME\})/\.hoxi(?:/[*?]|/?(?:$|[\s;&|)'"]))`)
@@ -117,10 +115,11 @@ func matchesTrustedHighRiskFormText(form string) bool {
 		return true
 	}
 	deob := deobfuscator.Replace(form)
+	wrapped := classifyWrappedHighRisk(form)
 	if unattendedSudoRe.MatchString(form) ||
 		unattendedEgressRe.MatchString(form) ||
 		trustedPublishRe.MatchString(form) ||
-		trustedWrappedHighRiskRe.MatchString(form) ||
+		wrapped.privilege || wrapped.publish ||
 		trustedBashEnvRe.MatchString(form) {
 		return true
 	}

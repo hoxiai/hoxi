@@ -6,6 +6,7 @@
 // hidden or secret file) and it only feeds read-only tools. The shared
 // internal/runner/shellpolicy/testdata/opaque-command.cases.json keeps both ports aligned.
 import { DATA_ARG_INTERPRETERS } from "./command-data-args.js";
+import { runsScriptNamedElsewhere } from "./protected-shell-write.js";
 import { cleanPolicyPath, isAbsPolicyPath, isWindowsDriveRoot, isWindowsTempPath, joinPolicyPath, policyPathWithin } from "./policy-paths.js";
 import { literalCDTarget } from "./shell-paths.js";
 import {
@@ -288,23 +289,9 @@ export function isOpaqueShellCommand(command, worktree = "", options = {}) {
   // never stricter than auto (`bash -n x.sh` after writing x.sh stays clear).
   return (
     Boolean(options.allowInlineScripts || options.readOnlyInlineScripts) &&
-    (runsScriptNamedElsewhere(raw) || runsScriptNamedElsewhere(judgment)) &&
+    (runsScriptNamedElsewhere(raw, shellWords) || runsScriptNamedElsewhere(judgment, shellWords)) &&
     isOpaqueShellCommandDepth(command, worktree, {}, 0)
   );
-}
-
-// Mirrors runsScriptNamedElsewhere in opaque_command.go: under full trust a
-// shell may run a script file already on disk (`bash build.sh`), but not one
-// the same command also names (`curl -o x.sh … && bash x.sh`).
-const SHELL_SCRIPT_RUN_RE = /(?:^|[\s;&|(])(?:\S*\/)?(?:ba|z)?sh[ \t]+(?:-o[ \t]+\S+[ \t]+|-\S+[ \t]+)*["']?([^\s;&|()<>'"]+\.(?:sh|bash|zsh))/g;
-
-function runsScriptNamedElsewhere(command) {
-  for (const m of command.matchAll(SHELL_SCRIPT_RUN_RE)) {
-    const slash = m[1].replaceAll("\\", "/");
-    const base = slash.slice(slash.lastIndexOf("/") + 1);
-    if (command.split(base).length - 1 > 1) return true;
-  }
-  return false;
 }
 
 function subshellsClear(command, spans, worktree, options, depth) {

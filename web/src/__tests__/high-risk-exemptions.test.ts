@@ -118,6 +118,20 @@ describe("high-risk command exemptions policy mirror", () => {
       }
     }
   });
+
+  it("classifies benign restore/arithmetic/copy/hoxi-doc reads with zero high-risk categories", () => {
+    const cleanRequests: Array<{ name: string; request: Record<string, unknown> }> = [
+      { name: "git diff on restore path", request: { permission: "bash", patterns: ["git diff src/restore.go"], metadata: { command: "git diff src/restore.go" } } },
+      { name: "arithmetic expansion and parameter default", request: { permission: "bash", patterns: ['N=1; echo $(( $N + 1 )); echo "${VAR:-$DEFAULT}"'], metadata: { command: 'N=1; echo $(( $N + 1 )); echo "${VAR:-$DEFAULT}"' } } },
+      { name: "cp from .hoxi/skills read-only source", request: { permission: "bash", patterns: ["cp .hoxi/skills/foo/template.md ./out.md"], metadata: { command: "cp .hoxi/skills/foo/template.md ./out.md" } } },
+      { name: "read project .hoxi/commands markdown", request: { permission: "read", patterns: ["/repo/.hoxi/commands/changelog.md"] } },
+    ];
+    for (const c of cleanRequests) {
+      const got = classifyHighRiskRequest(c.request, { worktree: "/repo" });
+      assertEqual(got.nonExemptable, false, `${c.name} (nonExemptable)`);
+      assertDeepEqual(got.categories, [], `${c.name} (categories)`);
+    }
+  });
 });
 
 describe("high-risk exemption store actions", () => {

@@ -58,8 +58,6 @@ var (
 	exDestructiveDeleteCmdRe = regexp.MustCompile(`(?i)(?:^|[\s;&|()<>\x60'"=:/{},$])(?:(?:rm|rmdir|unlink|shred|truncate|srm)(?:\.(?:exe|cmd|bat))?)(?:$|[\s;&|()<>\x60'"\\{},$])`)
 	exFindDeleteRe           = regexp.MustCompile(`(?i)\bfind\b[^\n;&|]*\s-delete\b`)
 	exFindExecRe             = regexp.MustCompile(`(?i)\bfind\b[^\n;&|]*\s-(?:exec\w*|ok\w*|fprint\w*|fls)\b`)
-	exGitDiscardRe           = regexp.MustCompile(`\bgit\b[^\n;&|]*?\b(?:reset\b[^\n;&|]*\s--h(?:a\S*)?(?:[=\s]|$)|checkout\b[^\n;&|]*(?:\s--(?:\s|$)|\s-[a-zA-Z]*f[a-zA-Z]*(?:\s|$)|\s\.(?:[;&|]|\s|/|$))|stash\s+(?:drop|clear)\b|switch\b[^\n;&|]*(?:\s-[a-zA-Z]*f[a-zA-Z]*(?:\s|$)|\s--f(?:o(?:r\S*)?)?(?:[=\s]|$)|\s--di(?:s(?:c\S*)?)?(?:[=\s]|$)))`)
-	exGitForcePushRe         = regexp.MustCompile(`\bgit\b[^\n;&|]*?\b(?:branch\b[^\n;&|]*(?:\s--(?:delete|force)(?:[=\s]|$)|\s-[a-zA-Z]*[dDf][a-zA-Z]*(?:\s|$))|worktree\s+(?:remove|prune)\b|push\b[^\n;&|]*(?:\s--f(?:o(?:r\S*)?)?(?:[=\s]|$)|\s--d(?:e(?:l\S*)?)?(?:[=\s]|$)|\s--mi\S*|\s--pru\S*|\s-[a-zA-Z]*[fd][a-zA-Z]*(?:\s|$)|\s\+\S|\s:\S))`)
 	exPrivilegeCmdRe         = regexp.MustCompile(`(?i)(?:^|[\s;&|()<>\x60'"=:/{},$])(?:mkfs(?:\.[a-z0-9]+)?|(?:sudo|chmod|chown|dd|diskutil|reboot|shutdown)(?:\.(?:exe|cmd|bat))?)(?:$|[\s;&|()<>\x60'"\\{},$])`)
 	exProcessControlCmdRe    = regexp.MustCompile(`(?i)(?:^|[\s;&|()<>\x60'"=:/{},$])killall(?:\.(?:exe|cmd|bat))?(?:$|[\s;&|()<>\x60'"\\{},$])|\bkill\s+(?:(?:(?:-0\s+)*(?:-(?:[1-9a-mo-rt-z][a-z0-9]*|[sn][a-z0-9]+|0[a-z0-9]+|-)\s+|-[sn]\s+(?:[1-9a-z][a-z0-9]*|0[a-z0-9]+)\s+))+[-?\d%]|(?:-[1-9]\d*|[1-9?%]|0(?:\s|$)))|\bpkill\b`)
 	exEnvFileCmdRe           = regexp.MustCompile(`(?i)` + envFilePattern)
@@ -86,12 +84,13 @@ var (
 	}, "|"))
 	exPipeToShellRe = regexp.MustCompile(`(?i)\b(curl|wget)\b[^\n|]*\|\s*(?:(?:sudo|su|doas|nohup|time|exec|command)\s+)*(?:sh|bash|zsh)\b`)
 
-	// Non-exemptable structural floor patterns: execution-controlling writes,
+	// Non-exemptable structural floor patterns: execution-controlling redirects,
 	// .envrc, Hoxi state/policy files, Hoxi control APIs, BASH_ENV injection.
+	// (`cp`/`mv`/`install`/`ln`/`rsync`/`tee`/`sed -i` are checked by hasProtectedControlShellWrite.)
 	exNonExemptableShellRe = regexp.MustCompile(`(?i)` + strings.Join([]string{
 		`[>|]\s*(?:/etc/|(?:\~|\$HOME|\$\{HOME\})/\.(?:zshrc|zshenv|zprofile|bashrc|bash_profile|profile|ssh\b|gnupg\b|netrc\b|npmrc\b))`,
-		`(?:>>?|\b(?:cp|mv|install|ln|rsync|tee)\b[^\n;&|]*|\bsed\b[^\n;&|]*[ \t]-[a-z0-9]*i[^\n;&|]*)[ \t]*(?:[^\s;&|]*/)?\.(?:git/(?:hooks/|config\b)|opencode/|claude/|agents/|hoxi/(?:skills|commands|agents|hooks|memory)/|vscode/settings\.json\b|gemini/(?:settings|config/hooks)\.json\b)`,
-		`(?:>>?|\b(?:cp|mv|install|ln|rsync|tee)\b[^\n;&|]*|\bsed\b[^\n;&|]*[ \t]-[a-z0-9]*i[^\n;&|]*)[ \t]*(?:[^\s;&|]*/)?hoxi\.json(?:$|[\s;&|)'"*?])`,
+		`>>?[ \t]*(?:[^\s;&|]*/)?\.(?:git/(?:hooks/|config\b)|opencode/|claude/|agents/|hoxi/(?:skills|commands|agents|hooks|memory)/|vscode/settings\.json\b|gemini/(?:settings|config/hooks)\.json\b)`,
+		`>>?[ \t]*(?:[^\s;&|]*/)?hoxi\.json(?:$|[\s;&|)'"*?])`,
 		envrcFilePattern,
 		backgroundControlPattern,
 		`\.hoxi/(?:models|media-roles|intake|collab(?:-(?:joined|ops))?|schedules|auth|tunnel(?:-dev)?|node-relay(?:-dev)?|cloudflared|pairing|relay-keys|work-apps|dataprofiles|approval-policy|hoxi)\.(?:json|db)`,
@@ -99,9 +98,6 @@ var (
 		`/api/hoxi/(?:tools/run|dataprofiles\b|intake\b|collab\b|ops\b|work/joined-collabs\b|schedules\b|computer/(?:action|grant|pause|stop))\b`,
 		`(?:^|[\s;&|(])(?:export\s+|env(?:\s+-\S+)*\s+)?BASH_ENV=`,
 	}, "|"))
-
-	exWrappedPrivRe    = regexp.MustCompile(`(?i)\b(?:sudo|su|doas)\b`)
-	exWrappedPublishRe = regexp.MustCompile(`(?i)\b(?:gh\s+(?:release\s+create|pr\s+merge)|(?:npm|pnpm|yarn|bun)\s+(?:-r\s+|--recursive\s+)?publish|cargo\s+publish|twine\s+upload|gem\s+push|docker\s+push|terraform\s+(?:apply|destroy)|kubectl\s+(?:apply|delete)|helm\s+(?:install|upgrade)|(?:\./)?scripts/ai-release\.sh)\b`)
 
 	exDestructiveTargetTools        = setOf("rm", "rmdir", "unlink", "shred", "truncate", "srm", "chmod", "chown", "mv", "cp")
 	exDynamicTargetDestructiveTools = setOf("rm", "rmdir", "unlink", "shred", "truncate", "srm", "chmod", "chown")
@@ -366,7 +362,7 @@ func classifySecretReadPathLexical(acc *highRiskAccumulator, rawPath string) {
 	}
 	for _, frag := range exNonExemptableHoxiFragments {
 		if strings.Contains(normDir, frag) && !isRoutineHoxiSubpath(slash) &&
-			!(frag == "/.hoxi/" && (isProjectHoxiScratchPath(rawPath) || isProjectHoxiBareDir(rawPath) || isProjectHoxiScratchReadPath(rawPath) || isProjectHoxiMemorySessionReadPath(rawPath))) {
+			!(frag == "/.hoxi/" && (isProjectHoxiScratchPath(rawPath) || isProjectHoxiBareDir(rawPath) || isProjectHoxiScratchReadPath(rawPath) || isProjectHoxiMemorySessionReadPath(rawPath) || isProjectHoxiDocReadPath(rawPath))) {
 			acc.nonExemptable = true
 			return
 		}
@@ -488,15 +484,15 @@ func applyExecFlagRisk(acc *highRiskAccumulator, form, worktree string) {
 
 func classifyBashFormText(acc *highRiskAccumulator, form, worktree string) {
 	applyExecFlagRisk(acc, form, worktree)
-	if hasProtectedGitOutput(form) || hasProtectedHoxiShellWrite(form) || hasUnsafeClaudeSkillShellAccess(form) ||
+	if hasProtectedGitOutput(form) || hasProtectedControlShellWrite(form) || hasProtectedHoxiShellWrite(form) || hasUnsafeClaudeSkillShellAccess(form) ||
 		hasMutatingHoxiScheduleCommand(form) || exNonExemptableShellRe.MatchString(form) {
 		acc.floor("protected_control")
 	}
-	if exDestructiveDeleteCmdRe.MatchString(form) || exFindDeleteRe.MatchString(form) ||
-		exGitDiscardRe.MatchString(form) || hasDestructiveGitCleanOrRestore(form) {
+	gitRes := classifyDestructiveGitBlob(form)
+	if exDestructiveDeleteCmdRe.MatchString(form) || exFindDeleteRe.MatchString(form) || gitRes.discard {
 		acc.add(HighRiskExemptionDestructiveDelete)
 	}
-	if exGitForcePushRe.MatchString(form) {
+	if gitRes.forcePush {
 		acc.add(HighRiskExemptionGitForcePush)
 	}
 	if exPrivilegeCmdRe.MatchString(form) || unattendedSudoRe.MatchString(form) {
@@ -521,27 +517,26 @@ func classifyBashFormText(acc *highRiskAccumulator, form, worktree string) {
 		(trustedDownloaderRe.MatchString(form) && runsScriptNamedElsewhere(form)) {
 		acc.add(HighRiskExemptionDynamicExec)
 	}
-	if trustedWrappedHighRiskRe.MatchString(form) {
-		if exWrappedPrivRe.MatchString(form) {
-			acc.add(HighRiskExemptionPrivilegeSystem)
-		}
-		if exWrappedPublishRe.MatchString(form) {
-			acc.add(HighRiskExemptionPublishDeploy)
-		}
+	wrapped := classifyWrappedHighRisk(form)
+	if wrapped.privilege {
+		acc.add(HighRiskExemptionPrivilegeSystem)
+	}
+	if wrapped.publish {
+		acc.add(HighRiskExemptionPublishDeploy)
 	}
 }
 
 func classifyBashDeobForm(acc *highRiskAccumulator, deob, worktree string) {
 	applyExecFlagRisk(acc, deob, worktree)
-	if hasProtectedGitOutput(deob) || hasProtectedHoxiShellWrite(deob) || hasUnsafeClaudeSkillShellAccess(deob) ||
+	if hasProtectedGitOutput(deob) || hasProtectedControlShellWrite(deob) || hasProtectedHoxiShellWrite(deob) || hasUnsafeClaudeSkillShellAccess(deob) ||
 		hasMutatingHoxiScheduleCommand(deob) || exNonExemptableShellRe.MatchString(deob) {
 		acc.nonExemptable = true
 	}
-	if exDestructiveDeleteCmdRe.MatchString(deob) || exFindDeleteRe.MatchString(deob) ||
-		exGitDiscardRe.MatchString(deob) || hasDestructiveGitCleanOrRestore(deob) {
+	gitRes := classifyDestructiveGitBlob(deob)
+	if exDestructiveDeleteCmdRe.MatchString(deob) || exFindDeleteRe.MatchString(deob) || gitRes.discard {
 		acc.add(HighRiskExemptionDestructiveDelete)
 	}
-	if exGitForcePushRe.MatchString(deob) {
+	if gitRes.forcePush {
 		acc.add(HighRiskExemptionGitForcePush)
 	}
 	if exPrivilegeCmdRe.MatchString(deob) || unattendedSudoRe.MatchString(deob) {
@@ -675,7 +670,13 @@ func classifyBashSegments(acc *highRiskAccumulator, command, worktree string, de
 
 func checkDestructiveTargetFloor(acc *highRiskAccumulator, base string, args []string, cwd string) {
 	allowScratchConst := base == "cp" || base == "mv"
-	for _, raw := range args {
+	targets := args
+	if base == "cp" {
+		if parsed, ok := copyWriteTargets("cp", args); ok {
+			targets = parsed
+		}
+	}
+	for _, raw := range targets {
 		tok := strings.TrimSpace(raw)
 		if tok == "" || strings.HasPrefix(tok, "-") {
 			continue

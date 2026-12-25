@@ -41,10 +41,9 @@ var (
 		`\bpkill\b`,
 		// Redirections or pipes into /etc/ or user shell/credential dotfiles
 		`[>|]\s*(?:/etc/|(?:\~|\$HOME|\$\{HOME\})/\.(?:zshrc|zshenv|zprofile|bashrc|bash_profile|profile|ssh\b|gnupg\b|netrc\b|npmrc\b))`,
-		// Writes/copies/in-place edits targeting execution-controlling repo directories
-		`(?:>>?|\b(?:cp|mv|install|ln|rsync|tee)\b[^\n;&|]*|\bsed\b[^\n;&|]*[ \t]-[a-z0-9]*i[^\n;&|]*)[ \t]*(?:[^\s;&|]*/)?\.(?:git/(?:hooks/|config\b)|opencode/|claude/|agents/|hoxi/(?:skills|commands|agents|hooks|memory)/|vscode/settings\.json\b|gemini/(?:settings|config/hooks)\.json\b)`,
-		// Credential directories and standalone credential files
-		`(?:>>?|\b(?:cp|mv|install|ln|rsync|tee)\b[^\n;&|]*|\bsed\b[^\n;&|]*[ \t]-[a-z0-9]*i[^\n;&|]*)[ \t]*(?:[^\s;&|]*/)?hoxi\.json(?:$|[\s;&|)'"*?])`,
+		// Redirects targeting execution-controlling repo directories (`cp`/`mv`/`install`/`ln`/`rsync`/`tee`/`sed -i` are parsed by hasProtectedControlShellWrite)
+		`>>?[ \t]*(?:[^\s;&|]*/)?\.(?:git/(?:hooks/|config\b)|opencode/|claude/|agents/|hoxi/(?:skills|commands|agents|hooks|memory)/|vscode/settings\.json\b|gemini/(?:settings|config/hooks)\.json\b)`,
+		`>>?[ \t]*(?:[^\s;&|]*/)?hoxi\.json(?:$|[\s;&|)'"*?])`,
 		`(?:^|[\s'"=(@<>:,])(?:[^\s;&|]*/)?\.(?:ssh|aws|gnupg|kube|azure|codex)/`,
 		`(?:^|[\s'"=(@<>:,])(?:[^\s;&|]*/)?(?:\.config/(?:gh|gcloud|opencode)|\.local/share/opencode)/`,
 		`(?:^|[\s'"=(@<>:,])(?:[^\s;&|]*/)?library/keychains/`,
@@ -67,26 +66,6 @@ var (
 		`/api/hoxi/(?:tools/run|dataprofiles\b|mcp/guard\b|mcp-auth\b|intake\b|collab\b|ops\b|work/joined-collabs\b|schedules\b|computer/(?:action|grant|pause|stop))\b`,
 	}, "|"))
 
-	// Git option abbreviations (`--forc`, `--har`), combined short flags
-	// (`-uf`), `+refspec` force pushes and `:refspec` deletions count too.
-	// `checkout .` / `checkout -f` and `stash drop|clear` discard work, and
-	// `switch --force` / `--discard-changes` (including abbreviations) discard local changes.
-	destructiveGitRe = regexp.MustCompile(`\bgit\b[^\n;&|]*?\b(?:` + strings.Join([]string{
-		`branch\b[^\n;&|]*(?:\s--(?:delete|force)(?:[=\s]|$)|\s-[a-zA-Z]*[dDf][a-zA-Z]*(?:\s|$))`,
-		`worktree\s+(?:remove|prune)\b`,
-		`push\b[^\n;&|]*(?:\s--f(?:o(?:r\S*)?)?(?:[=\s]|$)|\s--d(?:e(?:l\S*)?)?(?:[=\s]|$)|\s--mi\S*|\s--pru\S*|\s-[a-zA-Z]*[fd][a-zA-Z]*(?:\s|$)|\s\+\S|\s:\S)`,
-		`reset\b[^\n;&|]*\s--h(?:a\S*)?(?:[=\s]|$)`,
-		`checkout\b[^\n;&|]*(?:\s--(?:\s|$)|\s-[a-zA-Z]*f[a-zA-Z]*(?:\s|$)|\s\.(?:[;&|]|\s|/|$))`,
-		`stash\s+(?:drop|clear)\b`,
-		`switch\b[^\n;&|]*(?:\s-[a-zA-Z]*f[a-zA-Z]*(?:\s|$)|\s--f(?:o(?:r\S*)?)?(?:[=\s]|$)|\s--di(?:s(?:c\S*)?)?(?:[=\s]|$))`,
-	}, "|") + `)`)
-
-	destructiveGitCleanRestoreRe = regexp.MustCompile(`\bgit\b[^\n;&|()]*?\b(?:clean\b[^\n;&|()]*\s-[a-zA-Z]*f[^\n;&|()]*|restore\b[^\n;&|()]*)`)
-	safeGitRestoreStagedRe       = regexp.MustCompile(`^git(?:\s+(?:-C\s+[^\s<>$` + "`" + `]+|--no-pager|--bare|--git-dir=[^\s<>$` + "`" + `]+|--work-tree=[^\s<>$` + "`" + `]+))*\s+restore((?:\s+(?:-[Sq]+|--staged|--quiet))+)(?:\s+--)?(?:\s+[^\s<>$` + "`" + `-][^\s<>$` + "`" + `]*)+(?:\s+(?:2?>\s*/dev/null|2>&1))*\s*$`)
-	safeGitRestoreHasStagedRe    = regexp.MustCompile(`(?:\s-[qS]*S[qS]*|\s--staged)(?:\s|$)`)
-	safeGitCleanDryRunRe         = regexp.MustCompile(`^git(?:\s+(?:-C\s+[^\s<>$` + "`" + `]+|--no-pager))*\s+clean((?:\s+(?:-[fdxXnq]+|--force|--dry-run|--quiet))+)(?:\s+--)?(?:\s+[^\s<>$` + "`" + `-][^\s<>$` + "`" + `]*)*(?:\s+(?:2?>\s*/dev/null|2>&1))*\s*$`)
-	safeGitCleanHasDryRunRe      = regexp.MustCompile(`(?:\s-[fdxXnq]*n[fdxXnq]*|\s--dry-run)(?:\s|$)`)
-
 	deobfuscator = strings.NewReplacer(`\`, "", `'`, "", `"`, "", `[`, "", `]`, "")
 
 	trailingParenRe        = regexp.MustCompile(`\)\s*$`)
@@ -105,8 +84,10 @@ var (
 	npmScriptRe            = regexp.MustCompile(`^(test|build|lint|check|typecheck)(:[\w.:-]+)?$`)
 	pnpmScriptRe           = regexp.MustCompile(`^(test|build|lint|check|typecheck)(:[\w.:-]+)?$`)
 	cargoUnsafeRe          = regexp.MustCompile(`^(--config|-Z|--target-dir|--manifest-path)`)
+	sortWriteRe            = regexp.MustCompile(`^-(?:[a-zA-Z]*o|-output(?:=|$))`)
 	gitBranchShortRe       = regexp.MustCompile(`^-(?:[arv]+)$`)
 	gitBranchLongRe        = regexp.MustCompile(`^(?:--all|--remotes|--verbose|--show-current|--no-color)$`)
+	gitTagListFlagRe       = regexp.MustCompile(`^(?:-l|--list|-i|--ignore-case|-n\d*|--(?:no-)?(?:contains|merged|color|column)|--(?:sort|points-at|format|contains|no-contains|merged|no-merged|color|column)(?:=.*)?)$`)
 
 	benignPathExportRe     = regexp.MustCompile(`^export[ \t]+PATH=[A-Za-z0-9_./:$~{}-]+$`)
 	envVarAssignmentWordRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
@@ -119,9 +100,13 @@ var (
 
 var (
 	simpleSafeTools = setOf("ls", "pwd", "cat", "head", "tail", "wc", "find", "grep", "rg", "fd",
-		"lsof", "ps", "which", "whereis", "uname", "stat", "file", "du", "df", "pytest", "tsc")
+		"lsof", "ps", "which", "whereis", "uname", "stat", "file", "du", "df", "pytest", "tsc",
+		"sort", "uniq", "cut", "tr", "diff", "cmp", "basename", "dirname", "realpath", "readlink",
+		"date", "shasum", "sha256sum", "md5", "md5sum", "nl")
 	gitReadSubcommands = setOf("status", "diff", "log", "show", "rev-parse", "ls-files",
-		"check-ignore", "blame", "describe", "merge-base", "symbolic-ref")
+		"check-ignore", "blame", "describe", "merge-base", "symbolic-ref",
+		"show-ref", "ls-tree", "rev-list", "shortlog", "for-each-ref", "name-rev",
+		"diff-tree", "diff-files", "diff-index")
 	goReadSubcommands = setOf("test", "vet", "build", "list", "version", "env")
 	// Flags that run another binary or write to an arbitrary path.
 	goUnsafeFlags = setOf("exec", "toolexec", "vettool", "o", "ldflags", "gccgoflags",
@@ -187,27 +172,8 @@ func isDestructiveCommandWith(command string, allowGrantable bool) bool {
 	return matchesDestructive(blob) || matchesDestructive(deobfuscator.Replace(blob))
 }
 
-func isSafeGitCleanOrRestoreMatch(m string) bool {
-	if sub := safeGitRestoreStagedRe.FindStringSubmatch(m); sub != nil {
-		return safeGitRestoreHasStagedRe.MatchString(sub[1])
-	}
-	if sub := safeGitCleanDryRunRe.FindStringSubmatch(m); sub != nil {
-		return safeGitCleanHasDryRunRe.MatchString(sub[1])
-	}
-	return false
-}
-
-func hasDestructiveGitCleanOrRestore(blob string) bool {
-	for _, m := range destructiveGitCleanRestoreRe.FindAllString(blob, -1) {
-		if !isSafeGitCleanOrRestoreMatch(m) {
-			return true
-		}
-	}
-	return false
-}
-
 func matchesDestructive(blob string) bool {
-	return destructiveRe.MatchString(blob) || destructiveGitRe.MatchString(blob) || hasDestructiveGitCleanOrRestore(blob) || hasProtectedGitOutput(blob) || hasProtectedHoxiShellWrite(blob) || hasUnsafeClaudeSkillShellAccess(blob) || hasMutatingHoxiScheduleCommand(blob) || hasExecFlagOrEnvRisk(blob)
+	return destructiveRe.MatchString(blob) || hasDestructiveGit(blob) || hasProtectedControlShellWrite(blob) || hasProtectedGitOutput(blob) || hasProtectedHoxiShellWrite(blob) || hasUnsafeClaudeSkillShellAccess(blob) || hasMutatingHoxiScheduleCommand(blob) || hasExecFlagOrEnvRisk(blob)
 }
 
 // decideCommandPermission mirrors decidePermission({permission:"bash", patterns:[command]}).
@@ -517,7 +483,7 @@ func isSafeWords(words []string) bool {
 		if !ok || len(gitArgs) == 0 {
 			return false
 		}
-		if isReadOnlyGitBranch(gitArgs) || (gitArgs[0] == "worktree" && len(gitArgs) > 1 && gitArgs[1] == "list") {
+		if isReadOnlyGitBranch(gitArgs) || isReadOnlyGitInspectSubcommand(gitArgs) || (gitArgs[0] == "worktree" && len(gitArgs) > 1 && gitArgs[1] == "list") {
 			return true
 		}
 		return gitReadSubcommands[gitArgs[0]] && noneMatch(gitArgs[1:], gitOutputRe)
@@ -710,6 +676,8 @@ func toolArgsSafe(cmd string, args []string) bool {
 		return noneMatch(args, pytestWriteRe)
 	case "tsc":
 		return noneMatch(args, tscWriteRe)
+	case "sort":
+		return noneMatch(args, sortWriteRe)
 	}
 	return true
 }
@@ -773,4 +741,39 @@ func isReadOnlyGitBranch(args []string) bool {
 		}
 	}
 	return true
+}
+
+func isReadOnlyGitInspectSubcommand(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "remote":
+		if len(args) == 1 {
+			return true
+		}
+		if len(args) == 2 && (args[1] == "-v" || args[1] == "--verbose") {
+			return true
+		}
+		if len(args) == 3 && args[1] == "get-url" && !strings.HasPrefix(args[2], "-") {
+			return true
+		}
+		return len(args) == 4 && args[1] == "show" && args[2] == "-n" && !strings.HasPrefix(args[3], "-")
+	case "tag":
+		if len(args) == 1 {
+			return true
+		}
+		if args[1] != "-l" && args[1] != "--list" {
+			return false
+		}
+		for _, a := range args[2:] {
+			if strings.HasPrefix(a, "-") && !gitTagListFlagRe.MatchString(a) {
+				return false
+			}
+		}
+		return true
+	case "stash":
+		return len(args) >= 2 && (args[1] == "list" || args[1] == "show") && noneMatch(args[2:], gitOutputRe)
+	}
+	return false
 }

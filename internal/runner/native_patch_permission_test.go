@@ -225,7 +225,7 @@ func TestNativePatchTrustedTempAndProjectHoxiScratch(t *testing.T) {
 
 	// Rejected bypasses: project .hoxi protected/state subpaths still ask.
 	check(local, "patch_protected", false, filepath.Join(primary, ".hoxi", "skills", "evil", "SKILL.md"))
-	check(local, "patch_secret", false, filepath.Join(primary, ".hoxi", "commands", "run.md"))
+	check(local, "patch_protected", false, filepath.Join(primary, ".hoxi", "commands", "run.md"))
 	check(local, "patch_secret", false, filepath.Join(primary, ".hoxi", "hooks", "pre.sh"))
 	check(local, "patch_secret", false, filepath.Join(primary, ".hoxi", "approval-policy.json"))
 

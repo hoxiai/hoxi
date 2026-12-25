@@ -13,6 +13,8 @@ var (
 		"read_file":                     true,
 		"read_many_files":               true,
 		"view_file":                     true,
+		"view_file_outline":             true,
+		"view_code_item":                true,
 		"list_dir":                      true,
 		"list_directory":                true,
 		"find_by_name":                  true,
@@ -36,6 +38,7 @@ var (
 	}
 	hookEditTools = map[string]bool{
 		"edit_file":                  true,
+		"multi_edit":                 true,
 		"write_to_file":              true,
 		"write_file":                 true,
 		"replace":                    true,

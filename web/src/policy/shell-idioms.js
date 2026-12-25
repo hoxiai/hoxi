@@ -730,3 +730,16 @@ export function constSegmentsHaveSecret(command, segs, { shellWords, pathSecret 
   }
   return false;
 }
+
+export function constEscapesAndChain(command, segs, assignIdx, name, shellExpansionNames) {
+  let chainEnd = assignIdx;
+  while (chainEnd + 1 < segs.length && segs[chainEnd].next === "&" && segs[chainEnd + 1].before === "&") {
+    chainEnd++;
+  }
+  for (let j = chainEnd + 1; j < segs.length; j++) {
+    const names = shellExpansionNames(command.slice(segs[j].start, segs[j].end));
+    if (names === null) return true;
+    if (names.includes(name)) return true;
+  }
+  return false;
+}

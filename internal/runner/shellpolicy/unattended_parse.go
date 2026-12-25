@@ -50,20 +50,35 @@ type pendingHeredoc struct {
 	dash   bool
 }
 
+const (
+	caseStateWaitIn  = 1
+	caseStatePattern = 2
+	caseStateBody    = 3
+)
+
+type uCaseFrame struct {
+	state      int
+	depth      int
+	hasSubject bool
+}
+
+var uCaseLeadKeywords = setOf("if", "elif", "while", "until", "then", "else", "do", "!", "{")
+
 type uParser struct {
-	s       string
-	i       int
-	out     *uScript
-	cur     *uSeg
-	word    strings.Builder
-	inWord  bool
-	start   int // where the word being read began
-	dyn     bool
-	proc    bool
-	redir   string // "", "in", "out", "herestring": the next word is a redirect target
-	pipe    bool   // the segment being built reads a pipe
-	pending []pendingHeredoc
-	depth   int // open `(` inside a nested `$(…)` region
+	s          string
+	i          int
+	out        *uScript
+	cur        *uSeg
+	word       strings.Builder
+	inWord     bool
+	start      int // where the word being read began
+	dyn        bool
+	proc       bool
+	redir      string // "", "in", "out", "herestring": the next word is a redirect target
+	pipe       bool   // the segment being built reads a pipe
+	pending    []pendingHeredoc
+	depth      int // open `(` inside a nested `$(…)` region
+	caseFrames []uCaseFrame
 }
 
 // parseUnattendedScript parses a whole command. ok is false for input the
@@ -85,6 +100,15 @@ func newUParser(s string) *uParser {
 // region. It returns the index of that `)`.
 func (p *uParser) run(nested bool) (int, bool) {
 	for p.i < len(p.s) {
+		if len(p.caseFrames) > 0 {
+			top := &p.caseFrames[len(p.caseFrames)-1]
+			if top.state == caseStatePattern && p.depth == top.depth {
+				if !p.readCasePattern() {
+					return 0, false
+				}
+				continue
+			}
+		}
 		c := p.s[p.i]
 		if !p.inWord {
 			p.start = p.i
@@ -138,6 +162,24 @@ func (p *uParser) run(nested bool) (int, bool) {
 		case c == ';':
 			p.endWord()
 			p.flush(false)
+			if len(p.caseFrames) > 0 {
+				top := &p.caseFrames[len(p.caseFrames)-1]
+				if top.state == caseStateBody && p.depth == top.depth {
+					if p.peek(1) == ';' {
+						p.i += 2
+						if p.peek(0) == '&' {
+							p.i++
+						}
+						top.state = caseStatePattern
+						continue
+					}
+					if p.peek(1) == '&' {
+						p.i += 2
+						top.state = caseStatePattern
+						continue
+					}
+				}
+			}
 			p.i++
 		case c == '&':
 			p.endWord()
@@ -177,15 +219,14 @@ func (p *uParser) run(nested bool) (int, bool) {
 				continue
 			}
 			p.endWord()
-			if len(p.cur.words) == 0 && p.peek(1) == '(' {
-				// `(( … ))` arithmetic: only nested substitutions can run.
-				if !p.readNested(p.i+2, false, true) {
-					return 0, false
+			if p.isLeadKeywordPosition() && p.peek(1) == '(' {
+				// `(( … ))` arithmetic (standalone or after if/while/elif/!):
+				// only nested substitutions can run. Fall back to a normal
+				// subshell if the closing `))` is not adjacent.
+				if p.readArithmetic(p.i + 2) {
+					p.flush(false)
+					continue
 				}
-				if p.peek(0) == ')' {
-					p.i++
-				}
-				continue
 			}
 			p.flush(false)
 			p.depth++
@@ -194,7 +235,7 @@ func (p *uParser) run(nested bool) (int, bool) {
 			p.endWord()
 			p.flush(false)
 			if nested && p.depth == 0 {
-				if p.hasCaseKeyword() {
+				if len(p.caseFrames) > 0 {
 					return 0, false
 				}
 				return p.i, len(p.pending) == 0
@@ -217,21 +258,7 @@ func (p *uParser) run(nested bool) (int, bool) {
 	}
 	p.endWord()
 	p.flush(false)
-	return len(p.s), len(p.pending) == 0
-}
-
-func (p *uParser) hasCaseKeyword() bool {
-	for _, seg := range p.out.segs {
-		for _, w := range seg.words {
-			if w.dynamic {
-				continue
-			}
-			if w.text == "case" {
-				return true
-			}
-		}
-	}
-	return false
+	return len(p.s), len(p.pending) == 0 && len(p.caseFrames) == 0
 }
 
 func (p *uParser) peek(off int) byte {
@@ -264,6 +291,34 @@ func (p *uParser) endWord() {
 		p.cur.stdin, p.cur.stdinText, p.cur.stdinDynamic = "herestring", w.text, w.dynamic
 	case "out":
 	default:
+		if len(p.caseFrames) > 0 {
+			top := &p.caseFrames[len(p.caseFrames)-1]
+			if top.depth == p.depth {
+				if top.state == caseStateWaitIn {
+					p.cur.words = append(p.cur.words, w)
+					if !w.dynamic && w.text == "in" && top.hasSubject {
+						p.flush(false)
+						top.state = caseStatePattern
+					} else {
+						top.hasSubject = true
+					}
+					p.redir = ""
+					return
+				}
+				if top.state == caseStateBody && !w.dynamic && w.text == "esac" && p.isLeadKeywordPosition() {
+					p.cur.words = append(p.cur.words, w)
+					p.caseFrames = p.caseFrames[:len(p.caseFrames)-1]
+					p.redir = ""
+					return
+				}
+			}
+		}
+		if !w.dynamic && w.text == "case" && p.isLeadKeywordPosition() {
+			p.cur.words = append(p.cur.words, w)
+			p.caseFrames = append(p.caseFrames, uCaseFrame{state: caseStateWaitIn, depth: p.depth})
+			p.redir = ""
+			return
+		}
 		p.cur.words = append(p.cur.words, w)
 	}
 	p.redir = ""
@@ -313,9 +368,12 @@ func (p *uParser) readDollar(inDouble bool) bool {
 	switch {
 	case next == '(':
 		p.inWord, p.dyn = true, true
+		if p.peek(2) == '(' && p.readArithmetic(p.i+3) {
+			return true
+		}
 		return p.readNested(p.i+2, false, false)
 	case next == '{':
-		end := braceEnd(p.s, p.i+2)
+		end := braceEnd(p.s, p.i+2, inDouble)
 		if end < 0 {
 			return false
 		}
@@ -330,12 +388,13 @@ func (p *uParser) readDollar(inDouble bool) bool {
 			n++
 		}
 		p.out.vars[name[:n]] = true
-		if strings.Contains(inner, "$") || strings.Contains(inner, "`") {
-			child, ok := parseUnattendedScript(inner)
-			if !ok {
+		if strings.ContainsAny(inner, "$`") {
+			sub := newUParser(inner)
+			if !sub.readParamBody(inDouble) {
 				return false
 			}
-			p.out.children = append(p.out.children, child)
+			sub.out.dataOnly = true
+			p.out.children = append(p.out.children, sub.out)
 		}
 		p.inWord, p.dyn = true, true
 		p.i = end + 1
@@ -513,6 +572,7 @@ func (p *uParser) readHeredocBodies() bool {
 				line, next = p.s[p.i:p.i+end], p.i+end+1
 			}
 			p.i = next
+			line = strings.TrimSuffix(line, "\r")
 			cmp := line
 			if h.dash {
 				cmp = strings.TrimLeft(cmp, "\t")
@@ -545,38 +605,6 @@ func (p *uParser) readHeredocBodies() bool {
 	}
 	p.pending = nil
 	return true
-}
-
-// braceEnd returns the index of the `}` closing a `${` whose body starts at
-// start, or -1.
-func braceEnd(s string, start int) int {
-	depth := 0
-	var quote byte
-	for i := start; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case quote == '\'':
-			if c == '\'' {
-				quote = 0
-			}
-		case c == '\\':
-			i++
-		case quote == '"':
-			if c == '"' {
-				quote = 0
-			}
-		case c == '\'' || c == '"':
-			quote = c
-		case c == '{':
-			depth++
-		case c == '}':
-			if depth == 0 {
-				return i
-			}
-			depth--
-		}
-	}
-	return -1
 }
 
 // isArrayKeysExpansion reports `${!arr[@]}` / `${!arr[*]}` (array key/index

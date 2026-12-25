@@ -439,7 +439,7 @@ func validateReadOnlyHeredocSegment(rawSeg string) (string, bool) {
 			idx++
 			continue
 		}
-		if (family == "node" && inlineSafeNodeFlags[w]) || (family != "node" && inlineSafePyFlags[w]) {
+		if (family == "node" && isInlineSafeNodeFlag(w)) || (family != "node" && inlineSafePyFlags[w]) {
 			idx++
 			continue
 		}

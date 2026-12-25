@@ -6,10 +6,19 @@
 // command untouched. internal/runner/shellpolicy/testdata/permission-policy.cases.json keeps both
 // ports aligned.
 
-import { attachedInlineCode, inlineScriptTrailingArgsSafe } from "./inline-script-arguments.js";
+import { attachedInlineCode, inlineScriptTrailingArgsSafe, isInlineSafeNodeFlag } from "./inline-script-arguments.js";
 import { isSafeXargsArgs, timeoutPrefixLength, unwrapCommandPrefixes } from "./command-wrappers.js";
 import { isProtectedShellReadPath, isSecretPath, isSensitiveExternalPath } from "./external-path-risk.js";
 import { jqDataArguments, sqliteReadOnlyQueryArguments } from "./query-data-args.js";
+import {
+  cargoTestDataArguments,
+  gitDiffSearchArguments,
+  gitGrepDataArguments,
+  hoxiCodeIndexDataArguments,
+  maskCasePatternLiterals,
+  searchDataArguments,
+  xargsSearchInnerSeg,
+} from "./search-data-args.js";
 
 const MASKED_DATA_ARGUMENT = "Q";
 
@@ -23,16 +32,6 @@ export const DATA_ARG_INTERPRETERS = setOf("sh", "bash", "zsh", "dash", "ksh", "
 // reaches them through a pipe or a written file.
 const DATA_SCRIPT_INTERPRETERS = setOf("python", "python3", "node", "perl", "ruby", "php", "awk", "sed");
 
-const RG_VALUE_FLAGS = setOf("-A", "-B", "-C", "-m", "-g", "-t", "-T", "-M", "-j", "-d", "-E", "-r",
-  "--glob", "--iglob", "--type", "--type-not", "--type-add", "--type-clear", "--max-count",
-  "--context", "--after-context", "--before-context", "--max-columns", "--threads",
-  "--max-depth", "--maxdepth", "--sort", "--sortr", "--color", "--colors", "--encoding",
-  "--replace", "--max-filesize", "--path-separator", "--context-separator", "--engine",
-  "--pre", "--pre-glob", "--dfa-size-limit", "--regex-size-limit", "--field-match-separator");
-const GREP_VALUE_FLAGS = setOf("-A", "-B", "-C", "-m", "-d", "-D", "--include", "--exclude",
-  "--exclude-dir", "--exclude-from", "--max-count", "--context", "--after-context",
-  "--before-context", "--color", "--colour", "--label", "--binary-files", "--devices",
-  "--directories", "--group-separator");
 const ECHO_OPTION_RE = /^-[neE]+$/;
 const DATA_ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const GIT_GLOBAL_VALUE_FLAGS = setOf("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path");
@@ -258,7 +257,8 @@ function gitDataArguments(seg) {
   if (sub === "log" || sub === "shortlog") {
     return [...flagValueReplacements(seg, i + 1, setOf("--grep", "-S", "-G"), false), ...gitFormatArguments(seg, i + 1)];
   }
-  if (sub === "show" || sub === "diff") return [...gitFormatArguments(seg, i + 1), ...gitDiffSearchArguments(seg, i + 1)];
+  if (sub === "show" || sub === "diff") return [...gitFormatArguments(seg, i + 1), ...gitDiffSearchArguments(seg, i + 1, appendWholeWordMask)];
+  if (sub === "grep") return gitGrepDataArguments(seg, i + 1, appendWholeWordMask);
   return [];
 }
 
@@ -290,83 +290,13 @@ function ghDataArguments(seg) {
   if (i + 1 >= seg.length) return [];
   const entity = seg[i].value;
   const action = seg[i + 1].value;
+  if (["pr", "issue", "repo"].includes(entity) && action === "list") {
+    return flagValueReplacements(seg, i + 2, setOf("-S", "--search"), false);
+  }
   if (!["pr", "issue", "release"].includes(entity) || !["create", "edit", "comment", "close", "reopen"].includes(action)) {
     return [];
   }
   return flagValueReplacements(seg, i + 2, setOf("-t", "--title", "-b", "--body", "-n", "--notes"), false);
-}
-
-// Only mask an operand when every preceding option has known arity.
-const SEARCH_SWITCHES = setOf("--line-number", "--no-line-number", "--ignore-case", "--case-sensitive", "--smart-case",
-  "--fixed-strings", "--word-regexp", "--line-regexp", "--invert-match", "--only-matching",
-  "--with-filename", "--no-filename", "--hidden", "--no-ignore", "--no-heading",
-  "--heading", "--count", "--count-matches", "--files-with-matches", "--files-without-match", "--multiline",
-  "--multiline-dotall", "--no-messages", "--json", "--column", "--no-column", "--vimgrep",
-  "--stats", "--pcre2", "--trim", "--byte-offset", "--passthru", "--text", "--search-zip");
-const DIFF_SEARCH_SWITCHES = setOf("--cached", "--staged", "--stat", "--name-only", "--name-status", "--patch", "--pickaxe-all", "--pickaxe-regex");
-
-function gitDiffSearchArguments(seg, start) {
-  const out = [];
-  for (let i = start; i < seg.length; i++) {
-    const { value, literal } = seg[i];
-    if (!literal) break;
-    if (DIFF_SEARCH_SWITCHES.has(value)) continue;
-    if (!value.startsWith("-G") && !value.startsWith("-S")) break;
-    if (value.length === 2) i++;
-    appendWholeWordMask(out, seg, i);
-  }
-  return out;
-}
-
-function searchDataArguments(seg) {
-  const out = [];
-  let explicit = false;
-  let positional = -1;
-  const grep = baseName(seg[0].value) !== "rg";
-  const valueFlags = grep ? GREP_VALUE_FLAGS : RG_VALUE_FLAGS;
-  const shortSwitches = grep ? "abcEFGHiIhlLnoPqRrsvVwxZ" : ".0abcFhHiIlLnNopPqsSuUvVwxz";
-  for (let i = 1; i < seg.length; i++) {
-    const { value, literal } = seg[i];
-    if (value === "--" && literal) {
-      if (positional < 0) positional = i + 1;
-      break;
-    }
-    if (!value.startsWith("-") || value === "-") {
-      if (positional < 0) positional = i;
-      continue;
-    }
-    if (!literal || (grep && positional >= 0)) return out;
-    let flag = value;
-    let attached = false;
-    if (value.startsWith("--")) {
-      const eq = value.indexOf("=");
-      if (eq >= 0) {
-        flag = value.slice(0, eq);
-        attached = true;
-      }
-    } else {
-      let j = 1;
-      while (j < value.length && shortSwitches.includes(value[j])) j++;
-      if (j === value.length) continue;
-      flag = "-" + value[j];
-      attached = j + 1 < value.length;
-    }
-    if (SEARCH_SWITCHES.has(flag)) continue;
-    // Some grep implementations have optional values for context and color.
-    if (grep && !attached && ["-C", "--context", "--color", "--colour"].includes(flag)) return out;
-    const pattern = flag === "-e" || flag === "--regexp";
-    const file = flag === "-f" || flag === "--file";
-    if (positional >= 0 && (pattern || file)) return out;
-    if (!pattern && !file && !valueFlags.has(flag)) return out;
-    if (!attached) {
-      i++;
-      if (!seg[i]?.literal) return out;
-    }
-    if (pattern || file) explicit = true;
-    if (pattern) appendWholeWordMask(out, seg, i);
-  }
-  if (!explicit) appendWholeWordMask(out, seg, positional);
-  return out;
 }
 
 function packageManagerTestDataArguments(tool, seg) {
@@ -429,11 +359,23 @@ function dataArgumentReplacements(seg) {
     case "pnpm":
     case "yarn":
       return packageManagerTestDataArguments(tool, seg);
+    case "cargo":
+      return cargoTestDataArguments(seg, appendWholeWordMask);
+    case "hoxi":
+    case "hoxi.exe":
+      return hoxiCodeIndexDataArguments(seg, flagValueReplacements, appendWholeWordMask);
+    case "tar":
+    case "rsync":
+      return flagValueReplacements(seg, 1, setOf("--exclude", "--exclude-dir"), false);
     case "rg":
     case "grep":
     case "egrep":
     case "fgrep":
-      return searchDataArguments(seg);
+      return searchDataArguments(seg, appendWholeWordMask);
+    case "xargs": {
+      const inner = xargsSearchInnerSeg(seg);
+      return inner ? searchDataArguments(inner, appendWholeWordMask) : [];
+    }
     case "jq":
       return jqDataArguments(seg, appendWholeWordMask);
     case "sqlite3":
@@ -447,7 +389,7 @@ function dataArgumentReplacements(seg) {
 }
 
 export function maskCommandDataArguments(command) {
-  const s = String(command ?? "");
+  const s = maskCasePatternLiterals(String(command ?? ""));
   if (s.includes("`") || s.includes("$(") || s.includes("<<")) return s;
   const tokens = tokenize(s);
   if (!tokens) return s;
@@ -487,7 +429,8 @@ export function maskCommandDataArguments(command) {
     if (!segments[i][0].literal) return s;
     if (name === "xargs") {
       const xargsArgs = segments[i].slice(1).map((tok) => tok.value);
-      if (echoWritesFile || echoInPipe || (hasEcho && hasParen) || !isSafeXargsArgs(xargsArgs, i > 0 && pipedIn[i], isUnsafeXargsPath)) {
+      const okSearch = i > 0 && pipedIn[i] && xargsSearchInnerSeg(segments[i]) !== null;
+      if (echoWritesFile || echoInPipe || (hasEcho && hasParen) || (!isSafeXargsArgs(xargsArgs, i > 0 && pipedIn[i], isUnsafeXargsPath) && !okSearch)) {
         return s;
       }
       continue;
@@ -740,13 +683,13 @@ export function rewriteReadOnlyInlineSegment(seg, judge, inlineScriptTool, norma
       (family !== "node" && w === "-c")) && idx + 1 < spans.length) {
       codeSpan = spans[idx + 1]; idx += 2; break;
     }
-    if ((family === "node" && SAFE_NODE_FLAGS.has(w)) || (family !== "node" && SAFE_PY_FLAGS.has(w))) {
+    if ((family === "node" && isInlineSafeNodeFlag(w)) || (family !== "node" && SAFE_PY_FLAGS.has(w))) {
       idx++;
       continue;
     }
     return seg;
   }
-  if (!codeSpan || !inlineScriptTrailingArgsSafe(seg, family, spans, idx, SAFE_NODE_FLAGS)) return seg;
+  if (!codeSpan || !inlineScriptTrailingArgsSafe(seg, family, spans, idx, isInlineSafeNodeFlag)) return seg;
   const code = unquoteStrictInlineCodeArg(seg.slice(codeSpan.start, codeSpan.end));
   if (code === null || judge(family, code) !== "") return seg;
   return seg.slice(0, codeSpan.start) + MASKED_DATA_ARGUMENT + seg.slice(codeSpan.end);

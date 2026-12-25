@@ -194,12 +194,12 @@ func pathInsideWorktree(worktree, target string) bool {
 }
 
 var (
-	unattendedPublishRe   = regexp.MustCompile(`(?i)(?:^|[;&|(\n]|&&|\|\|)\s*(?:nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(?:git(?:\s+-C\s+\S+|\s+-c\s+\S+|\s+--git-dir=\S+|\s+--work-tree=\S+)*\s+push|gh\s+(?:release\s+create|pr\s+merge)|(?:npm|pnpm|yarn|bun)\s+(?:-r\s+|--recursive\s+)?publish|cargo\s+publish|twine\s+upload|gem\s+push|docker\s+push|terraform\s+(?:apply|destroy)|kubectl\s+(?:apply|delete)|helm\s+(?:install|upgrade)|(?:\./)?scripts/ai-release\.sh)\b`)
-	unattendedSudoRe      = regexp.MustCompile(`(?i)(?:^|[;&|(\n]|&&|\|\|)\s*(?:nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(?:sudo|su|doas)\b`)
-	unattendedEgressRe    = regexp.MustCompile(`(?i)(?:^|[;&|(\n'"` + "`" + `]|&&|\|\|)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+|nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(?:\S*/)?(?:curl|wget|http)\s+[^\n;&|]*?(?:authorization|bearer|x-api-key|\$\{?[A-Za-z_][A-Za-z0-9_]*(?:_KEY|_TOKEN|_SECRET)\b)`)
-	unattendedEgressArgRe = regexp.MustCompile(`(?i)(?:authorization|bearer|x-api-key|\$\{?[A-Za-z_][A-Za-z0-9_]*(?:_KEY|_TOKEN|_SECRET)\b)`)
-	unattendedSecretRe    = regexp.MustCompile(`(?i)(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})/(?:\.ssh|\.aws|\.gnupg|\.kube|\.azure|\.codex)(?:/|$)|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})/\.docker/config\.json|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})/\.config/(?:gh|gcloud|opencode)(?:/|$)|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})/\.local/share/opencode(?:/|$)|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})/\.(?:netrc|npmrc|pypirc|git-credentials|claude\.json)\b|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})/\.cargo/credentials|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})/Library/Keychains(?:/|$)|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})/\.hoxi/(?:relay-keys|work-apps|dataprofiles|tunnel(?:-dev)?|node-relay(?:-dev)?|auth|cloudflared|pairing|approval-policy|models|media-roles|intake|collab(?:-(?:joined|ops))?|schedules|hoxi)\.(?:json|db)\b|` + backgroundControlPattern + `|` + envFilePattern + `|` + envrcFilePattern + `|` + keyFilePattern)
-	unattendedWrappedRe   = regexp.MustCompile(`(?i)(?:bash|sh|zsh|eval|xargs)\b[^|&;\n]*\b(?:git\s+push|sudo|publish)\b`)
+	unattendedPublishRe         = regexp.MustCompile(`(?i)(?:^|[;&|(\n]|&&|\|\|)\s*(?:nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(?:git(?:\s+-C\s+\S+|\s+-c\s+\S+|\s+--git-dir=\S+|\s+--work-tree=\S+)*\s+push|gh\s+(?:release\s+create|pr\s+merge)|(?:npm|pnpm|yarn|bun)\s+(?:-r\s+|--recursive\s+)?publish|cargo\s+publish|twine\s+upload|gem\s+push|docker\s+push|terraform\s+(?:apply|destroy)|kubectl\s+(?:apply|delete)|helm\s+(?:install|upgrade)|(?:\./)?scripts/ai-release\.sh)\b`)
+	unattendedSudoRe            = regexp.MustCompile(`(?i)(?:^|[;&|(\n]|&&|\|\|)\s*(?:nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(?:sudo|su|doas)\b`)
+	unattendedEgressRe          = regexp.MustCompile(`(?i)(?:^|[;&|(\n'"` + "`" + `]|&&|\|\|)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+|nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(?:\S*/)?(?:curl|wget|http)\s+[^\n;&|]*?(?:(?:authorization|x-api-key)\s*:|\bbearer\s+\S|--oauth2-bearer\b|\$\{?[A-Za-z_][A-Za-z0-9_]*(?:_KEY|_TOKEN|_SECRET)\b)`)
+	unattendedEgressArgRe       = regexp.MustCompile(`(?i)(?:(?:authorization|x-api-key)\s*:|\bbearer\s+\S|--oauth2-bearer\b|\$\{?[A-Za-z_][A-Za-z0-9_]*(?:_KEY|_TOKEN|_SECRET)\b)`)
+	unattendedEgressHeaderKeyRe = regexp.MustCompile(`(?i)\b(?:authorization|bearer|x-api-key)\b`)
+	unattendedSecretRe          = regexp.MustCompile(`(?i)(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})/(?:\.ssh|\.aws|\.gnupg|\.kube|\.azure|\.codex)(?:/|$)|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})/\.docker/config\.json|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})/\.config/(?:gh|gcloud|opencode)(?:/|$)|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})/\.local/share/opencode(?:/|$)|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})/\.(?:netrc|npmrc|pypirc|git-credentials|claude\.json)\b|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})/\.cargo/credentials|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})/Library/Keychains(?:/|$)|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})/\.hoxi/(?:relay-keys|work-apps|dataprofiles|tunnel(?:-dev)?|node-relay(?:-dev)?|auth|cloudflared|pairing|approval-policy|models|media-roles|intake|collab(?:-(?:joined|ops))?|schedules|hoxi)\.(?:json|db)\b|` + backgroundControlPattern + `|` + envFilePattern + `|` + envrcFilePattern + `|` + keyFilePattern)
 )
 
 // unattendedCommandCategory classifies one shell command. Data arguments are
@@ -224,10 +224,11 @@ func unattendedCommandCategory(command string) string {
 }
 
 func scanUnattendedText(text string) string {
+	wrapped := classifyWrappedHighRisk(text)
 	switch {
-	case unattendedPublishRe.MatchString(text), unattendedWrappedRe.MatchString(text):
+	case unattendedPublishRe.MatchString(text), wrapped.publish, wrapped.gitPush:
 		return unattendedCategoryPublish
-	case unattendedSudoRe.MatchString(text):
+	case unattendedSudoRe.MatchString(text), wrapped.privilege:
 		return unattendedCategoryPriv
 	case unattendedEgressRe.MatchString(text):
 		return unattendedCategoryEgress
@@ -260,59 +261,74 @@ func unattendedSegmentCategory(command string) string {
 
 func unattendedArgvCategory(words []string) string {
 	base := strings.ToLower(filepath.Base(words[0]))
+	rest := words[1:]
 	switch base {
 	case "sudo", "su", "doas":
 		return unattendedCategoryPriv
 	case "git":
-		if gitHasSubcommand(words[1:], "push") {
+		if gitHasSubcommand(rest, "push") {
 			return unattendedCategoryPublish
 		}
 	case "gh":
-		if len(words) >= 3 && words[1] == "release" && words[2] == "create" {
-			return unattendedCategoryPublish
-		}
-		if len(words) >= 3 && words[1] == "pr" && words[2] == "merge" {
-			return unattendedCategoryPublish
+		if sub, after, ok := toolSubcommandStrings("gh", rest); ok {
+			next, _, _ := firstNonFlagString(after)
+			if (sub == "release" && next == "create") || (sub == "pr" && next == "merge") {
+				return unattendedCategoryPublish
+			}
 		}
 	case "npm", "pnpm", "yarn", "bun":
-		if argvHas(words[1:], "publish") {
-			return unattendedCategoryPublish
+		if sub, after, ok := toolSubcommandStrings(base, rest); ok {
+			if sub == "publish" {
+				return unattendedCategoryPublish
+			}
+			if base == "yarn" && sub == "npm" {
+				if next, _, ok2 := firstNonFlagString(after); ok2 && next == "publish" {
+					return unattendedCategoryPublish
+				}
+			}
 		}
 	case "cargo":
-		if argvHas(words[1:], "publish") {
+		if sub, _, ok := toolSubcommandStrings("cargo", rest); ok && sub == "publish" {
 			return unattendedCategoryPublish
 		}
 	case "twine":
-		if argvHas(words[1:], "upload") {
+		if sub, _, ok := toolSubcommandStrings("twine", rest); ok && sub == "upload" {
 			return unattendedCategoryPublish
 		}
 	case "gem":
-		if argvHas(words[1:], "push") {
+		if sub, _, ok := toolSubcommandStrings("gem", rest); ok && sub == "push" {
 			return unattendedCategoryPublish
 		}
 	case "docker":
-		if argvHas(words[1:], "push") {
-			return unattendedCategoryPublish
+		if sub, after, ok := toolSubcommandStrings("docker", rest); ok {
+			if sub == "push" {
+				return unattendedCategoryPublish
+			}
+			if sub == "image" || sub == "manifest" {
+				if next, _, ok2 := firstNonFlagString(after); ok2 && next == "push" {
+					return unattendedCategoryPublish
+				}
+			}
 		}
 	case "terraform":
-		if argvHas(words[1:], "apply") || argvHas(words[1:], "destroy") {
+		if sub, _, ok := toolSubcommandStrings("terraform", rest); ok && (sub == "apply" || sub == "destroy") {
 			return unattendedCategoryPublish
 		}
 	case "kubectl":
-		if argvHas(words[1:], "apply") || argvHas(words[1:], "delete") {
+		if sub, _, ok := toolSubcommandStrings("kubectl", rest); ok && (sub == "apply" || sub == "delete") {
 			return unattendedCategoryPublish
 		}
 	case "helm":
-		if argvHas(words[1:], "install") || argvHas(words[1:], "upgrade") {
+		if sub, _, ok := toolSubcommandStrings("helm", rest); ok && (sub == "install" || sub == "upgrade") {
 			return unattendedCategoryPublish
 		}
 	case "curl", "wget", "http":
-		if unattendedEgressArgRe.MatchString(strings.Join(words[1:], " ")) {
+		if hasHTTPEgressArgs(rest) {
 			return unattendedCategoryEgress
 		}
 	case "hoxi", "hoxi.exe":
-		if len(words) >= 2 && strings.EqualFold(words[1], "schedule") {
-			if len(words) < 3 || !isReadOnlyHoxiScheduleSub(words[2]) {
+		if len(rest) >= 1 && strings.EqualFold(rest[0], "schedule") {
+			if len(rest) < 2 || !isReadOnlyHoxiScheduleSub(rest[1]) {
 				return unattendedCategoryTool
 			}
 		}
@@ -321,6 +337,28 @@ func unattendedArgvCategory(words []string) string {
 		return unattendedCategoryPublish
 	}
 	return ""
+}
+
+func hasHTTPEgressArgs(args []string) bool {
+	if unattendedEgressArgRe.MatchString(strings.Join(args, " ")) {
+		return true
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "-H" || a == "--header" || a == "--proxy-header" {
+			if i+1 < len(args) && unattendedEgressHeaderKeyRe.MatchString(args[i+1]) {
+				return true
+			}
+			i++
+			continue
+		}
+		if strings.HasPrefix(a, "--header=") || strings.HasPrefix(a, "--proxy-header=") || (strings.HasPrefix(a, "-H") && len(a) > 2) {
+			if unattendedEgressHeaderKeyRe.MatchString(a) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func gitHasSubcommand(args []string, name string) bool {

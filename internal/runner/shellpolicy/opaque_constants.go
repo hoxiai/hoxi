@@ -332,7 +332,7 @@ func constBindings(command string, segs []constSeg) (map[string]constVal, map[st
 		delete(bound, name)
 	}
 	usedBefore := map[string]bool{}
-	for _, seg := range segs {
+	for segIdx, seg := range segs {
 		text := strings.TrimSpace(seg.text(command))
 		if isPathPrependExport(text) {
 			// PATH stays unbound: its own judge clears the export, and binding
@@ -371,7 +371,8 @@ func constBindings(command string, segs []constSeg) (map[string]constVal, map[st
 			}
 			continue
 		}
-		uncertain := seg.before == sepAnd || seg.before == sepOr || seg.before == sepPipe || seg.before == sepAsync || seg.next == sepPipe
+		uncertain := seg.before == sepOr || seg.before == sepPipe || seg.before == sepAsync || seg.next == sepPipe ||
+			(seg.before == sepAnd && constEscapesAndChain(command, segs, segIdx, name))
 		if !pure || uncertain || usedBefore[name] || harmlessEnvVars[name] || invalid[name] || poisoned[name] {
 			poison(name)
 			continue

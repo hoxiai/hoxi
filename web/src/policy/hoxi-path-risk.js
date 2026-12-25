@@ -83,10 +83,21 @@ const CREDENTIAL_ENV_FRAGMENTS = [
   "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "APIKEY", "API_KEY", "ACCESS_KEY", "PRIVATE_KEY",
 ];
 const CREDENTIAL_ENV_PARTS = new Set(["AUTH", "PAT", "AUTHTOKEN"]);
+const NON_CREDENTIAL_ENV_NAMES = new Set([
+  "MAX_TOKENS", "INPUT_TOKENS", "OUTPUT_TOKENS", "PROMPT_TOKENS",
+  "COMPLETION_TOKENS", "TOTAL_TOKENS", "CONTEXT_TOKENS", "CACHE_TOKENS",
+  "TOKEN_COUNT", "TOKEN_LIMIT", "TOKEN_BUDGET", "MAX_OUTPUT_TOKENS", "MAX_INPUT_TOKENS",
+  "CACHE_KEY", "SORT_KEY", "I18N_KEY", "LOCALE_KEY", "PRIMARY_KEY", "FOREIGN_KEY",
+  "GROUP_KEY", "PARTITION_KEY", "ROUTE_KEY", "QUERY_KEY", "STATE_KEY", "STORAGE_KEY",
+  "FILTER_KEY", "LABEL_KEY", "TITLE_KEY", "ITEM_KEY", "ROW_KEY", "COL_KEY",
+  "COLUMN_KEY", "FIELD_KEY", "INDEX_KEY", "MAP_KEY", "HOT_KEY", "SHORTCUT_KEY",
+  "FILE_PAT", "GREP_PAT", "SEARCH_PAT", "TEST_PAT", "GLOB_PAT", "REGEX_PAT",
+  "MATCH_PAT", "URL_PAT", "LINE_PAT", "PATH_PAT", "NAME_PAT",
+]);
 
 export function isCredentialEnvNameLexical(name) {
   const upper = String(name ?? "").trim().toUpperCase();
-  if (!upper) return false;
+  if (!upper || NON_CREDENTIAL_ENV_NAMES.has(upper)) return false;
   if (CREDENTIAL_ENV_NAMES.has(upper) || upper.startsWith("GIT_CONFIG_KEY_") || upper.startsWith("GIT_CONFIG_VALUE_")) return true;
   if (CREDENTIAL_ENV_FRAGMENTS.some((f) => upper.includes(f))) return true;
   if (upper.split("_").some((p) => CREDENTIAL_ENV_PARTS.has(p))) return true;
@@ -234,7 +245,7 @@ function configuredClaudeHomeSlash() {
   return cleaned;
 }
 
-function isGlobalClaudeHomePath(rawPath) {
+export function isGlobalClaudeHomePath(rawPath) {
   const trimmed = String(rawPath || "").trim();
   if (!trimmed) return false;
   const slash = trimmed.replaceAll("\\", "/").toLowerCase().replace(/\/+$/, "");
@@ -500,6 +511,18 @@ export function isProjectClaudeConfigReadPath(rawPath) {
   }
   if (split.suffix.length === 1) return PROJECT_CLAUDE_SAFE_READ_FILES.has(split.suffix[0]);
   return PROJECT_CLAUDE_SAFE_DOC_SUBDIRS.has(split.suffix[0]);
+}
+
+export function isProjectHoxiDocReadPath(rawPath) {
+  if (typeof rawPath !== "string" || !rawPath || rawPath !== rawPath.trim()) return false;
+  const split = splitProjectDotDirPath(rawPath, ".hoxi", true);
+  if (!split || split.suffix.length < 1) return false;
+  if (split.suffix[0] !== "commands" && split.suffix[0] !== "agents") return false;
+  for (const seg of split.suffix.slice(1)) {
+    if (!seg || seg === "." || seg === ".." || seg.startsWith(".") || /[*?[\]{}$`\\]/.test(seg)) return false;
+    if (isHoxiDisallowedScratchSeg(seg, false) || isHoxiProtectedStateFilename(seg)) return false;
+  }
+  return true;
 }
 
 export function isProjectHoxiMemorySessionReadPath(rawPath) {

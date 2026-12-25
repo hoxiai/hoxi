@@ -690,6 +690,35 @@ func isProjectClaudeConfigReadPath(rawPath string) bool {
 	return projectClaudeSafeDocSubdirs[suffix[0]]
 }
 
+// isProjectHoxiDocReadPath reports whether rawPath targets a project-local
+// git-shared `.hoxi/commands` or `.hoxi/agents` directory or markdown file
+// inside it (`.hoxi/commands/<name>.md`, `.hoxi/agents/<name>.md`). Global
+// `~/.hoxi/`, hooks, memory/project.md, dotfiles, globs, traversals, and
+// secrets always return false. Used ONLY for read-only gates; writes stay
+// strictly protected and non-exemptable.
+func isProjectHoxiDocReadPath(rawPath string) bool {
+	if rawPath == "" || rawPath != strings.TrimSpace(rawPath) {
+		return false
+	}
+	_, suffix, ok := splitProjectDotDirPath(rawPath, ".hoxi", true)
+	if !ok || len(suffix) < 1 {
+		return false
+	}
+	if suffix[0] != "commands" && suffix[0] != "agents" {
+		return false
+	}
+	for _, seg := range suffix[1:] {
+		if seg == "" || seg == "." || seg == ".." || strings.HasPrefix(seg, ".") ||
+			strings.ContainsAny(seg, "*?[]{}$`\\") {
+			return false
+		}
+		if isHoxiDisallowedScratchSeg(seg, false) || isHoxiProtectedStateFilename(seg) {
+			return false
+		}
+	}
+	return true
+}
+
 // isProjectHoxiMemorySessionReadPath reports whether rawPath targets the
 // project-local `.hoxi/memory/sessions` directory or a single markdown session
 // summary inside it (`.hoxi/memory/sessions/<name>.md`). Global `~/.hoxi/`,

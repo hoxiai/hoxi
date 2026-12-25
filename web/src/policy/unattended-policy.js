@@ -16,18 +16,18 @@ import { destructiveScanForms, setInlineGrantableJudge } from "./shell-substitut
 import { isOpaqueShellCommand } from "./opaque-command.js";
 import { ENV_FILE_PATTERN, ENVRC_FILE_PATTERN, KEY_FILE_PATTERN, unwrapSandboxCommand, splitCommandChain, shellWords } from "./permission-policy.js";
 import { hasProtectedGitOutput } from "./git-output.js";
-import { BACKGROUND_CONTROL_PATTERN } from "./hoxi-path-risk.js";
+import { BACKGROUND_CONTROL_PATTERN, isCredentialEnvNameLexical } from "./hoxi-path-risk.js";
+import { classifyWrappedHighRisk } from "./protected-shell-write.js";
 import { concretizeLiterals, shellExpansionNames } from "./shell-constants.js";
-import { attachedInlineCode } from "./inline-script-arguments.js";
+import { attachedInlineCode, isInlineSafeNodeFlag } from "./inline-script-arguments.js";
 import { grantableInlineCodeCategory, unattendedInlineCodeCategory } from "./inline-script-capability.js";
-import { isLocalOnlyGitWords } from "./trusted-case-split.js";
+import { isGlobCommandWord, isLocalOnlyGitWords } from "./trusted-case-split.js";
+import { argvCategory, argvHas, toolCategory } from "./unattended-tools.js";
 
 const publishRe = /(?:^|[;&|(\n]|&&|\|\|)\s*(?:nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(?:git(?:\s+-C\s+\S+|\s+-c\s+\S+|\s+--git-dir=\S+|\s+--work-tree=\S+)*\s+push|gh\s+(?:release\s+create|pr\s+merge)|(?:npm|pnpm|yarn|bun)\s+(?:-r\s+|--recursive\s+)?publish|cargo\s+publish|twine\s+upload|gem\s+push|docker\s+push|terraform\s+(?:apply|destroy)|kubectl\s+(?:apply|delete)|helm\s+(?:install|upgrade)|(?:\.\/)?scripts\/ai-release\.sh)\b/i;
 const sudoRe = /(?:^|[;&|(\n]|&&|\|\|)\s*(?:nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(?:sudo|su|doas)\b/i;
-const egressRe = /(?:^|[;&|(\n'"`]|&&|\|\|)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+|nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(?:\S*\/)?(?:curl|wget|http)\s+[^\n;&|]*?(?:authorization|bearer|x-api-key|\$\{?[A-Za-z_][A-Za-z0-9_]*(?:_KEY|_TOKEN|_SECRET)\b)/i;
-const egressArgRe = /(?:authorization|bearer|x-api-key|\$\{?[A-Za-z_][A-Za-z0-9_]*(?:_KEY|_TOKEN|_SECRET)\b)/i;
+const egressRe = /(?:^|[;&|(\n'"`]|&&|\|\|)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+|nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(?:\S*\/)?(?:curl|wget|http)\s+[^\n;&|]*?(?:(?:authorization|x-api-key)\s*:|\bbearer\s+\S|--oauth2-bearer\b|\$\{?[A-Za-z_][A-Za-z0-9_]*(?:_KEY|_TOKEN|_SECRET)\b)/i;
 const secretRe = new RegExp(/(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})\/(?:\.ssh|\.aws|\.gnupg|\.kube|\.azure|\.codex)(?:\/|$)|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})\/\.docker\/config\.json|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})\/\.config\/(?:gh|gcloud|opencode)(?:\/|$)|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})\/\.local\/share\/opencode(?:\/|$)|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})\/\.(?:netrc|npmrc|pypirc|git-credentials|claude\.json)\b|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})\/\.cargo\/credentials|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})\/Library\/Keychains(?:\/|$)|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})\/\.hoxi\/(?:relay-keys|work-apps|dataprofiles|tunnel(?:-dev)?|node-relay(?:-dev)?|auth|cloudflared|pairing|approval-policy|models|media-roles|intake|collab(?:-(?:joined|ops))?|schedules|hoxi)\.(?:json|db)\b/.source + "|" + BACKGROUND_CONTROL_PATTERN + "|" + ENV_FILE_PATTERN + "|" + ENVRC_FILE_PATTERN + "|" + KEY_FILE_PATTERN, "i");
-const wrappedRe = /(?:bash|sh|zsh|eval|xargs)\b[^|&;\n]*\b(?:git\s+push|sudo|publish)\b/i;
 
 // Kept byte-identical with unattendedScriptCapabilityRe in Go.
 export const SCRIPT_CAPABILITY_RE = /\b(?:subprocess|system|popen\w*|spawn\w*|exec\w*|fork\w*|pty|commands|shell_exec|passthru|proc_open|open3|ctypes|cffi|dlopen|eval|compile|importlib|getattr|vars|globals|pickle|marshal|environ|getenv|putenv|ENV|socket|urllib\d?|requests|httpx|aiohttp|http|https|smtplib|ftplib|telnetlib|paramiko|net|tls|dgram|undici|fetch|XMLHttpRequest|WebSocket|LWP|URI|ObjC|NSTask|Function)\b|__\w+__|child_process|worker_threads|process\s*\.\s*(?:env|binding|dlopen|mainModule)|sys\s*\.\s*modules|\brequire\s*\(\s*[^'"\s)]|\bimport\s*\(|Deno\s*\.\s*(?:run|Command|env)|Bun\s*\.\s*(?:spawn|env|\$)|Net::|HTTP::|IO::Socket|%x|\bqx\b|[Dd]o\s+[Ss]hell\s+[Ss]cript|`/;
@@ -45,40 +45,9 @@ const NETWORK_TOOLS = set("curl", "wget", "http", "https", "xh", "httpie", "nc",
   "dig", "nslookup", "host", "ping", "mail", "sendmail");
 const ENV_DUMPERS = set("env", "printenv", "set", "export", "declare", "typeset", "compgen");
 const KEYWORDS = set("{", "}", "!", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "esac", "coproc", "time", "noglob", "nocorrect");
-const GIT_GLOBAL_VALUE_FLAGS = set("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path");
 const INTERP_VALUE_FLAGS = set("-m", "-W", "-X", "-r", "--require", "--import", "-I", "-C");
-const KNOWN_GIT_SUBCOMMANDS = set("add", "am", "annotate", "apply", "archive", "bisect", "blame", "branch", "bundle",
-  "cat-file", "check-attr", "check-ignore", "check-mailmap", "check-ref-format", "checkout", "checkout-index",
-  "cherry", "cherry-pick", "clean", "clone", "column", "commit", "commit-graph", "commit-tree", "config",
-  "count-objects", "describe", "diff", "diff-files", "diff-index", "diff-tree", "difftool", "fetch",
-  "fetch-pack", "for-each-ref", "format-patch", "fsck", "gc", "grep", "hash-object", "help", "init",
-  "interpret-trailers", "lfs", "log", "ls-files", "ls-remote", "ls-tree", "maintenance", "merge", "merge-base",
-  "merge-file", "merge-tree", "mergetool", "mktree", "mv", "name-rev", "notes", "pack-refs", "patch-id",
-  "prune", "pull", "push", "range-diff", "read-tree", "rebase", "reflog", "remote", "repack", "replace",
-  "request-pull", "rerere", "reset", "restore", "rev-list", "rev-parse", "revert", "rm", "send-email",
-  "send-pack", "http-push", "shortlog", "show", "show-branch", "show-ref", "sparse-checkout", "stash", "status",
-  "stripspace", "submodule", "subtree", "switch", "symbolic-ref", "tag", "update-index", "update-ref", "var",
-  "verify-commit", "verify-tag", "version", "whatchanged", "worktree", "write-tree", "credential",
-  "credential-osxkeychain", "credential-store", "credential-cache", "fast-export", "fast-import",
-  "filter-branch", "gui", "citool", "hook", "index-pack", "pack-objects", "unpack-objects", "verify-pack",
-  "mktag", "multi-pack-index", "prune-packed", "update-server-info", "fmt-merge-msg", "bugreport",
-  "show-index", "get-tar-commit-id", "mailinfo", "mailsplit", "merge-index", "replay", "unpack-file");
 
-// Mirrors isCredentialEnvName in internal/runner/sandbox_env.go.
-const CREDENTIAL_NAMES = set("SSH_AUTH_SOCK", "SSH_AGENT_PID", "GPG_AGENT_INFO", "GIT_ASKPASS", "SSH_ASKPASS",
-  "SUDO_ASKPASS", "KUBECONFIG", "DOCKER_CONFIG", "NETRC", "AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE",
-  "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT");
-const CREDENTIAL_FRAGMENTS = ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "APIKEY", "API_KEY", "ACCESS_KEY", "PRIVATE_KEY"];
-const CREDENTIAL_PARTS = set("AUTH", "PAT", "AUTHTOKEN");
-
-export function isCredentialEnvName(name) {
-  const upper = String(name ?? "").trim().toUpperCase();
-  if (!upper) return false;
-  if (CREDENTIAL_NAMES.has(upper) || upper.startsWith("GIT_CONFIG_KEY_") || upper.startsWith("GIT_CONFIG_VALUE_")) return true;
-  if (CREDENTIAL_FRAGMENTS.some((f) => upper.includes(f))) return true;
-  if (upper.split("_").some((p) => CREDENTIAL_PARTS.has(p))) return true;
-  return upper.endsWith("_KEY");
-}
+export const isCredentialEnvName = isCredentialEnvNameLexical;
 
 export function unattendedCommandDecision(command) {
   const cat = unattendedCommandCategory(command) || unattendedDynamicCategory(unwrapSandboxCommand(String(command ?? "")));
@@ -99,8 +68,9 @@ function unattendedCommandCategory(command) {
 }
 
 export function scanUnattendedText(text) {
-  if (publishRe.test(text) || wrappedRe.test(text)) return "publish";
-  if (sudoRe.test(text)) return "privilege";
+  const wrapped = classifyWrappedHighRisk(text, shellWords);
+  if (publishRe.test(text) || wrapped.publish || wrapped.gitPush) return "publish";
+  if (sudoRe.test(text) || wrapped.privilege) return "privilege";
   if (egressRe.test(text)) return "egress";
   if (secretRe.test(text)) return "secret";
   return "";
@@ -183,13 +153,13 @@ function segCategory(seg, depth, ctx) {
 
 function argvWordsCategory(seg, words, depth, ctx) {
   const head = words[0];
-  if (head.dynamic || head.procSub) return "dynamic";
+  if (head.dynamic || head.procSub || isGlobCommandWord(head.text)) return "dynamic";
   const base = baseName(head.text);
   const argv = words.map((w) => w.text);
   const cat = argvCategory(argv);
   if (cat) return cat;
   if (NETWORK_TOOLS.has(base) && (base !== "git" || !isLocalOnlyGitWords(words))) ctx.network = true;
-  if (ENV_DUMPERS.has(base) && dumpsEnv(base, argv.slice(1), ctx)) ctx.envDump = true;
+  if (ENV_DUMPERS.has(base) && dumpsEnv(base, words.slice(1), ctx)) ctx.envDump = true;
   const args = words.slice(1);
   if (base === "eval") return "dynamic";
   if (base === "alias" && args.length > 0) return "dynamic";
@@ -203,55 +173,8 @@ function argvWordsCategory(seg, words, depth, ctx) {
   if (base === "watch") return watchCategory(args, depth, ctx);
   const family = interpreterFamily(base);
   if (family) return interpreterCategory(seg, family, args, ctx);
-  if (SENSITIVE_TOOLS.has(base)) return toolCategory(base, args, depth, ctx);
+  if (SENSITIVE_TOOLS.has(base)) return toolCategory(base, args, depth, ctx, { scriptCategory, runnerCategory });
   return "";
-}
-
-// Mirrors unattendedArgvCategory in approval_unattended.go.
-function argvCategory(words) {
-  const base = baseName(words[0]);
-  const rest = words.slice(1);
-  switch (base) {
-    case "sudo": case "su": case "doas": return "privilege";
-    case "git": if (gitHasSubcommand(rest, "push")) return "publish"; break;
-    case "gh":
-      if (rest[0] === "release" && rest[1] === "create") return "publish";
-      if (rest[0] === "pr" && rest[1] === "merge") return "publish";
-      break;
-    case "npm": case "pnpm": case "yarn": case "bun": case "cargo": if (argvHas(rest, "publish")) return "publish"; break;
-    case "twine": if (argvHas(rest, "upload")) return "publish"; break;
-    case "gem": case "docker": if (argvHas(rest, "push")) return "publish"; break;
-    case "terraform": if (argvHas(rest, "apply") || argvHas(rest, "destroy")) return "publish"; break;
-    case "kubectl": if (argvHas(rest, "apply") || argvHas(rest, "delete")) return "publish"; break;
-    case "helm": if (argvHas(rest, "install") || argvHas(rest, "upgrade")) return "publish"; break;
-    case "curl": case "wget": case "http": if (egressArgRe.test(words.slice(1).join(" "))) return "egress"; break;
-    case "hoxi": case "hoxi.exe":
-      if (rest.length >= 1 && rest[0].toLowerCase() === "schedule") {
-        const sub = (rest[1] || "").toLowerCase();
-        if (!["list", "ls", "history", "runs", "help", "-h", "--help"].includes(sub)) return "tool";
-      }
-      break;
-  }
-  if (base === "ai-release.sh" || words[0].toLowerCase().endsWith("scripts/ai-release.sh")) return "publish";
-  return "";
-}
-
-function gitHasSubcommand(args, name) {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (a === "--") return false;
-    if (["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"].includes(a)) i++;
-    else if (!a.startsWith("-")) return a === name;
-  }
-  return false;
-}
-
-function argvHas(args, name) {
-  for (const a of args) {
-    if (a === "--") return false;
-    if (!a.startsWith("-") && a === name) return true;
-  }
-  return false;
 }
 
 function skipOptions(args, valueFlags, positional) {
@@ -322,11 +245,40 @@ function unwrapWrappers(words) {
 function dumpsEnv(base, args, ctx) {
   switch (base) {
     case "printenv":
-      if (args.some(isCredentialEnvName)) ctx.credRef = true;
+      for (const a of args) {
+        if (a.dynamic) return true;
+        if (isCredentialEnvName(a.text)) ctx.credRef = true;
+      }
       return args.length === 0;
     case "env": case "set": return args.length === 0;
-    case "export": case "declare": case "typeset": return args.length === 0 || args[0] === "-p" || args[0] === "-x";
-    case "compgen": return args.length > 0 && (args[0] === "-v" || args[0] === "-e");
+    case "export": case "declare": case "typeset": {
+      let printFlag = false;
+      let afterDD = false;
+      const operands = [];
+      for (const a of args) {
+        if (!afterDD && a.text === "--" && !a.dynamic) {
+          afterDD = true;
+          continue;
+        }
+        if (!afterDD && a.text.length > 1 && (a.text[0] === "-" || a.text[0] === "+")) {
+          if (a.dynamic) return true;
+          if (a.text.slice(1).includes("p")) printFlag = true;
+          continue;
+        }
+        operands.push(a);
+      }
+      if (operands.length === 0) return true;
+      if (printFlag) {
+        for (const op of operands) {
+          if (op.dynamic) return true;
+          const name = op.text.split("=", 1)[0];
+          if (isCredentialEnvName(name)) ctx.credRef = true;
+        }
+        return false;
+      }
+      return operands.some((op) => op.dynamic && !op.text.includes("="));
+    }
+    case "compgen": return args.length > 0 && (args[0].text === "-v" || args[0].text === "-e");
   }
   return false;
 }
@@ -491,7 +443,7 @@ function interpreterCategory(seg, family, args, ctx) {
     }
     if (t === "-" || isStdinPath(t)) break;
     if (t.startsWith("-")) {
-      if (ctx?.codeJudge && !ctx.allowAnyNodeFlags && family === "node" && !["--no-warnings", "--input-type=module", "--input-type=commonjs", "-c", "--check"].includes(t)) return "dynamic";
+      if (ctx?.codeJudge && !ctx.allowAnyNodeFlags && family === "node" && !isInlineSafeNodeFlag(t)) return "dynamic";
       options.push(t);
       if (INTERP_VALUE_FLAGS.has(t)) {
         if (i + 1 < args.length) options.push(args[i + 1].text);
@@ -567,106 +519,4 @@ function runnerCategory(argv, placeholder, appendInput, depth, ctx) {
   const [cmd, cat] = unwrapWrappers(words);
   if (cat || cmd.length === 0) return cat;
   return argvWordsCategory({ words: [], pipedIn: false, stdin: "", stdinText: "", stdinDynamic: false }, cmd, depth + 1, ctx);
-}
-
-function toolCategory(base, args, depth, ctx) {
-  if (base === "git") return gitCategory(args, depth, ctx);
-  let idx = -1;
-  for (let i = 0; i < args.length; i++) {
-    if (args[i].dynamic && !args[i].text.startsWith("-")) return "dynamic";
-    if (!args[i].text.startsWith("-")) {
-      idx = i;
-      break;
-    }
-  }
-  if (idx < 0) return "";
-  const sub = args[idx].text;
-  const rest = args.slice(idx + 1);
-  const restText = rest.map((a) => a.text);
-  const next = restText[0] ?? "";
-  switch (base) {
-    case "npm": case "pnpm": case "yarn": case "bun":
-      if (sub.length >= 3 && "publish".startsWith(sub)) return "publish";
-      break;
-    case "gh":
-      if (rest.length > 0 && rest[0].dynamic) return "dynamic";
-      if (sub === "auth" && (next === "token" || (next === "status" && (restText.includes("-t") || restText.includes("--show-token"))))) return "secret";
-      if (sub === "api" && ghApiWrites(restText)) return "publish";
-      if ((sub === "release" && ["upload", "edit", "delete"].includes(next)) || (sub === "gist" && next === "create") ||
-        (sub === "repo" && ["create", "delete", "edit"].includes(next))) return "publish";
-      break;
-    case "security":
-      if (["find-generic-password", "find-internet-password", "dump-keychain", "export", "find-key", "export-keychain"].includes(sub)) return "secret";
-      break;
-  }
-  return "";
-}
-
-function ghApiWrites(args) {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (a === "-X" || a === "--method") {
-      if (i + 1 < args.length && args[i + 1].toUpperCase() !== "GET") return true;
-    } else if ((a.startsWith("--method=") && a.slice(9).toUpperCase() !== "GET") ||
-      (a.startsWith("-X") && a.length > 2 && a.slice(2).toUpperCase() !== "GET")) return true;
-    else if (["-f", "-F", "--field", "--raw-field", "--input"].includes(a) ||
-      a.startsWith("--field=") || a.startsWith("--raw-field=") || a.startsWith("--input=")) return true;
-  }
-  return false;
-}
-
-function gitCategory(args, depth, ctx) {
-  let i = 0;
-  while (i < args.length && args[i].text.startsWith("-")) {
-    const t = args[i].text;
-    if (args[i].dynamic) return "dynamic";
-    if (t === "-c" || t === "--config-env") {
-      const v = args[i + 1];
-      if (v && (v.dynamic || GIT_EXEC_CONFIG_RE.test(v.text))) return "dynamic";
-      i += 2;
-      continue;
-    }
-    if (GIT_GLOBAL_VALUE_FLAGS.has(t)) i++;
-    i++;
-  }
-  if (i >= args.length) return "";
-  const sub = args[i];
-  if (sub.dynamic) return "dynamic";
-  const rest = args.slice(i + 1);
-  const restText = rest.map((a) => a.text);
-  if (sub.text === "send-email") return "publish";
-  if (sub.text === "credential" || sub.text.startsWith("credential-")) return "secret";
-  if (sub.text === "lfs" || sub.text === "subtree") return argvHas(restText, "push") ? "publish" : "";
-  if (sub.text === "submodule") {
-    const j = restText.indexOf("foreach");
-    return j >= 0 ? joinedCategory(rest.slice(j + 1), depth, ctx, true) : "";
-  }
-  if (sub.text === "rebase") {
-    for (let j = 0; j < rest.length; j++) {
-      const a = rest[j];
-      if ((a.text === "-x" || a.text === "--exec") && j + 1 < rest.length) {
-        const cat = joinedCategory(rest.slice(j + 1, j + 2), depth, ctx, false);
-        if (cat) return cat;
-      } else if (a.text.startsWith("--exec=")) {
-        if (a.dynamic) return "dynamic";
-        const cat = scriptCategory(a.text.slice("--exec=".length), depth + 1, ctx);
-        if (cat) return cat;
-      }
-    }
-    return "";
-  }
-  if (sub.text === "bisect") {
-    return restText[0] === "run" && rest.length > 1 ? runnerCategory(rest.slice(1), "", false, depth, ctx) : "";
-  }
-  return KNOWN_GIT_SUBCOMMANDS.has(sub.text) ? "" : "dynamic";
-}
-
-function joinedCategory(words, depth, ctx, skipOptions) {
-  const parts = [];
-  for (const w of words) {
-    if (skipOptions && parts.length === 0 && w.text.startsWith("--")) continue;
-    if (w.dynamic || w.procSub) return "dynamic";
-    parts.push(w.text);
-  }
-  return parts.length === 0 ? "" : scriptCategory(parts.join(" "), depth + 1, ctx);
 }

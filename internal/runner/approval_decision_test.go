@@ -198,6 +198,23 @@ func TestHoxiDataAndNativeImageApprovalAlignment(t *testing.T) {
 	if svc.nativeImageCallAutoAllowed(rec, map[string]interface{}{"prompt": "hook", "outputPath": ".git/hooks/pre-commit"}) {
 		t.Fatal("hoxi_image must never auto-allow protected outputPath")
 	}
+	projDir := t.TempDir()
+	recWithProj := SessionRecord{ID: "ses_img_1", WorktreePath: wt, ProjectDir: projDir}
+	projAttachPath := filepath.Join(projDir, ".hoxi", "attachments", "ref.png")
+	if !svc.nativeImageCallAutoAllowed(recWithProj, map[string]interface{}{"prompt": "edit", "inputPaths": []interface{}{projAttachPath}}) {
+		t.Fatal("hoxi_image should allow project .hoxi/attachments inputPaths")
+	}
+	wtAttachPath := filepath.Join(wt, ".hoxi", "attachments", "local.png")
+	if !svc.nativeImageCallAutoAllowed(recWithProj, map[string]interface{}{"prompt": "edit", "inputPaths": []interface{}{wtAttachPath}}) {
+		t.Fatal("hoxi_image should allow worktree .hoxi/attachments inputPaths")
+	}
+	spoofAttachPath := filepath.Join(t.TempDir(), ".hoxi", "attachments", "ref.png")
+	if svc.nativeImageCallAutoAllowed(recWithProj, map[string]interface{}{"prompt": "edit", "inputPaths": []interface{}{spoofAttachPath}}) {
+		t.Fatal("hoxi_image must reject unrelated external /.hoxi/attachments/ inputPaths")
+	}
+	if svc.nativeImageCallAutoAllowed(rec, map[string]interface{}{"prompt": "edit", "inputPaths": []interface{}{"/etc/hosts"}}) {
+		t.Fatal("hoxi_image must never auto-allow external system inputPaths")
+	}
 	setTestApprovalPolicy(t, svc, ApprovalPolicy{Mode: ApprovalModeManual})
 	if svc.nativeImageCallAutoAllowed(rec, map[string]interface{}{"prompt": "app icon"}) {
 		t.Fatal("manual mode must still prompt for hoxi_image")

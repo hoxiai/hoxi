@@ -35,6 +35,7 @@ var (
 	readToolNames = setOf("read", "glob", "grep", "list", "lsp", "todoread", "hoxi_code_index",
 		"code_search", "symbol_inspect", "impact_analysis",
 		"ls", "notebookread", "notebook_read", "read_file", "read_many_files", "view_file",
+		"view_file_outline", "view_code_item",
 		"list_dir", "list_directory", "find_by_name", "grep_search", "search_file_content",
 		"read_resource", "list_resources",
 		"read_browser_page", "browser_get_dom", "browser_get_network_request",
@@ -42,13 +43,13 @@ var (
 		"capture_browser_screenshot", "list_permissions", "list_plugin_accounts",
 		"search_marketplace", "command_status", "wait", "wait_5_seconds")
 
-	editToolNames = setOf("edit", "write", "patch", "multiedit", "apply_patch", "notebookedit",
+	editToolNames = setOf("edit", "write", "patch", "multiedit", "multi_edit", "apply_patch", "notebookedit",
 		"notebook_edit", "write_to_file", "write_file", "create_file", "edit_file", "replace",
 		"replace_file_content", "multi_replace_file_content", "sed_file",
 		"insert_edit_into_file", "str_replace_editor", "str_replace_based_edit_tool")
 
 	// editPermissions are the permission names whose targets are file paths.
-	editPermissions = setOf("edit", "write", "patch", "multiedit", "apply_patch", "notebookedit",
+	editPermissions = setOf("edit", "write", "patch", "multiedit", "multi_edit", "apply_patch", "notebookedit",
 		"notebook_edit", "write_to_file", "write_file", "create_file", "edit_file", "replace",
 		"replace_file_content", "multi_replace_file_content", "sed_file")
 

@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
+
+	"github.com/hoxiai/hoxi/internal/hoxipaths"
 )
 
 // decodeNativePermissionArgs parses tool input JSON into a map while rejecting
@@ -141,12 +144,49 @@ func (s *Service) nativeImageCallAutoAllowed(rec SessionRecord, args map[string]
 	if strings.TrimSpace(rec.WorktreePath) == "" {
 		return false
 	}
+	readRoots, writeRoots, _ := s.sessionWorkspaceRootsWithGrants(rec)
+	if len(readRoots) == 0 {
+		readRoots = []string{rec.WorktreePath}
+	}
+	if len(writeRoots) == 0 {
+		writeRoots = []string{rec.WorktreePath}
+	}
+	attachRoots := make([]string, 0, len(readRoots)+2)
+	for _, root := range readRoots {
+		attachRoots = append(attachRoots, resolveExistingAncestors(filepath.Join(root, ".hoxi", "attachments")))
+	}
+	if proj := strings.TrimSpace(rec.ProjectDir); proj != "" {
+		attachRoots = append(attachRoots, resolveExistingAncestors(filepath.Join(proj, ".hoxi", "attachments")))
+	}
+	if home := strings.TrimSpace(hoxipaths.Home()); home != "" {
+		attachRoots = append(attachRoots, resolveExistingAncestors(filepath.Join(home, "attachments")))
+	}
 	rawInputs, _ := foldedArg(args, "inputPaths")
 	for _, inPath := range stringList(rawInputs) {
 		resolvedIn := resolveHookToolPath(rec.WorktreePath, map[string]interface{}{"path": inPath})
-		if resolvedIn == "" || !pathWithin(rec.WorktreePath, resolvedIn) ||
-			isProtectedWorktreePath(rec.WorktreePath, resolvedIn) ||
-			isSecretFilePath(resolvedIn) || isSensitiveExternalReadPath(resolvedIn) {
+		realIn := resolveExistingAncestors(resolvedIn)
+		if resolvedIn == "" || realIn == "" || isSecretFilePath(resolvedIn) || isSecretFilePath(realIn) ||
+			isSensitiveExternalReadPath(resolvedIn) || isSensitiveExternalReadPath(realIn) {
+			return false
+		}
+		inAttach := false
+		for _, aRoot := range attachRoots {
+			if aRoot != "" && pathWithin(aRoot, realIn) {
+				inAttach = true
+				break
+			}
+		}
+		if inAttach {
+			continue
+		}
+		inRoot := ""
+		for _, root := range readRoots {
+			if pathWithin(root, resolvedIn) && pathWithin(resolveExistingAncestors(root), realIn) {
+				inRoot = root
+				break
+			}
+		}
+		if inRoot == "" || isProtectedWorktreePath(inRoot, resolvedIn) {
 			return false
 		}
 	}
@@ -155,8 +195,17 @@ func (s *Service) nativeImageCallAutoAllowed(rec SessionRecord, args map[string]
 		return s.ApprovalPolicy().Mode != ApprovalModeManual
 	}
 	resolvedOut := resolveHookToolPath(rec.WorktreePath, map[string]interface{}{"path": outPath})
-	if resolvedOut == "" || !pathWithin(rec.WorktreePath, resolvedOut) ||
-		isProtectedWorktreePath(rec.WorktreePath, resolvedOut) || isSecretFilePath(resolvedOut) {
+	if resolvedOut == "" || isSecretFilePath(resolvedOut) {
+		return false
+	}
+	outRoot := ""
+	for _, root := range writeRoots {
+		if pathWithin(root, resolvedOut) {
+			outRoot = root
+			break
+		}
+	}
+	if outRoot == "" || isProtectedWorktreePath(outRoot, resolvedOut) {
 		return false
 	}
 	return s.policyApprovesWorktreeEdit(rec, resolvedOut)

@@ -31,9 +31,10 @@ var processControlRawRe = regexp.MustCompile(`^(?:pkill|kill|/usr/bin/pkill|/(?:
 var processControlWordRe = regexp.MustCompile(`\b(?:pkill|kill)\b`)
 
 // processControlRefusals change what `kill` or `pkill` resolves to (aliases,
-// functions, sourced files, hashed paths, builtins). PATH writes are checked
-// separately after parsing; only verified literal suffix exports qualify.
-var processControlRefusalRe = regexp.MustCompile(`\b(?:alias|unalias|function|hash|enable|builtin|disable|source)\b|\(\s*\)|\bpath\s*[+]?=|\bpath\[|(?:^|[;&|\n(])\s*\.\s`)
+// functions, sourced files, hashed paths, builtins). `source` is anchored to
+// command position so a quoted process pattern like `pkill -f "my-source-app"`
+// is not refused. PATH writes are checked separately after parsing.
+var processControlRefusalRe = regexp.MustCompile(`\b(?:alias|unalias|function|hash|enable|builtin|disable)\b|\(\s*\)|\bpath\s*[+]?=|\bpath\[|(?:^|[;&|\n(]|\b(?:if|then|elif|else|do)\s)\s*(?:source\b|\.\s)`)
 
 var processControlSignals = setOf("1", "2", "3", "9", "15", "HUP", "INT", "QUIT", "KILL", "TERM",
 	"USR1", "USR2", "STOP", "CONT", "SIGHUP", "SIGINT", "SIGQUIT", "SIGKILL", "SIGTERM", "SIGUSR1",
@@ -63,8 +64,8 @@ func parseProcessControlSegment(seg *uSeg) (processControlTarget, bool) {
 	return processControlTarget{}, false
 }
 
-// parsePkillWords accepts `pkill [-SIGNAL] [-f] [-x] [-i] PATTERN`, with the
-// letter flags in any grouping. Flags that widen or move the match (-u, -g,
+// parsePkillWords accepts `pkill [-SIGNAL] [-f] [-x] [-i] [--] PATTERN`, with
+// the letter flags in any grouping. Flags that widen or move the match (-u, -g,
 // -P, -t, -v, -F …) are refused.
 func parsePkillWords(words []uWord) (processControlTarget, bool) {
 	var flags []string
@@ -78,6 +79,12 @@ func parsePkillWords(words []uWord) (processControlTarget, bool) {
 			}
 			pattern = v
 			break
+		}
+		if v == "--" {
+			if i != len(words)-2 {
+				return processControlTarget{}, false
+			}
+			continue
 		}
 		if !strings.HasPrefix(v, "-") || len(v) < 2 {
 			return processControlTarget{}, false
@@ -105,13 +112,13 @@ func parsePkillWords(words []uWord) (processControlTarget, bool) {
 	return processControlTarget{PgrepArgs: append(flags, pattern)}, true
 }
 
-// parseKillWords accepts `kill [-SIGNAL | -s SIGNAL] PID…` with literal
+// parseKillWords accepts `kill [-SIGNAL | -s SIGNAL] [--] PID…` with literal
 // positive PIDs. Process groups (`kill -- -123`), job specs and `kill -l`
 // are refused.
 func parseKillWords(words []uWord) (processControlTarget, bool) {
 	var pids []int
 	i := 0
-	if v := words[0].text; strings.HasPrefix(v, "-") {
+	if v := words[0].text; strings.HasPrefix(v, "-") && v != "--" {
 		switch {
 		case v == "-s" && len(words) > 1 && processControlSignals[strings.ToUpper(words[1].text)]:
 			i = 2
@@ -120,6 +127,9 @@ func parseKillWords(words []uWord) (processControlTarget, bool) {
 		default:
 			return processControlTarget{}, false
 		}
+	}
+	if i < len(words) && words[i].text == "--" {
+		i++
 	}
 	if i >= len(words) {
 		return processControlTarget{}, false
@@ -153,6 +163,15 @@ func maskVerifiedProcessControlWithResolver(cmd string, owned func(processContro
 	script, ok := parseUnattendedScript(cmd)
 	if !ok {
 		return cmd, false
+	}
+	for _, seg := range script.segs {
+		words := stripTrustedSegPrefix(seg.words)
+		if len(words) > 0 && !words[0].dynamic {
+			b := strings.ToLower(filepath.Base(words[0].text))
+			if b == "source" || b == "." {
+				return cmd, false
+			}
+		}
 	}
 	appends, pathChanged, ok := processControlPathAppends(cmd, script)
 	if !ok {

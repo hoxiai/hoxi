@@ -17,6 +17,11 @@ function newSeg() {
   return { words: [], pipedIn: false, stdin: "", stdinText: "", stdinDynamic: false };
 }
 
+const CASE_WAIT_IN = 1;
+const CASE_PATTERN = 2;
+const CASE_BODY = 3;
+const CASE_LEAD_KEYWORDS = new Set(["if", "elif", "while", "until", "then", "else", "do", "!", "{"]);
+
 class Parser {
   constructor(s) {
     this.s = s;
@@ -31,6 +36,7 @@ class Parser {
     this.pipe = false;
     this.pending = [];
     this.depth = 0;
+    this.caseFrames = [];
   }
 
   peek(off) {
@@ -49,8 +55,42 @@ class Parser {
     this.inWord = this.dyn = this.proc = false;
     if (this.redir === "in") this.cur.stdin = w.procSub ? "procsub" : "file";
     else if (this.redir === "herestring") Object.assign(this.cur, { stdin: "herestring", stdinText: w.text, stdinDynamic: w.dynamic });
-    else if (this.redir !== "out") this.cur.words.push(w);
+    else if (this.redir !== "out") {
+      if (this.caseFrames.length > 0) {
+        const top = this.caseFrames[this.caseFrames.length - 1];
+        if (top.depth === this.depth) {
+          if (top.state === CASE_WAIT_IN) {
+            this.cur.words.push(w);
+            if (!w.dynamic && w.text === "in" && top.hasSubject) {
+              this.flush(false);
+              top.state = CASE_PATTERN;
+            } else {
+              top.hasSubject = true;
+            }
+            this.redir = "";
+            return;
+          }
+          if (top.state === CASE_BODY && !w.dynamic && w.text === "esac" && this.isLeadKeywordPosition()) {
+            this.cur.words.push(w);
+            this.caseFrames.pop();
+            this.redir = "";
+            return;
+          }
+        }
+      }
+      if (!w.dynamic && w.text === "case" && this.isLeadKeywordPosition()) {
+        this.cur.words.push(w);
+        this.caseFrames.push({ state: CASE_WAIT_IN, depth: this.depth, hasSubject: false });
+        this.redir = "";
+        return;
+      }
+      this.cur.words.push(w);
+    }
     this.redir = "";
+  }
+
+  isLeadKeywordPosition() {
+    return this.cur.words.every((w) => !w.dynamic && CASE_LEAD_KEYWORDS.has(w.text));
   }
 
   flush(nextPipe) {
@@ -67,6 +107,13 @@ class Parser {
   run(nested) {
     const s = this.s;
     while (this.i < s.length) {
+      if (this.caseFrames.length > 0) {
+        const top = this.caseFrames[this.caseFrames.length - 1];
+        if (top.state === CASE_PATTERN && this.depth === top.depth) {
+          if (!this.readCasePattern()) return -1;
+          continue;
+        }
+      }
       const c = s[this.i];
       if (c === "\\") {
         if (this.i + 1 < s.length) {
@@ -100,6 +147,22 @@ class Parser {
       } else if (c === ";") {
         this.endWord();
         this.flush(false);
+        if (this.caseFrames.length > 0) {
+          const top = this.caseFrames[this.caseFrames.length - 1];
+          if (top.state === CASE_BODY && this.depth === top.depth) {
+            if (this.peek(1) === ";") {
+              this.i += 2;
+              if (this.peek(0) === "&") this.i++;
+              top.state = CASE_PATTERN;
+              continue;
+            }
+            if (this.peek(1) === "&") {
+              this.i += 2;
+              top.state = CASE_PATTERN;
+              continue;
+            }
+          }
+        }
         this.i++;
       } else if (c === "&") {
         this.endWord();
@@ -131,10 +194,11 @@ class Parser {
           continue;
         }
         this.endWord();
-        if (this.cur.words.length === 0 && this.peek(1) === "(") {
-          if (!this.readNested(this.i + 2, false, true)) return -1;
-          if (this.peek(0) === ")") this.i++;
-          continue;
+        if (this.isLeadKeywordPosition() && this.peek(1) === "(") {
+          if (this.readArithmetic(this.i + 2)) {
+            this.flush(false);
+            continue;
+          }
         }
         this.flush(false);
         this.depth++;
@@ -143,9 +207,7 @@ class Parser {
         this.endWord();
         this.flush(false);
         if (nested && this.depth === 0) {
-          if (this.out.segs.some((seg) => seg.words.some((w) => !w.dynamic && w.text === "case"))) {
-            return -1;
-          }
+          if (this.caseFrames.length > 0) return -1;
           return this.pending.length === 0 ? this.i : -1;
         }
         if (this.depth > 0) this.depth--;
@@ -160,7 +222,148 @@ class Parser {
     if (nested) return -1;
     this.endWord();
     this.flush(false);
-    return this.pending.length === 0 ? s.length : -1;
+    return this.pending.length === 0 && this.caseFrames.length === 0 ? s.length : -1;
+  }
+
+  readCasePattern() {
+    const s = this.s;
+    while (this.i < s.length) {
+      const c = s[this.i];
+      if (c === " " || c === "\t" || c === "\r") {
+        this.i++;
+        continue;
+      }
+      if (c === "\n") {
+        this.i++;
+        if (!this.readHeredocBodies()) return false;
+        continue;
+      }
+      if (c === "#") {
+        while (this.i < s.length && s[this.i] !== "\n") this.i++;
+        continue;
+      }
+      if (c === "\\" && this.i + 1 < s.length && s[this.i + 1] === "\n") {
+        this.i += 2;
+        continue;
+      }
+      break;
+    }
+    if (this.i >= s.length) return false;
+    if (s.startsWith("esac", this.i)) {
+      const after = this.i + 4;
+      if (after === s.length || " \t\r\n;&|()#<>".includes(s[after])) {
+        this.i = after;
+        this.caseFrames.pop();
+        return true;
+      }
+    }
+    if (s[this.i] === "(") this.i++;
+    while (this.i < s.length) {
+      const c = s[this.i];
+      if (c === "\\") {
+        this.i += this.i + 1 < s.length ? 2 : 1;
+      } else if (c === "'") {
+        const end = s.indexOf("'", this.i + 1);
+        if (end < 0) return false;
+        this.i = end + 1;
+      } else if (c === '"') {
+        this.i++;
+        if (!this.readDouble('"')) return false;
+        this.word = "";
+        this.inWord = this.dyn = this.proc = false;
+      } else if (c === "$") {
+        if (!this.readDollar(false)) return false;
+        this.word = "";
+        this.inWord = this.dyn = this.proc = false;
+      } else if (c === "`") {
+        if (!this.readBacktick()) return false;
+        this.word = "";
+        this.inWord = this.dyn = this.proc = false;
+      } else if (c === "\n") {
+        this.i++;
+        if (!this.readHeredocBodies()) return false;
+      } else if (c === ")") {
+        this.i++;
+        this.word = "";
+        this.inWord = this.dyn = this.proc = false;
+        this.caseFrames[this.caseFrames.length - 1].state = CASE_BODY;
+        return true;
+      } else {
+        this.i++;
+      }
+    }
+    return false;
+  }
+
+  readArithmetic(start) {
+    const sub = new Parser(this.s);
+    sub.i = start;
+    let parenDepth = 0;
+    const s = sub.s;
+    while (sub.i < s.length) {
+      const c = s[sub.i];
+      if (c === "\\") {
+        sub.i += sub.i + 1 < s.length ? 2 : 1;
+      } else if (c === "'") {
+        const end = s.indexOf("'", sub.i + 1);
+        if (end < 0) return false;
+        sub.i = end + 1;
+      } else if (c === '"') {
+        sub.i++;
+        if (!sub.readDouble('"')) return false;
+      } else if (c === "$") {
+        if (!sub.readDollar(false)) return false;
+      } else if (c === "`") {
+        if (!sub.readBacktick()) return false;
+      } else if (c === "(") {
+        parenDepth++;
+        sub.i++;
+      } else if (c === ")") {
+        if (parenDepth > 0) {
+          parenDepth--;
+          sub.i++;
+          continue;
+        }
+        if (sub.peek(1) !== ")") return false;
+        sub.out.dataOnly = true;
+        this.out.children.push(sub.out);
+        this.i = sub.i + 2;
+        return true;
+      } else if (NAME_START.test(c)) {
+        const prevDigit = sub.i > start && s[sub.i - 1] >= "0" && s[sub.i - 1] <= "9";
+        let j = sub.i + 1;
+        while (j < s.length && NAME_CHAR.test(s[j])) j++;
+        if (!prevDigit) sub.out.vars.add(s.slice(sub.i, j));
+        sub.i = j;
+      } else {
+        sub.i++;
+      }
+    }
+    return false;
+  }
+
+  readParamBody(inDouble) {
+    const s = this.s;
+    while (this.i < s.length) {
+      const c = s[this.i];
+      if (c === "\\") {
+        this.i += this.i + 1 < s.length ? 2 : 1;
+      } else if (!inDouble && c === "'") {
+        const end = s.indexOf("'", this.i + 1);
+        if (end < 0) return false;
+        this.i = end + 1;
+      } else if (!inDouble && c === '"') {
+        this.i++;
+        if (!this.readDouble('"')) return false;
+      } else if (c === "$") {
+        if (!this.readDollar(inDouble)) return false;
+      } else if (c === "`") {
+        if (!this.readBacktick()) return false;
+      } else {
+        this.i++;
+      }
+    }
+    return true;
   }
 
   // readDouble reads a double-quoted run up to term ("" = end of input, for
@@ -193,10 +396,11 @@ class Parser {
     const next = this.peek(1);
     if (next === "(") {
       this.inWord = this.dyn = true;
+      if (this.peek(2) === "(" && this.readArithmetic(this.i + 3)) return true;
       return this.readNested(this.i + 2, false, false);
     }
     if (next === "{") {
-      const end = braceEnd(s, this.i + 2);
+      const end = braceEnd(s, this.i + 2, inDouble);
       if (end < 0) return false;
       const inner = s.slice(this.i + 2, end);
       if (inner.startsWith("!") && !/^![A-Za-z_][A-Za-z0-9_]*\[[@*]\]$/.test(inner)) {
@@ -207,9 +411,10 @@ class Parser {
       while (n < name.length && NAME_CHAR.test(name[n])) n++;
       this.out.vars.add(name.slice(0, n));
       if (inner.includes("$") || inner.includes("`")) {
-        const child = parseUnattendedScript(inner);
-        if (!child) return false;
-        this.out.children.push(child);
+        const sub = new Parser(inner);
+        if (!sub.readParamBody(inDouble)) return false;
+        sub.out.dataOnly = true;
+        this.out.children.push(sub.out);
       }
       this.inWord = this.dyn = true;
       this.i = end + 1;
@@ -349,7 +554,7 @@ class Parser {
       let found = false;
       while (this.i <= s.length) {
         const end = s.indexOf("\n", this.i);
-        const line = end >= 0 ? s.slice(this.i, end) : s.slice(this.i);
+        const line = (end >= 0 ? s.slice(this.i, end) : s.slice(this.i)).replace(/\r$/, "");
         this.i = end >= 0 ? end + 1 : s.length + 1;
         const cmp = h.dash ? line.replace(/^\t+/, "") : line;
         if (cmp === h.delim) {
@@ -375,8 +580,9 @@ class Parser {
   }
 }
 
-function braceEnd(s, start) {
+function braceEnd(s, start, inDouble) {
   let depth = 0;
+  let parenDepth = 0;
   let quote = "";
   for (let i = start; i < s.length; i++) {
     const c = s[i];
@@ -385,11 +591,25 @@ function braceEnd(s, start) {
     } else if (c === "\\") i++;
     else if (quote === '"') {
       if (c === '"') quote = "";
-    } else if (c === "'" || c === '"') quote = c;
-    else if (c === "{") depth++;
+      else if (c === "$" && s[i + 1] === "(") {
+        parenDepth++;
+        i++;
+      }
+    } else if (c === "'") {
+      if (!inDouble || parenDepth > 0) quote = "'";
+    } else if (c === '"') {
+      quote = '"';
+    } else if (c === "$" && s[i + 1] === "(") {
+      parenDepth++;
+      i++;
+    } else if (c === "(" && parenDepth > 0) {
+      parenDepth++;
+    } else if (c === ")" && parenDepth > 0) {
+      parenDepth--;
+    } else if (c === "{") depth++;
     else if (c === "}") {
-      if (depth === 0) return i;
-      depth--;
+      if (depth === 0 && parenDepth === 0) return i;
+      if (depth > 0) depth--;
     }
   }
   return -1;

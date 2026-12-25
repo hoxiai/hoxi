@@ -150,6 +150,7 @@ func isDoubleQuoteDollarExpansion(next byte) bool {
 }
 
 func maskCommandDataArguments(command string) string {
+	command = maskCasePatternLiterals(command)
 	if strings.Contains(command, "`") || strings.Contains(command, "$(") || strings.Contains(command, "<<") {
 		return command
 	}
@@ -210,7 +211,9 @@ func maskCommandDataArguments(command string) string {
 			for k := 1; k < len(seg); k++ {
 				args[k-1] = seg[k].value
 			}
-			if echoWritesFile || echoInPipe || (hasEcho && hasParen) || !isSafeXargsSegment(args, i > 0 && pipedIn[i], "") {
+			_, okSearch := xargsSearchInnerSeg(seg)
+			if echoWritesFile || echoInPipe || (hasEcho && hasParen) ||
+				(!isSafeXargsSegment(args, i > 0 && pipedIn[i], "") && !(i > 0 && pipedIn[i] && okSearch)) {
 				return command
 			}
 			continue
@@ -408,8 +411,18 @@ func dataArgumentReplacements(seg []dataToken) []dataReplacement {
 		}
 	case "npm", "pnpm", "yarn":
 		return packageManagerTestDataArguments(filepath.Base(seg[0].value), seg)
+	case "cargo":
+		return cargoTestDataArguments(seg)
+	case "hoxi", "hoxi.exe":
+		return hoxiCodeIndexDataArguments(seg)
+	case "tar", "rsync":
+		return excludeFlagDataArguments(seg)
 	case "rg", "grep", "egrep", "fgrep":
 		return searchDataArguments(seg)
+	case "xargs":
+		if inner, ok := xargsSearchInnerSeg(seg); ok {
+			return searchDataArguments(inner)
+		}
 	case "jq":
 		return jqDataArguments(seg)
 	case "sqlite3":
@@ -495,6 +508,8 @@ func gitDataArguments(seg []dataToken) []dataReplacement {
 		return append(flagValueReplacements(seg, i+1, setOf("--grep", "-S", "-G"), false), gitFormatArguments(seg, i+1)...)
 	case "show", "diff":
 		return append(gitFormatArguments(seg, i+1), gitDiffSearchArguments(seg, i+1)...)
+	case "grep":
+		return gitGrepDataArguments(seg, i+1)
 	}
 	return nil
 }
@@ -533,6 +548,9 @@ func ghDataArguments(seg []dataToken) []dataReplacement {
 		return nil
 	}
 	entity, action := seg[i].value, seg[i+1].value
+	if (entity == "pr" || entity == "issue" || entity == "repo") && action == "list" {
+		return flagValueReplacements(seg, i+2, setOf("-S", "--search"), false)
+	}
 	if (entity != "pr" && entity != "issue" && entity != "release") ||
 		(action != "create" && action != "edit" && action != "comment" && action != "close" && action != "reopen") {
 		return nil

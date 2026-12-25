@@ -8,12 +8,14 @@ import {
   externalDirectoryTargets, extractToolArgPaths, hasNonCanonicalClaudeSkillPath, hasProtectedHoxiShellWrite, hasRiskySearchSelector,
   hasUnsafeClaudeSkillShellAccess, isAttributionPreferenceReadRequest, isAttributionPreferenceTarget,
   isClaudeSkillReadPath, isClaudeSkillReadRequest, isOwnSessionRecordRead, isProjectClaudeConfigReadPath,
-  isProjectHoxiBareDir, isProjectHoxiMemorySessionReadPath, isProjectHoxiScratchConstPath, isProjectHoxiScratchPath, isProjectHoxiScratchReadPath,
+  isProjectHoxiBareDir, isProjectHoxiDocReadPath, isProjectHoxiMemorySessionReadPath, isProjectHoxiScratchConstPath, isProjectHoxiScratchPath, isProjectHoxiScratchReadPath,
   isProtectedPath, isReadOnlyTaskStatusRequest, isRoutineHoxiSubpath, isSecretPath, isSensitiveExternalPath,
   isSensitiveExternalReadPath, permissionToolNameForArgs, stripWorktreePrefix,
 } from "./external-path-risk.js";
 import { classifyExecFlagOrEnvRisk } from "./exec-flag-risk.js";
+import { classifyDestructiveGitBlob } from "./git-destructive.js";
 import { hasProtectedGitOutput } from "./git-output.js";
+import { classifyWrappedHighRisk, copyWriteTargets, hasProtectedControlShellWrite, runsScriptNamedElsewhere } from "./protected-shell-write.js";
 import { BACKGROUND_CONTROL_PATTERN } from "./hoxi-path-risk.js";
 import {
   ENVRC_FILE_PATTERN, ENV_FILE_PATTERN, KEY_FILE_PATTERN, commandCandidates,
@@ -45,17 +47,6 @@ const EX_DESTRUCTIVE_DELETE_RE =
   /(?:^|[\s;&|()<>\x60'"=:\/{},$])(?:(?:rm|rmdir|unlink|shred|truncate|srm)(?:\.(?:exe|cmd|bat))?)(?:$|[\s;&|()<>\x60'"\\{},$])/i;
 const EX_FIND_DELETE_RE = /\bfind\b[^\n;&|]*\s-delete\b/i;
 const EX_FIND_EXEC_RE = /\bfind\b[^\n;&|]*\s-(?:exec\w*|ok\w*|fprint\w*|fls)\b/i;
-const EX_GIT_DISCARD_RE =
-  /\bgit\b[^\n;&|]*?\b(?:reset\b[^\n;&|]*\s--h(?:a\S*)?(?:[=\s]|$)|checkout\b[^\n;&|]*(?:\s--(?:\s|$)|\s-[a-zA-Z]*f[a-zA-Z]*(?:\s|$)|\s\.(?:[;&|]|\s|\/|$))|stash\s+(?:drop|clear)\b|switch\b[^\n;&|]*(?:\s-[a-zA-Z]*f[a-zA-Z]*(?:\s|$)|\s--f(?:o(?:r\S*)?)?(?:[=\s]|$)|\s--di(?:s(?:c\S*)?)?(?:[=\s]|$)))/;
-const EX_GIT_FORCE_PUSH_RE =
-  /\bgit\b[^\n;&|]*?\b(?:branch\b[^\n;&|]*(?:\s--(?:delete|force)(?:[=\s]|$)|\s-[a-zA-Z]*[dDf][a-zA-Z]*(?:\s|$))|worktree\s+(?:remove|prune)\b|push\b[^\n;&|]*(?:\s--f(?:o(?:r\S*)?)?(?:[=\s]|$)|\s--d(?:e(?:l\S*)?)?(?:[=\s]|$)|\s--mi\S*|\s--pru\S*|\s-[a-zA-Z]*[fd][a-zA-Z]*(?:\s|$)|\s\+\S|\s:\S))/;
-const EX_GIT_CLEAN_RESTORE_RE = /\bgit\b[^\n;&|()]*?\b(?:clean\b[^\n;&|()]*\s-[a-zA-Z]*f[^\n;&|()]*|restore\b[^\n;&|()]*)/g;
-const SAFE_GIT_RESTORE_STAGED_RE =
-  /^git(?:\s+(?:-C\s+[^\s<>$`]+|--no-pager|--bare|--git-dir=[^\s<>$`]+|--work-tree=[^\s<>$`]+))*\s+restore((?:\s+(?:-[Sq]+|--staged|--quiet))+)(?:\s+--)?(?:\s+[^\s<>$`-][^\s<>$`]*)+(?:\s+(?:2?>\s*\/dev\/null|2>&1))*\s*$/;
-const SAFE_GIT_RESTORE_HAS_STAGED_RE = /(?:\s-[qS]*S[qS]*|\s--staged)(?:\s|$)/;
-const SAFE_GIT_CLEAN_DRY_RUN_RE =
-  /^git(?:\s+(?:-C\s+[^\s<>$`]+|--no-pager))*\s+clean((?:\s+(?:-[fdxXnq]+|--force|--dry-run|--quiet))+)(?:\s+--)?(?:\s+[^\s<>$`-][^\s<>$`]*)*(?:\s+(?:2?>\s*\/dev\/null|2>&1))*\s*$/;
-const SAFE_GIT_CLEAN_HAS_DRY_RUN_RE = /(?:\s-[fdxXnq]*n[fdxXnq]*|\s--dry-run)(?:\s|$)/;
 const EX_PRIVILEGE_RE =
   /(?:^|[\s;&|()<>\x60'"=:\/{},$])(?:mkfs(?:\.[a-z0-9]+)?|(?:sudo|chmod|chown|dd|diskutil|reboot|shutdown)(?:\.(?:exe|cmd|bat))?)(?:$|[\s;&|()<>\x60'"\\{},$])/i;
 const EX_SUDO_RE =
@@ -80,7 +71,7 @@ const EX_SYSTEM_CRED_RE = new RegExp(
   "i",
 );
 const EX_EGRESS_RE =
-  /(?:^|[;&|(\n'"`]|&&|\|\|)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+|nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(?:\S*\/)?(?:curl|wget|http)\s+[^\n;&|]*?(?:authorization|bearer|x-api-key|\$\{?[A-Za-z_][A-Za-z0-9_]*(?:_KEY|_TOKEN|_SECRET)\b)/i;
+  /(?:^|[;&|(\n'"`]|&&|\|\|)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+|nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(?:\S*\/)?(?:curl|wget|http)\s+[^\n;&|]*?(?:(?:authorization|x-api-key)\s*:|\bbearer\s+\S|--oauth2-bearer\b|\$\{?[A-Za-z_][A-Za-z0-9_]*(?:_KEY|_TOKEN|_SECRET)\b)/i;
 const EX_PUBLISH_RE = new RegExp(
   [
     String.raw`\b(?:npm|pnpm|yarn|bun|cargo)\s+(?:-r\s+|--recursive\s+)?publish\b`,
@@ -97,13 +88,12 @@ const EX_PUBLISH_RE = new RegExp(
 );
 const EX_PIPE_TO_SHELL_RE = /\b(curl|wget)\b[^\n|]*\|\s*(?:(?:sudo|su|doas|nohup|time|exec|command)\s+)*(?:sh|bash|zsh)\b/i;
 const EX_DOWNLOADER_RE = /(?:^|[\s;&|(])(?:\S*\/)?(?:curl|wget)\b/i;
-const EX_SHELL_SCRIPT_RUN_RE = /(?:^|[\s;&|(])(?:\S*\/)?(?:ba|z)?sh[ \t]+(?:-o[ \t]+\S+[ \t]+|-\S+[ \t]+)*["']?([^\s;&|()<>'"]+\.(?:sh|bash|zsh))/gi;
 const EX_SSH_EXEC_OPT_RE = /(?:proxycommand|localcommand|permitlocalcommand|knownhostscommand)/i;
 const EX_NON_EXEMPTABLE_RE = new RegExp(
   [
     String.raw`[>|]\s*(?:\/etc\/|(?:\~|\$HOME|\$\{HOME\})\/\.(?:zshrc|zshenv|zprofile|bashrc|bash_profile|profile|ssh\b|gnupg\b|netrc\b|npmrc\b))`,
-    String.raw`(?:>>?|\b(?:cp|mv|install|ln|rsync|tee)\b[^\n;&|]*|\bsed\b[^\n;&|]*[ \t]-[a-z0-9]*i[^\n;&|]*)[ \t]*(?:[^\s;&|]*\/)?\.(?:git\/(?:hooks\/|config\b)|opencode\/|claude\/|agents\/|hoxi\/(?:skills|commands|agents|hooks|memory)\/|vscode\/settings\.json\b|gemini\/(?:settings|config\/hooks)\.json\b)`,
-    String.raw`(?:>>?|\b(?:cp|mv|install|ln|rsync|tee)\b[^\n;&|]*|\bsed\b[^\n;&|]*[ \t]-[a-z0-9]*i[^\n;&|]*)[ \t]*(?:[^\s;&|]*\/)?hoxi\.json(?:$|[\s;&|)'"*?])`,
+    String.raw`>>?[ \t]*(?:[^\s;&|]*\/)?\.(?:git\/(?:hooks\/|config\b)|opencode\/|claude\/|agents\/|hoxi\/(?:skills|commands|agents|hooks|memory)\/|vscode\/settings\.json\b|gemini\/(?:settings|config\/hooks)\.json\b)`,
+    String.raw`>>?[ \t]*(?:[^\s;&|]*\/)?hoxi\.json(?:$|[\s;&|)'"*?])`,
     ENVRC_FILE_PATTERN,
     BACKGROUND_CONTROL_PATTERN,
     String.raw`\.hoxi\/(?:models|media-roles|intake|collab(?:-(?:joined|ops))?|schedules|auth|tunnel(?:-dev)?|node-relay(?:-dev)?|cloudflared|pairing|relay-keys|work-apps|dataprofiles|approval-policy|hoxi)\.(?:json|db)`,
@@ -167,17 +157,6 @@ function optsOutOfSandbox(command) {
   return false;
 }
 
-function hasDestructiveGitCleanOrRestore(blob) {
-  for (const [m] of blob.matchAll(EX_GIT_CLEAN_RESTORE_RE)) {
-    const r = SAFE_GIT_RESTORE_STAGED_RE.exec(m);
-    if (r && SAFE_GIT_RESTORE_HAS_STAGED_RE.test(r[1])) continue;
-    const c = SAFE_GIT_CLEAN_DRY_RUN_RE.exec(m);
-    if (c && SAFE_GIT_CLEAN_HAS_DRY_RUN_RE.test(c[1])) continue;
-    return true;
-  }
-  return false;
-}
-
 function hasDotEnvGlob(s) {
   for (const [m] of s.matchAll(EX_DOTENV_GLOB_RE)) {
     const lower = m.toLowerCase();
@@ -216,14 +195,6 @@ function referencesCredentialEnvVar(s) {
     }
     const m = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(s.slice(i + 1));
     if (m && isCredentialEnvName(m[1])) return true;
-  }
-  return false;
-}
-
-function runsScriptNamedElsewhere(command) {
-  for (const m of command.matchAll(EX_SHELL_SCRIPT_RUN_RE)) {
-    const base = m[1].replace(/\\/g, "/").split("/").pop();
-    if (base && command.split(base).length - 1 > 1) return true;
   }
   return false;
 }
@@ -316,7 +287,7 @@ function classifySecretReadPath(acc, rawPath) {
     SYSTEM_ROOT_PREFIXES.some((p) => slashDir.startsWith(p)) ||
     WIN_SYSTEM_RE.test(slashDir) ||
     slashDir.includes(WIN_STARTUP_FRAG) ||
-    NON_EXEMPTABLE_HOXI_FRAGMENTS.some((f) => normDir.includes(f) && !isRoutineHoxiSubpath(slash) && !(f === "/.hoxi/" && (isProjectHoxiScratchPath(rawPath) || isProjectHoxiBareDir(rawPath) || isProjectHoxiScratchReadPath(rawPath) || isProjectHoxiMemorySessionReadPath(rawPath)))) ||
+    NON_EXEMPTABLE_HOXI_FRAGMENTS.some((f) => normDir.includes(f) && !isRoutineHoxiSubpath(slash) && !(f === "/.hoxi/" && (isProjectHoxiScratchPath(rawPath) || isProjectHoxiBareDir(rawPath) || isProjectHoxiScratchReadPath(rawPath) || isProjectHoxiMemorySessionReadPath(rawPath) || isProjectHoxiDocReadPath(rawPath)))) ||
     (normDir.includes("/.claude/") && base !== ".credentials.json" && !isClaudeSkillReadPath(rawPath, false) && !isProjectClaudeConfigReadPath(rawPath)) ||
     normDir.includes("/.git/") ||
     base === ".git"
@@ -398,22 +369,19 @@ function classifyBashFormText(acc, form, isRaw, worktree = "") {
   }
   if (
     hasProtectedGitOutput(form, splitCommandChain, shellWords) ||
-    hasProtectedHoxiShellWrite(form, splitCommandChain, shellWords) ||
+    hasProtectedControlShellWrite(form, shellWords) ||
+    hasProtectedHoxiShellWrite(form, splitCommandChain, shellWords, copyWriteTargets) ||
     hasUnsafeClaudeSkillShellAccess(form, splitCommandChain, shellWords) ||
     hasMutatingHoxiScheduleCommand(form) ||
     EX_NON_EXEMPTABLE_RE.test(form)
   ) {
     acc.nonExemptable = true;
   }
-  if (
-    EX_DESTRUCTIVE_DELETE_RE.test(form) ||
-    EX_FIND_DELETE_RE.test(form) ||
-    EX_GIT_DISCARD_RE.test(form) ||
-    hasDestructiveGitCleanOrRestore(form)
-  ) {
+  const gitRes = classifyDestructiveGitBlob(form, shellWords);
+  if (EX_DESTRUCTIVE_DELETE_RE.test(form) || EX_FIND_DELETE_RE.test(form) || gitRes.discard) {
     acc.cats.add("destructive_delete");
   }
-  if (EX_GIT_FORCE_PUSH_RE.test(form)) acc.cats.add("git_force_push");
+  if (gitRes.forcePush) acc.cats.add("git_force_push");
   if (EX_PRIVILEGE_RE.test(form) || EX_SUDO_RE.test(form)) acc.cats.add("privilege_system");
   if (EX_PROCESS_RE.test(form)) acc.cats.add("process_control");
   if (EX_ENV_FILE_RE.test(form) || hasDotEnvGlob(form) || (isRaw && referencesCredentialEnvVar(form))) {
@@ -425,9 +393,14 @@ function classifyBashFormText(acc, form, isRaw, worktree = "") {
   if (
     EX_PIPE_TO_SHELL_RE.test(form) ||
     EX_FIND_EXEC_RE.test(form) ||
-    (isRaw && EX_DOWNLOADER_RE.test(form) && runsScriptNamedElsewhere(form))
+    (isRaw && EX_DOWNLOADER_RE.test(form) && runsScriptNamedElsewhere(form, shellWords))
   ) {
     acc.cats.add("dynamic_exec");
+  }
+  if (isRaw) {
+    const wrapped = classifyWrappedHighRisk(form, shellWords);
+    if (wrapped.privilege) acc.cats.add("privilege_system");
+    if (wrapped.publish) acc.cats.add("publish_deploy");
   }
 }
 
@@ -479,7 +452,8 @@ function classifyBashSegments(acc, command, worktree, depth, checkSyntax = true)
     if (DESTRUCTIVE_TARGET_TOOLS.has(base)) {
       const checkDynamic = DYNAMIC_TARGET_DESTRUCTIVE_TOOLS.has(base);
       const allowScratchConst = base === "cp" || base === "mv";
-      for (const arg of words.slice(1)) {
+      const targets = base === "cp" ? copyWriteTargets("cp", words.slice(1)) || words.slice(1) : words.slice(1);
+      for (const arg of targets) {
         const tok = arg.trim();
         if (!tok || tok.startsWith("-")) continue;
         if (checkDynamic && (tok.includes("$(") || tok.includes("`") || tok.includes("__hoxi_cmdsub__"))) acc.cats.add("dynamic_exec");
@@ -558,8 +532,32 @@ function classifyDynamicCommand(acc, cmd) {
           words = words.slice(1);
         }
         if (words.length === 0) continue;
+        const unwrapped = unwrapCommandPrefixes(words.map((w) => w.text), normalizeAbsoluteTool);
+        if (unwrapped && unwrapped.words.length > 0 && unwrapped.words.length < words.length) {
+          words = words.slice(words.length - unwrapped.words.length);
+        }
         const first = words[0];
+        if (!first.dynamic && isGlobCommandWord(first.text)) {
+          acc.nonExemptable = true;
+          continue;
+        }
         const base = first.dynamic ? "" : normalizeAbsoluteTool(first.text).replace(/^.*[\\/]/, "").toLowerCase();
+        if ((base === "sudo" || base === "doas") && words.length > 1) {
+          let k = 1;
+          while (k < words.length) {
+            const wt = words[k].text;
+            if (wt === "--") { k++; break; }
+            if (wt.startsWith("-")) {
+              k += (base === "sudo" && SUDO_VALUE_FLAGS.has(wt)) || (base === "doas" && (wt === "-u" || wt === "-C")) ? 2 : 1;
+              continue;
+            }
+            if (ENV_ASSIGN_RE.test(wt)) { k++; continue; }
+            break;
+          }
+          if (k < words.length && !words[k].dynamic && isGlobCommandWord(words[k].text)) {
+            acc.nonExemptable = true;
+          }
+        }
         if (NETWORK_TOOLS.has(base) && (base !== "git" || !isLocalOnlyGitWords(words))) hasNetwork = true;
         if (base === "eval") acc.cats.add("dynamic_exec");
         if (base === "env" && words.length === 1) acc.cats.add("env_secrets");
