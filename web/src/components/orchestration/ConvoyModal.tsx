@@ -654,6 +654,7 @@ export default function ConvoyModal(props: {
                 onRetry={() => void retry()}
                 onMerge={() => void mergeIntoSession()}
                 onSummarizeInChat={() => void summarizeInChat()}
+                onAppended={(updated) => setPlan(updated)}
                 onReset={reset}
                 onClose={props.onClose}
               />

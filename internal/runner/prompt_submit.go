@@ -37,6 +37,7 @@ type PromptRequest struct {
 	ClientRequestID string              `json:"clientRequestId,omitempty"`
 	ContinueTask    bool                `json:"continueTask,omitempty"`
 	Forwarded       bool                `json:"forwarded,omitempty"`
+	SteerMode       string              `json:"steerMode,omitempty"`
 }
 
 func resolveRequestedPromptRuntime(body PromptRequest, currentRuntime, currentProviderID string) string {
@@ -57,67 +58,6 @@ func resolveRequestedPromptRuntime(body PromptRequest, currentRuntime, currentPr
 	return currentRuntime
 }
 
-type cachedPromptReceipt struct {
-	receipt   PromptReceipt
-	expiresAt time.Time
-}
-
-const idempotencyReceiptTTL = 15 * time.Minute
-
-func (s *Service) lookupPromptReceipt(sessionID, clientRequestID string) (PromptReceipt, bool) {
-	clientRequestID = strings.TrimSpace(clientRequestID)
-	if clientRequestID == "" {
-		return PromptReceipt{}, false
-	}
-	if s.ledger != nil {
-		out, found := s.ledger.PeekRequest(RequestKindPrompt, sessionID, clientRequestID, "", nil)
-		if !found || out.State != RequestAdmissionDone {
-			return PromptReceipt{}, false
-		}
-		var cached PromptReceipt
-		if err := json.Unmarshal(out.ResponseBody, &cached); err != nil {
-			return PromptReceipt{}, false
-		}
-		cached.Deduplicated = true
-		return cached, true
-	}
-	key := sessionID + "\x00" + clientRequestID
-	entry, ok := s.promptReceipts.Load(key)
-	if !ok {
-		return PromptReceipt{}, false
-	}
-	if time.Now().After(entry.expiresAt) {
-		s.promptReceipts.Delete(key)
-		return PromptReceipt{}, false
-	}
-	out := entry.receipt
-	out.Deduplicated = true
-	return out, true
-}
-
-func (s *Service) storePromptReceipt(sessionID, clientRequestID string, receipt PromptReceipt) {
-	clientRequestID = strings.TrimSpace(clientRequestID)
-	if clientRequestID == "" {
-		return
-	}
-	now := time.Now()
-	expiresAt := now.Add(idempotencyReceiptTTL)
-	s.promptReceipts.Range(func(k string, entry cachedPromptReceipt) bool {
-		if now.After(entry.expiresAt) {
-			s.promptReceipts.Delete(k)
-		}
-		return true
-	})
-	s.promptReceipts.Store(sessionID+"\x00"+clientRequestID, cachedPromptReceipt{
-		receipt:   receipt,
-		expiresAt: expiresAt,
-	})
-	if s.ledger != nil {
-		s.ledger.PutPromptReceipt(sessionID, clientRequestID, receipt, expiresAt)
-	}
-}
-
-// PromptModel selects the provider/model for one turn.
 type PromptModel struct {
 	ProviderID string `json:"providerID"`
 	ModelID    string `json:"modelID"`
@@ -130,7 +70,11 @@ func (s *Service) startPromptWithReceipt(ctx context.Context, sessionID, directo
 }
 
 func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory string, body PromptRequest) (int, PromptReceipt, error) {
-
+	if mode, err := normalizeSteerMode(body.SteerMode); err != nil {
+		return http.StatusBadRequest, PromptReceipt{}, err
+	} else {
+		body.SteerMode = mode
+	}
 	clientReqID := strings.TrimSpace(body.ClientRequestID)
 	if s.ledger != nil && s.ledger.LoadErr() != nil {
 		return http.StatusServiceUnavailable, PromptReceipt{}, &CodedRequestError{
@@ -319,6 +263,9 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 		busy := unmanagedBusySteer || (ap != nil && ap.runtime == "opencode" && !ap.hasPendingError() && !ap.wasAborted())
 		s.mu.Unlock()
 		if busy {
+			if body.SteerMode == SteerModeAppend {
+				return http.StatusConflict, PromptReceipt{}, errors.New("non-interrupting append is only supported on the native runtime while the session is running")
+			}
 			if _, err := s.resolveTurnSkill(ctx, rec, requestedMode, body.SkillSelection); err != nil {
 				return http.StatusConflict, PromptReceipt{}, err
 			}
@@ -500,7 +447,7 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 	ap := s.procs[sessionID]
 	s.mu.Unlock()
 	steeredTurn := false
-	if ap != nil && !ap.wasAborted() && !ap.hasPendingError() && !ap.steerQueue.IsClosed() && RuntimeCapabilitiesForMode(rec.Runtime, rec.Subagent, openCodeDaemonUp).Steer {
+	if body.SteerMode != SteerModeAppend && ap != nil && !ap.wasAborted() && !ap.hasPendingError() && !ap.steerQueue.IsClosed() && RuntimeCapabilitiesForMode(rec.Runtime, rec.Subagent, openCodeDaemonUp).Steer {
 		steeredTurn = true
 		ap.markSteered()
 		s.abortActiveProcess(sessionID)

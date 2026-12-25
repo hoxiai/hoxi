@@ -426,6 +426,10 @@ func convoyPrompt(spec TaskSpec, isolated bool) string {
 }
 
 func convoyPromptForTask(planDir string, spec TaskSpec, sameRootDeps, crossRootDeps []string, isolated bool) string {
+	return convoyPromptForTaskWithContext(planDir, spec, sameRootDeps, crossRootDeps, isolated, "")
+}
+
+func convoyPromptForTaskWithContext(planDir string, spec TaskSpec, sameRootDeps, crossRootDeps []string, isolated bool, parentContext string) string {
 	var b strings.Builder
 	b.WriteString("Hoxi convoy task `")
 	b.WriteString(spec.ID)
@@ -469,6 +473,11 @@ func convoyPromptForTask(planDir string, spec TaskSpec, sameRootDeps, crossRootD
 	b.WriteString("Work only within the workspace, report the files you changed, and end with a short hand-off summary.\n")
 	if isolated {
 		b.WriteString("Do not commit: leave your changes uncommitted so dependent tasks can build on them.\n")
+	}
+	if brief := strings.TrimSpace(parentContext); brief != "" {
+		b.WriteString("\n<parent_session_context>\n")
+		b.WriteString(brief)
+		b.WriteString("\n</parent_session_context>\n")
 	}
 	b.WriteString("\n")
 	b.WriteString(spec.Prompt)

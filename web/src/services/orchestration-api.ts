@@ -76,6 +76,11 @@ export interface ConvoyPlanRequest {
   tasks: ConvoyTaskSpec[];
 }
 
+export interface ConvoyAppendTasksRequest {
+  tasks: Array<Omit<ConvoyTaskSpec, "id"> & { id?: string }>;
+  concurrency?: number;
+}
+
 export interface ConvoyDraftRequest {
   directory: string;
   parentSessionID?: string;
@@ -98,6 +103,19 @@ export async function createConvoyPlan(request: ConvoyPlanRequest): Promise<Conv
     method: "POST",
     body: JSON.stringify(request),
   });
+}
+
+export async function appendConvoyPlanTasks(
+  planID: string,
+  request: ConvoyAppendTasksRequest
+): Promise<ConvoyPlan> {
+  return requestJSON<ConvoyPlan>(
+    `/api/hoxi/orchestration/plans/${encodeURIComponent(planID)}/tasks`,
+    {
+      method: "POST",
+      body: JSON.stringify(request),
+    }
+  );
 }
 
 export async function fetchConvoyPlans(directory: string): Promise<ConvoyPlan[]> {

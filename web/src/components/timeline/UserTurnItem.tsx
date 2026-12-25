@@ -402,7 +402,11 @@ export function UserTurnItem(props: {
             class="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-border)]/75 bg-[var(--accent-surface)]/80 px-2 py-0.5 text-[11px] font-medium text-[var(--accent-text)]"
           >
             <span class="h-1.5 w-1.5 rounded-full bg-[var(--accent-primary)] animate-pulse" />
-            <span>{t("timeline.steerPendingBadge")}</span>
+            <span>
+              {props.turn.info.steerMode === "append"
+                ? t("timeline.steerAppendPendingBadge")
+                : t("timeline.steerPendingBadge")}
+            </span>
           </span>
           <button
             type="button"

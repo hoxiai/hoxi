@@ -245,6 +245,7 @@ func (s *Service) ResumeAfterRestart(ctx context.Context) {
 		run.plan.Epoch = run.epoch
 		planCtx, cancel := context.WithCancel(ctx)
 		run.cancel = cancel
+		run.wakeCh = make(chan struct{}, 1)
 		launches = append(launches, pendingLaunch{
 			id:           c.id,
 			req:          req,

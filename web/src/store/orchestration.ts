@@ -2,6 +2,7 @@
 import { createSignal } from "solid-js";
 import { httpErrorStatus } from "../services/http";
 import {
+  appendConvoyPlanTasks as apiAppendConvoyPlanTasks,
   cancelConvoyPlan as apiCancelConvoyPlan,
   createConvoyPlan as apiCreateConvoyPlan,
   draftConvoyPlan as apiDraftConvoyPlan,
@@ -10,6 +11,7 @@ import {
   fetchConvoyPlansForSession as apiFetchConvoyPlansForSession,
   mergeConvoyPlan as apiMergeConvoyPlan,
   retryConvoyPlan as apiRetryConvoyPlan,
+  type ConvoyAppendTasksRequest,
   type ConvoyDraftRequest,
   type ConvoyFinalizeStatus,
   type ConvoyPlan,
@@ -33,7 +35,7 @@ import { isSessionDeleted, sessionDirectory } from "./session-query";
 import { workspace } from "./workspace-state";
 
 export type {
-  ConvoyDraftRequest, ConvoyFinalizeStatus, ConvoyPlan, ConvoyPlanRequest,
+  ConvoyAppendTasksRequest, ConvoyDraftRequest, ConvoyFinalizeStatus, ConvoyPlan, ConvoyPlanRequest,
   ConvoyTaskSpec, ConvoyTaskState, ConvoyTaskStatus,
 };
 
@@ -213,19 +215,20 @@ function runVersionedConvoyPlanFetch(
         // Read the committed result; never repeat the mutation.
         return runVersionedConvoyPlanFetch(id);
       }
+      const expectedCacheVer = plan.id === id ? ver : undefined;
       if (options?.recordForOwner) {
         const owner = (plan.parentSessionID || options.fallbackParentSessionID || "").trim();
         if (owner && isSessionDeleted(owner)) {
           if (convoyPlanCacheVersionByID.get(id) === ver) evictCachedConvoyPlan(id);
           throw new Error("HTTP 404: convoy plan session deleted");
         }
-        if (cacheConvoyPlan(plan, ver)) {
+        if (cacheConvoyPlan(plan, expectedCacheVer)) {
           if (owner) recordSessionConvoyPlan(owner, plan);
           return plan;
         }
         return resolveSupersededConvoyPlan(id, ver);
       }
-      return cacheConvoyPlan(plan, ver) ? plan : resolveSupersededConvoyPlan(id, ver);
+      return cacheConvoyPlan(plan, expectedCacheVer) ? plan : resolveSupersededConvoyPlan(id, ver);
     } finally {
       if (inFlightConvoyPlanFetches.get(id)?.ver === ver) inFlightConvoyPlanFetches.delete(id);
     }
@@ -360,6 +363,45 @@ export function resolveConvoyModelForSession(sessionID?: string | null): {
   return resolveConcreteConvoyModel(raw, sid);
 }
 
+const MAX_CONVOY_PLAN_TASKS = 20;
+
+export function isConvoyPlanAppendable(plan: Pick<ConvoyPlan, "status" | "finalizeStatus" | "mergedAt" | "tasks"> | null | undefined): boolean {
+  if (!plan) return false;
+  if (plan.mergedAt || plan.status === "cancelled") return false;
+  if ((plan.tasks?.length ?? 0) >= MAX_CONVOY_PLAN_TASKS) return false;
+  if (plan.status === "running" || plan.status === "queued") return true;
+  return plan.finalizeStatus === "pending";
+}
+
+function normalizeCompareDir(dir?: string | null): string {
+  return (dir || "").trim().replace(/[\\/]+$/, "").toLowerCase();
+}
+
+export function findAppendableSessionConvoyPlan(
+  sessionID: string | null | undefined,
+  directory?: string | null
+): ConvoyPlan | undefined {
+  const sid = (sessionID || "").trim();
+  if (!sid) return undefined;
+  const wantDir = normalizeCompareDir(directory);
+  const candidates = getSessionSpawnedConvoyPlans(sid);
+  return candidates.find((plan) => {
+    if (!isConvoyPlanAppendable(plan)) return false;
+    if (wantDir && plan.directory && normalizeCompareDir(plan.directory) !== wantDir) return false;
+    return true;
+  });
+}
+
+export async function appendConvoyPlanTasks(
+  planID: string,
+  request: ConvoyAppendTasksRequest
+): Promise<ConvoyPlan> {
+  return runVersionedConvoyPlanFetch(planID, {
+    recordForOwner: true,
+    mutation: () => apiAppendConvoyPlanTasks(planID, request),
+  });
+}
+
 export async function spawnBackgroundSubtask(
   promptText: string,
   parentSessionID?: string | null,
@@ -397,6 +439,7 @@ export async function spawnBackgroundSubtask(
     throw new Error(`Each task supports at most ${MAX_CONVOY_TARGET_PATHS} target paths`);
   }
   const targetPaths = normalizedTargets.paths;
+  const dependsOn = (scope?.dependsOn ?? []).map((d) => d.trim()).filter(Boolean);
   const sid = parentSessionID ?? workspace.activeSessionID;
   const dir = (directory || (sid ? sessionDirectory(sid) : "") || workspace.rootDir || "").trim();
   if (!dir) {
@@ -404,6 +447,37 @@ export async function spawnBackgroundSubtask(
   }
   const cleanAgent = (agent || "").trim().replace(/^@+/, "");
   const title = formatConvoyTaskTitle({ id: "subtask-1", prompt: cleanPrompt }, 64) || "Subtask";
+
+  // Reuse the session's active Convoy plan when one is already running (or
+  // awaiting parent finalization) so multiple subtasks added mid-conversation
+  // execute in one unified DAG and merge/wrap-up together.
+  const activePlan = sid ? findAppendableSessionConvoyPlan(sid, dir) : undefined;
+  if (activePlan) {
+    try {
+      const appended = await appendConvoyPlanTasks(activePlan.id, {
+        concurrency: Math.max(activePlan.concurrency || 1, 3),
+        tasks: [
+          {
+            title,
+            prompt: cleanPrompt,
+            ...(cleanAgent ? { agent: cleanAgent } : {}),
+            ...(taskDirectory ? { directory: taskDirectory } : {}),
+            ...(targetPaths.length > 0 ? { targetPaths } : {}),
+            ...(dependsOn.length > 0 ? { dependsOn } : {}),
+          },
+        ],
+      });
+      recordSessionConvoyPlan(sid, appended);
+      return appended;
+    } catch (err) {
+      // Fall back to creating a fresh plan if the active plan settled, merged,
+      // or rejected the task due to incompatible isolation (e.g. nested Git repo).
+      if (httpErrorStatus(err) !== 409) {
+        throw err;
+      }
+    }
+  }
+
   const selected = resolveConvoyModelForSession(sid);
   const created = await apiCreateConvoyPlan({
     directory: dir,
@@ -411,7 +485,7 @@ export async function spawnBackgroundSubtask(
     title,
     mode: "build",
     ...selected,
-    concurrency: 1,
+    concurrency: 3,
     tasks: [
       {
         id: "subtask-1",

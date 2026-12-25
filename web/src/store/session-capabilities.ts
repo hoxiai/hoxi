@@ -44,6 +44,25 @@ export function canSteerSession(
   return !isRunnerSessionID(sessionID);
 }
 
+/** Native Go Agent sessions support non-interrupting step-boundary task append while busy. */
+export function canAppendInTurn(
+  sessionID?: string | null,
+  targetModel?: { providerID: string; modelID: string } | null
+): boolean {
+  if (!sessionID) return false;
+  const session = workspace.sessions.find((s) => s.id === sessionID);
+  if (session?.capabilities?.steer === false) return false;
+  const currentRuntime =
+    session?.runtime ||
+    inferRunnerRuntimeFromSessionID(sessionID) ||
+    (isRunnerSessionID(sessionID) ? "" : preferredAgentEngine());
+  if (currentRuntime !== "native") return false;
+  if (targetModel?.providerID) {
+    return resolveSessionTargetRuntime(sessionID, targetModel.providerID) === "native";
+  }
+  return true;
+}
+
 /** OpenCode and Native Go Agent sessions can be compacted directly from Hoxi; external CLIs keep their own window. */
 export function canCompactSession(sessionID?: string | null): boolean {
   if (!sessionID) return false;

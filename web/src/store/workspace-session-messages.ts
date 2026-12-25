@@ -80,6 +80,7 @@ export async function dispatchSessionPrompt(
     /** Turn-only system prefix, not a visible user message. */
     system?: string;
     forceImmediate?: boolean;
+    steerMode?: "interrupt" | "append";
     continueTask?: boolean;
     /** false for automatic dispatches that must not move the reader's scroll position. */
     followTimeline?: boolean;
@@ -328,6 +329,7 @@ export async function dispatchSessionPrompt(
               modelID: effectiveModel?.modelID,
               providerID: effectiveModel?.providerID,
               ...(options?.continueTask || wasBusyBeforeSubmit ? { continueTask: true } : {}),
+              ...(options?.steerMode && wasBusyBeforeSubmit ? { steerMode: options.steerMode } : {}),
             },
             parts: optimisticParts,
           });
@@ -453,6 +455,7 @@ export async function dispatchSessionPrompt(
         skillSelection: effectiveSkill,
         runtime: resolvedOrch ? "native" : resolveSessionTargetRuntime(id, effectiveModel?.providerID),
         continueTask: options?.continueTask || wasBusyBeforeSubmit,
+        ...(options?.steerMode ? { steerMode: options.steerMode } : {}),
       }, () => !isSessionDeleted(id!) && !hasRecentSessionInterrupt(id!));
       if (delivery === "recovered") {
         setWorkspace(produce((state) => {
@@ -657,17 +660,17 @@ export async function retryLastUserPrompt(sessionID?: string | null): Promise<vo
   }
 }
 
-function dispatchQueued(item: QueuedPromptItem, followTimeline: boolean, skillSelection = item.skillSelection) {
+function dispatchQueued(item: QueuedPromptItem, followTimeline: boolean, skillSelection = item.skillSelection, steerMode?: "interrupt" | "append") {
   const canDelegate = canDelegateSubagentsInSession(item.sessionID, item.model);
   return dispatchSessionPrompt(item.text, item.sessionID, {
     agent: item.agent, model: item.model, effort: item.effort, fastMode: item.fastMode,
     ...(item.subagent && canDelegate ? { subagent: item.subagent } : {}),
     attachments: item.attachments, skillSelection, system: item.system,
-    forward: item.forward, forceImmediate: true, fromQueue: true, followTimeline,
+    forward: item.forward, forceImmediate: true, ...(steerMode ? { steerMode } : {}), fromQueue: true, followTimeline,
   });
 }
 
-export async function sendQueuedPromptNow(sessionID: string, itemID: string): Promise<void> {
+export async function sendQueuedPromptNow(sessionID: string, itemID: string, steerMode?: "interrupt" | "append"): Promise<void> {
   const current = workspace.queuedPromptsBySession[sessionID] ?? [];
   const targetIdx = current.findIndex((item) => item.id === itemID);
   if (targetIdx < 0) return;
@@ -676,7 +679,7 @@ export async function sendQueuedPromptNow(sessionID: string, itemID: string): Pr
   removeQueuedPrompt(sessionID, itemID);
 
   try {
-    await dispatchQueued(target, true);
+    await dispatchQueued(target, true, target.skillSelection, steerMode);
   } catch (err) {
     restoreQueuedPromptAt(sessionID, target, targetIdx);
     console.error("sendQueuedPromptNow failed:", err);

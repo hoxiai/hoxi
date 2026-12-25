@@ -10,6 +10,8 @@ import (
 	"time"
 )
 
+const appendedTaskPromptPrefix = "[Additional task appended by user while you are working — do not abandon or undo your ongoing work; incorporate and complete this task cleanly as part of this session:]"
+
 func (s *Service) nextNativeAssistantMessageID(nowMs int64) string {
 	s.mu.Lock()
 	s.seqSeed++
@@ -150,6 +152,7 @@ func (s *Service) trySteerBusyNativePrompt(
 		}
 	}
 
+	isAppend := strings.EqualFold(strings.TrimSpace(body.SteerMode), SteerModeAppend)
 	userInfo := MessageInfo{
 		ID:            steerMsgID,
 		SessionID:     rec.ID,
@@ -160,6 +163,9 @@ func (s *Service) trySteerBusyNativePrompt(
 		ProviderID:    providerID,
 		ContinueTask:  body.ContinueTask,
 		SteerDelivery: steerDeliveryPending,
+	}
+	if isAppend {
+		userInfo.SteerMode = SteerModeAppend
 	}
 	storedParts, deliveryParts, steerPrompt := s.prepareTurnAttachmentsForModel(rec, providerID, modelID, false, now, seq, steerMsgID, llmPromptText, fileParts)
 	if llmPromptText != promptText {
@@ -201,6 +207,9 @@ func (s *Service) trySteerBusyNativePrompt(
 			deliveryParts,
 		)
 		steerPrompt = formatDelegatedSubagentDirective(*delegatedSubagent) + "\n\n" + steerPrompt
+	}
+	if isAppend && strings.TrimSpace(steerPrompt) != "" {
+		steerPrompt = appendedTaskPromptPrefix + "\n\n" + steerPrompt
 	}
 	attachNativeModelText(storedParts, steerPrompt)
 
@@ -249,19 +258,20 @@ func (s *Service) trySteerBusyNativePrompt(
 		steerItemMode = mode
 	}
 	if !ap.steerQueue.CommitPush(NativeSteerItem{
-		UserMsgID:      steerMsgID,
-		Prompt:         steerPrompt,
-		Blocks:         buildNativeUserBlocks(steerPrompt, deliveryParts),
-		Mode:           steerItemMode,
-		ProviderID:     providerID,
-		ModelID:        modelID,
-		Effort:         effort,
-		ExplicitMode:   explicitMode,
-		ExplicitModel:  explicitModel,
-		PrevMode:       prevMode,
-		PrevProviderID: prevProviderID,
-		PrevModelID:    prevModelID,
-		PrevLedger:     prevLedger,
+		UserMsgID:       steerMsgID,
+		Prompt:          steerPrompt,
+		Blocks:          buildNativeUserBlocks(steerPrompt, deliveryParts),
+		NonInterrupting: isAppend,
+		Mode:            steerItemMode,
+		ProviderID:      providerID,
+		ModelID:         modelID,
+		Effort:          effort,
+		ExplicitMode:    explicitMode,
+		ExplicitModel:   explicitModel,
+		PrevMode:        prevMode,
+		PrevProviderID:  prevProviderID,
+		PrevModelID:     prevModelID,
+		PrevLedger:      prevLedger,
 	}) {
 		s.rollbackUncommittedNativeSteer(rec.ID, ap, steerMsgID, clientReqID, prevMode, prevProviderID, prevModelID, prevLedger)
 		return false, 0, PromptReceipt{}, nil
@@ -269,10 +279,12 @@ func (s *Service) trySteerBusyNativePrompt(
 	s.broadcastPendingSteer(rec.ID, ap.steerQueue)
 	ap.stall.touch(time.Now())
 
-	// If the turn is paused awaiting user approval or a question, supersede the
-	// unexecuted tool call cleanly so the engine advances immediately to the next
-	// safe step and consumes the queued steer instruction without running the tool.
-	s.cancelPendingSessionApprovals(rec.ID, "Superseded by a new user steering message — follow the latest user instructions instead.")
+	// Preemptive steering supersedes any pending approval or question so the
+	// engine advances immediately. Non-interrupting append leaves in-flight
+	// approvals and questions intact.
+	if !isAppend {
+		s.cancelPendingSessionApprovals(rec.ID, "Superseded by a new user steering message — follow the latest user instructions instead.")
+	}
 
 	_ = ctx
 	receipt = PromptReceipt{

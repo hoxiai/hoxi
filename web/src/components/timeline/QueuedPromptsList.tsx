@@ -1,7 +1,8 @@
 // web/src/components/timeline/QueuedPromptsList.tsx
 import { createMemo, For, Show } from "solid-js";
-import { ArrowUp, Clock, Pencil, Sparkles, Trash2 } from "lucide-solid";
+import { ArrowUp, Clock, CornerDownRight, Pencil, Sparkles, Trash2, Workflow } from "lucide-solid";
 import {
+  canAppendInTurn,
   canSteerSession,
   editQueuedPrompt,
   isSessionBusy,
@@ -12,8 +13,10 @@ import {
   parseHoxiContextPrompt,
   type QueuedPromptItem,
   removeQueuedPrompt,
+  restoreQueuedPromptAt,
   sendQueuedPromptNow,
   sessionDirectory,
+  spawnBackgroundSubtask,
   validForwardScope,
   workspace,
 } from "../../store/workspace";
@@ -227,6 +230,41 @@ export default function QueuedPromptsList(props: {
                   <Show when={item.forward && !validForwardScope(sid(), item.forward)}>
                     <span class="text-[var(--warn-text)]">{t("forward.unavailable")}</span>
                   </Show>
+                  <Show when={!item.forward && isSessionBusy(sid()) && canAppendInTurn(sid(), item.model)}>
+                    <ActionIconButton
+                      variant="accent"
+                      label={t("timeline.queueAppendAfterStep")}
+                      onClick={() => {
+                        props.onSendNow();
+                        void sendQueuedPromptNow(sid(), item.id, "append");
+                      }}
+                    >
+                      <CornerDownRight size={12.5} />
+                    </ActionIconButton>
+                  </Show>
+
+                  <Show when={!item.forward && isSessionBusy(sid()) && Boolean(item.text?.trim())}>
+                    <ActionIconButton
+                      label={t("timeline.queueRunAsSubtask")}
+                      onClick={() => {
+                        const list = workspace.queuedPromptsBySession[sid()] ?? [];
+                        const idx = list.findIndex((q) => q.id === item.id);
+                        removeQueuedPrompt(sid(), item.id);
+                        void spawnBackgroundSubtask(
+                          item.text,
+                          sid(),
+                          sessionDirectory(sid()) || workspace.rootDir,
+                          item.subagent
+                        ).catch((err) => {
+                          restoreQueuedPromptAt(sid(), item, idx >= 0 ? idx : 0);
+                          console.error("spawn subtask from queue failed:", err);
+                        });
+                      }}
+                    >
+                      <Workflow size={12.5} />
+                    </ActionIconButton>
+                  </Show>
+
                   <ActionIconButton
                     disabled={item.forward ? isSessionTaskActive(sid()) || !validForwardScope(sid(), item.forward) : isSessionBusy(sid()) && !canSteerSession(sid(), item.model)}
                     variant="accent"

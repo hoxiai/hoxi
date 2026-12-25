@@ -277,6 +277,7 @@ type MessageInfo struct {
 	ServiceTier   string         `json:"serviceTier,omitempty"`
 	ContinueTask  bool           `json:"continueTask,omitempty"`
 	SteerDelivery string         `json:"steerDelivery,omitempty"`
+	SteerMode     string         `json:"steerMode,omitempty"`
 	Imported      bool           `json:"imported,omitempty"`
 	Cost          float64        `json:"cost,omitempty"`
 	Tokens        *MessageTokens `json:"tokens,omitempty"`

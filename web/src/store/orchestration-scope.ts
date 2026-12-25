@@ -6,6 +6,7 @@ export const MAX_CONVOY_TARGET_PATHS = 64;
 export interface SubtaskSpawnScope {
   directory?: string;
   targetPaths?: string[];
+  dependsOn?: string[];
 }
 
 export interface ParsedSubtaskSpawnArgs extends SubtaskSpawnScope {

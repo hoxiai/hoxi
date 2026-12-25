@@ -10,7 +10,7 @@ import { buildProposeSubtasksPrompt, parseSubtasksCommand } from "./orchestratio
 import { isSessionBusy, sessionDirectory } from "./session-query";
 import { hasEditingQueuedPrompt, type PreparedComposerSubmission } from "./prompt-queue";
 import { setActiveAgent, setFastMode, toggleFastMode } from "./session-ai";
-import { canRevertSession } from "./session-capabilities";
+import { canAppendInTurn, canRevertSession } from "./session-capabilities";
 import { revertToHere } from "./session-revert";
 import { startNewThreadDraft } from "./session-sandbox";
 import { isSideChatBusy, openSideChat, resolveSideChatModelState, submitSideChatQuestion } from "./side-chat";
@@ -58,6 +58,24 @@ function continuePrompt(objective: string): string {
     "Take the next concrete step.",
     "End your final reply with `[[goal:complete]] <what you verified>` once the objective is met and verified, or `[[goal:blocked]] <blocker>` if you cannot proceed safely; otherwise write neither (or call goal_report if available).",
   ].join("\n");
+}
+
+export async function appendTaskToRunningSession(
+  promptText: string,
+  targetSessionID?: string | null,
+  options?: { directory?: string; subagent?: string }
+): Promise<string> {
+  const clean = promptText.trim();
+  if (!clean) return "";
+  const sid = targetSessionID ?? workspace.activeSessionID;
+  if (sid && isSessionBusy(sid) && canAppendInTurn(sid)) {
+    return dispatchSessionPrompt(clean, sid, {
+      ...options,
+      forceImmediate: true,
+      steerMode: "append",
+    });
+  }
+  return dispatchSessionPrompt(clean, sid, options);
 }
 
 /** Handles `/goal` from the composer. Called before any message is sent. */

@@ -110,6 +110,8 @@ export interface MessageInfo {
   continueTask?: boolean;
   /** Tracks native steering separately from the original prompt. */
   steerDelivery?: "pending" | "consumed" | "not_delivered";
+  /** Distinguishes non-interrupting step-boundary append from preemptive steer. */
+  steerMode?: "interrupt" | "append";
   /** True for historical turns materialized from external CLI handoff imports. */
   imported?: boolean;
   mode?: string;

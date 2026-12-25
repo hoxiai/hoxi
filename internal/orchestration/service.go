@@ -81,8 +81,9 @@ type Service struct {
 type planRun struct {
 	plan   Plan
 	cancel context.CancelFunc
-	// epoch advances on every retry. A superseded scheduler or task must not
-	// write results into the new run.
+	wakeCh chan struct{}
+	// epoch advances on every retry or reopen. A superseded scheduler or task
+	// must not write results into the new run.
 	epoch int64
 	// seq advances on every persisted snapshot so out-of-order writes outside
 	// Service.mu cannot overwrite a newer state.
@@ -199,7 +200,7 @@ func (s *Service) Create(request PlanRequest) (Plan, error) {
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	run := &planRun{plan: plan, cancel: cancel, epoch: 1}
+	run := &planRun{plan: plan, cancel: cancel, wakeCh: make(chan struct{}, 1), epoch: 1}
 	snap := snapshotLocked(run)
 	if err := s.persist(snap); err != nil {
 		cancel()
@@ -452,6 +453,7 @@ func (s *Service) Retry(id string) (Plan, error) {
 	epoch := run.epoch
 	ctx, cancel := context.WithCancel(context.Background())
 	run.cancel = cancel
+	run.wakeCh = make(chan struct{}, 1)
 	snap := snapshotLocked(run)
 	plan := clonePlan(run.plan)
 	s.mu.Unlock()
@@ -481,9 +483,14 @@ func terminal(status string) bool {
 
 func (s *Service) run(ctx context.Context, id string, request PlanRequest, epoch int64) {
 	running := make(map[string]bool)
-	// Each task is launched at most once per epoch, so a buffer of len(Tasks)
-	// guarantees worker completions never block if the scheduler exits early.
-	doneCh := make(chan string, len(request.Tasks))
+	// Buffer up to maxPlanTasks so dynamically appended tasks can always report
+	// completion without blocking even if the scheduler exits early.
+	doneCh := make(chan string, maxPlanTasks)
+
+	type launchedTask struct {
+		index int
+		spec  TaskSpec
+	}
 
 	for {
 		if ctx.Err() != nil {
@@ -495,12 +502,13 @@ func (s *Service) run(ctx context.Context, id string, request PlanRequest, epoch
 			s.mu.Unlock()
 			return
 		}
+		wakeCh := ensureWakeChLocked(run)
 		ready, blockedAny := sortedReady(&run.plan)
 		capacity := run.plan.Concurrency - len(running)
 		if capacity < 0 {
 			capacity = 0
 		}
-		var launch []int
+		var launch []launchedTask
 		now := time.Now().UnixMilli()
 		for _, index := range ready {
 			if len(launch) >= capacity {
@@ -513,7 +521,7 @@ func (s *Service) run(ctx context.Context, id string, request PlanRequest, epoch
 			task.Status = StatusRunning
 			task.StartedAt = now
 			running[task.ID] = true
-			launch = append(launch, index)
+			launch = append(launch, launchedTask{index: index, spec: taskSpecFromState(*task)})
 		}
 		finished := len(running) == 0 && len(launch) == 0
 		if finished {
@@ -539,22 +547,25 @@ func (s *Service) run(ctx context.Context, id string, request PlanRequest, epoch
 			_ = s.persistAndNotify(snap)
 		}
 
-		for _, index := range launch {
-			spec := request.Tasks[index]
-			idx := index
+		for _, item := range launch {
+			item := item
 			s.spawn(func() {
 				defer func() {
-					doneCh <- spec.ID
+					select {
+					case doneCh <- item.spec.ID:
+					case <-ctx.Done():
+					}
 				}()
-				s.executeTask(ctx, id, idx, spec, request, epoch)
+				s.executeTask(ctx, id, item.index, item.spec, request, epoch)
 			})
 		}
 
-		// Wait for any running task to finish before re-evaluating ready tasks
-		// and backfilling freed concurrency slots.
+		// Wait for any running task to finish or for a dynamically appended
+		// task signal before re-evaluating ready tasks and concurrency slots.
 		select {
 		case finishedID := <-doneCh:
 			delete(running, finishedID)
+		case <-wakeCh:
 		case <-ctx.Done():
 			return
 		}
@@ -664,7 +675,11 @@ func (s *Service) executeTask(ctx context.Context, planID string, index int, spe
 			_ = s.persistAndNotify(mergedSnap)
 		}
 	}
-	summary, err := s.resumeOrRunSession(ctx, sessionID, convoyPromptForTask(request.Directory, spec, sameRootDeps, crossRootDeps, isolated), taskReq, isResume)
+	parentBrief := ""
+	if !isResume {
+		parentBrief = s.parentContextBrief(request.ParentSessionID)
+	}
+	summary, err := s.resumeOrRunSession(ctx, sessionID, convoyPromptForTaskWithContext(request.Directory, spec, sameRootDeps, crossRootDeps, isolated, parentBrief), taskReq, isResume)
 	s.completeTask(planID, epoch, taskID, sessionID, clip(summary, 2000), err)
 }
 
@@ -755,32 +770,4 @@ func (s *Service) persist(snap planSnapshot) error {
 		return nil
 	}
 	return s.store.SaveSeq(snap.plan, snap.seq)
-}
-
-const maxPersistedPlansPerDirectory = 50
-
-// pruneLocked keeps recent history bounded without ever dropping an active
-// plan or a plan from another workspace.
-func (s *Service) pruneLocked(directory string) []string {
-	if s.store == nil {
-		return nil
-	}
-	var finished []*planRun
-	for _, run := range s.plans {
-		if run.plan.Directory == directory && terminal(run.plan.Status) {
-			finished = append(finished, run)
-		}
-	}
-	if len(finished) <= maxPersistedPlansPerDirectory {
-		return nil
-	}
-	sort.Slice(finished, func(i, j int) bool {
-		return finished[i].plan.CreatedAt < finished[j].plan.CreatedAt
-	})
-	evicted := make([]string, 0, len(finished)-maxPersistedPlansPerDirectory)
-	for _, run := range finished[:len(finished)-maxPersistedPlansPerDirectory] {
-		delete(s.plans, run.plan.ID)
-		evicted = append(evicted, run.plan.ID)
-	}
-	return evicted
 }

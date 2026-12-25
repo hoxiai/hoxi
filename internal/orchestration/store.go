@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -117,4 +118,32 @@ func (s *Store) Delete(id string) error {
 
 func (s *Store) path(id string) string {
 	return filepath.Join(s.dir, id+".json")
+}
+
+const maxPersistedPlansPerDirectory = 50
+
+// pruneLocked keeps recent history bounded without ever dropping an active
+// plan or a plan from another workspace.
+func (s *Service) pruneLocked(directory string) []string {
+	if s.store == nil {
+		return nil
+	}
+	var finished []*planRun
+	for _, run := range s.plans {
+		if run.plan.Directory == directory && terminal(run.plan.Status) {
+			finished = append(finished, run)
+		}
+	}
+	if len(finished) <= maxPersistedPlansPerDirectory {
+		return nil
+	}
+	sort.Slice(finished, func(i, j int) bool {
+		return finished[i].plan.CreatedAt < finished[j].plan.CreatedAt
+	})
+	evicted := make([]string, 0, len(finished)-maxPersistedPlansPerDirectory)
+	for _, run := range finished[:len(finished)-maxPersistedPlansPerDirectory] {
+		delete(s.plans, run.plan.ID)
+		evicted = append(evicted, run.plan.ID)
+	}
+	return evicted
 }

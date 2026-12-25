@@ -536,7 +536,7 @@ export const hoxiAPI = {
       skillSelection?: import("./skills-types").SkillSelection;
       imageOptions?: import("./api-types").PromptImageOptions;
       goalActive?: boolean;
-      continueTask?: boolean;
+      continueTask?: boolean; steerMode?: "interrupt" | "append";
       forwarded?: boolean;
       clientRequestId?: string;
     }
@@ -566,7 +566,7 @@ export const hoxiAPI = {
           ...(options?.system ? { system: options.system } : {}),
           ...(options?.skillSelection ? { skillSelection: options.skillSelection } : {}),
           ...(options?.goalActive ? { goalActive: true } : {}),
-          ...(options?.continueTask ? { continueTask: true } : {}),
+          ...(options?.continueTask ? { continueTask: true } : {}), ...(options?.steerMode ? { steerMode: options.steerMode } : {}),
           ...(options?.forwarded ? { forwarded: true, runtime: options.runtime } : {}),
           parts,
         }),

@@ -2,9 +2,26 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 )
+
+const (
+	SteerModeInterrupt = "interrupt"
+	SteerModeAppend    = "append"
+)
+
+func normalizeSteerMode(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", SteerModeInterrupt:
+		return "", nil
+	case SteerModeAppend:
+		return SteerModeAppend, nil
+	default:
+		return "", fmt.Errorf("unsupported steerMode %q (expected %q or %q)", raw, SteerModeInterrupt, SteerModeAppend)
+	}
+}
 
 var closedSteerNotifyCh = func() chan struct{} {
 	ch := make(chan struct{})
@@ -16,19 +33,20 @@ var closedSteerNotifyCh = func() chan struct{} {
 // and optional live mode/model/effort overrides) delivered to the running
 // in-process NativeEngine at the next safe interruption boundary.
 type NativeSteerItem struct {
-	UserMsgID      string
-	Prompt         string
-	Blocks         []NativeContentBlock
-	Mode           string
-	ProviderID     string
-	ModelID        string
-	Effort         string
-	ExplicitMode   bool
-	ExplicitModel  bool
-	PrevMode       string
-	PrevProviderID string
-	PrevModelID    string
-	PrevLedger     *InflightTurnEntry
+	UserMsgID       string
+	Prompt          string
+	Blocks          []NativeContentBlock
+	NonInterrupting bool
+	Mode            string
+	ProviderID      string
+	ModelID         string
+	Effort          string
+	ExplicitMode    bool
+	ExplicitModel   bool
+	PrevMode        string
+	PrevProviderID  string
+	PrevModelID     string
+	PrevLedger      *InflightTurnEntry
 }
 
 type steerRecallResult struct {
@@ -75,6 +93,15 @@ func (q *nativeSteerQueue) Push(text string) bool {
 	})
 }
 
+func (q *nativeSteerQueue) hasInterruptLocked() bool {
+	for _, it := range q.items {
+		if !it.NonInterrupting {
+			return true
+		}
+	}
+	return false
+}
+
 func (q *nativeSteerQueue) PushItem(item NativeSteerItem) bool {
 	if q == nil {
 		return false
@@ -85,7 +112,7 @@ func (q *nativeSteerQueue) PushItem(item NativeSteerItem) bool {
 		return false
 	}
 	q.items = append(q.items, item)
-	if q.notify != nil {
+	if !item.NonInterrupting && q.notify != nil {
 		close(q.notify)
 		q.notify = nil
 	}
@@ -93,7 +120,21 @@ func (q *nativeSteerQueue) PushItem(item NativeSteerItem) bool {
 	return true
 }
 
+// HasPending reports whether any preemptive (interrupting) steer item is queued.
+// Non-interrupting append items intentionally return false here so active LLM
+// streams, running tools, and subagents finish their current step cleanly before
+// draining at the next step boundary.
 func (q *nativeSteerQueue) HasPending() bool {
+	if q == nil {
+		return false
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.hasInterruptLocked()
+}
+
+// HasAnyPending reports whether any steer or non-interrupting append item is waiting.
+func (q *nativeSteerQueue) HasAnyPending() bool {
 	if q == nil {
 		return false
 	}
@@ -108,7 +149,7 @@ func (q *nativeSteerQueue) NotifyCh() <-chan struct{} {
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if len(q.items) > 0 {
+	if q.hasInterruptLocked() {
 		return closedSteerNotifyCh
 	}
 	if q.notify == nil {
@@ -345,7 +386,7 @@ func (q *nativeSteerQueue) CommitPush(item NativeSteerItem) bool {
 	accepted := !q.closed
 	if accepted {
 		q.items = append(q.items, item)
-		if q.notify != nil {
+		if !item.NonInterrupting && q.notify != nil {
 			close(q.notify)
 			q.notify = nil
 		}

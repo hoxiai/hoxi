@@ -54,6 +54,7 @@ import ApprovalDockStack from "../approval/ApprovalDockStack";
 import QuestionDock from "../approval/QuestionDock";
 import { FileIcon } from "../icons";
 import ChangedFilesSummary from "./ChangedFilesSummary";
+import { ConvoyAppendBar } from "./ConvoyAppendBar";
 import { ConvoyFinalizeBadge, ConvoyStatusIcon, convoyStatusLabel, PlanProgressBar } from "./inline-subtask-rows";
 import PendingRequestRecoveryBanner from "./PendingRequestRecoveryBanner";
 import PlanFollowupBar from "./PlanFollowupBar";
@@ -542,6 +543,7 @@ export default function ComposerShelf() {
                                   }}
                                 </For>
                               </div>
+                              <ConvoyAppendBar plan={currentPlan()} compact />
                             </div>
                           )}
                         </Show>

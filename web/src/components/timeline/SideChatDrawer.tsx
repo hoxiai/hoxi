@@ -17,6 +17,7 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Workflow,
   X,
 } from "lucide-solid";
 import { t } from "../../i18n";
@@ -31,9 +32,11 @@ import {
   openProviderModal,
   resolveSideChatModelState,
   retrySideChatEntry,
+  sessionDirectory,
   sideChatEntriesFor,
   sideChatOpen,
   sideChatQuote,
+  spawnBackgroundSubtask,
   submitSideChatQuestion,
   workspace,
 } from "../../store/workspace";
@@ -60,6 +63,8 @@ function formatDuration(ms: number): string {
 export default function SideChatDrawer() {
   const [draft, setDraft] = createSignal("");
   const [copiedID, setCopiedID] = createSignal<string | null>(null);
+  const [promotedID, setPromotedID] = createSignal<string | null>(null);
+  const [promotingID, setPromotingID] = createSignal<string | null>(null);
   const [pickerOpenRequest, setPickerOpenRequest] = createSignal(0);
   const [retainedSessionID, setRetainedSessionID] = createSignal<string | null>(
     workspace.activeSessionID
@@ -67,6 +72,7 @@ export default function SideChatDrawer() {
   let inputRef: HTMLTextAreaElement | undefined;
   let scrollRef: HTMLDivElement | undefined;
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  let promoteTimer: ReturnType<typeof setTimeout> | undefined;
   const imeGuard = createIMECompositionGuard();
 
   createEffect(() => {
@@ -134,6 +140,7 @@ export default function SideChatDrawer() {
 
   onCleanup(() => {
     if (copyTimer) clearTimeout(copyTimer);
+    if (promoteTimer) clearTimeout(promoteTimer);
   });
 
   const starterPrompts = createMemo(() => [
@@ -196,6 +203,27 @@ export default function SideChatDrawer() {
       copyTimer = setTimeout(() => setCopiedID(null), 1200);
     } catch {
       /* ignore clipboard error */
+    }
+  };
+
+  const handlePromoteToSubtask = async (id: string, question: string, answer: string) => {
+    const activeSid = sessionID();
+    if (!activeSid || promotingID()) return;
+    const dir = sessionDirectory(activeSid) || workspace.rootDir;
+    if (!dir) return;
+    const promptBody = question.trim()
+      ? `${question.trim()}\n\nReference context:\n${answer.trim()}`
+      : answer.trim();
+    setPromotingID(id);
+    try {
+      await spawnBackgroundSubtask(promptBody, activeSid, dir);
+      setPromotedID(id);
+      if (promoteTimer) clearTimeout(promoteTimer);
+      promoteTimer = setTimeout(() => setPromotedID(null), 1800);
+    } catch (err) {
+      console.error("promote side-chat to subtask failed:", err);
+    } finally {
+      setPromotingID(null);
     }
   };
 
@@ -448,23 +476,49 @@ export default function SideChatDrawer() {
                                             )}
                                           </Show>
                                         </div>
-                                        <button
-                                          type="button"
-                                          onClick={() => void handleCopy(entry.id, ans())}
-                                          class="hoxi-press inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-                                        >
-                                          <Show
-                                            when={copiedID() === entry.id}
-                                            fallback={<Copy size={11} />}
+                                        <div class="flex shrink-0 items-center gap-1">
+                                          <button
+                                            type="button"
+                                            disabled={promotingID() === entry.id}
+                                            title={t("timeline.sideChatPromoteSubtaskTooltip")}
+                                            onClick={() => void handlePromoteToSubtask(entry.id, entry.question, ans())}
+                                            class="hoxi-press inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[var(--accent-primary)] hover:bg-[var(--accent-surface)] disabled:opacity-50 cursor-pointer"
                                           >
-                                            <Check size={11} class="text-[var(--ok-text)]" />
-                                          </Show>
-                                          <span>
-                                            {copiedID() === entry.id
-                                              ? t("common.copied")
-                                              : t("common.copy")}
-                                          </span>
-                                        </button>
+                                            <Show
+                                              when={promotingID() !== entry.id}
+                                              fallback={<LoaderCircle size={11} class="animate-spin" />}
+                                            >
+                                              <Show
+                                                when={promotedID() === entry.id}
+                                                fallback={<Workflow size={11} />}
+                                              >
+                                                <Check size={11} class="text-[var(--ok-text)]" />
+                                              </Show>
+                                            </Show>
+                                            <span>
+                                              {promotedID() === entry.id
+                                                ? t("timeline.sideChatPromoteSubtaskDone")
+                                                : t("timeline.sideChatPromoteSubtask")}
+                                            </span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => void handleCopy(entry.id, ans())}
+                                            class="hoxi-press inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                                          >
+                                            <Show
+                                              when={copiedID() === entry.id}
+                                              fallback={<Copy size={11} />}
+                                            >
+                                              <Check size={11} class="text-[var(--ok-text)]" />
+                                            </Show>
+                                            <span>
+                                              {copiedID() === entry.id
+                                                ? t("common.copied")
+                                                : t("common.copy")}
+                                            </span>
+                                          </button>
+                                        </div>
                                       </div>
                                     </div>
                                   )}

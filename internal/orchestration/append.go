@@ -1,0 +1,374 @@
+package orchestration
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+const (
+	maxPlanTasks       = 20
+	maxPlanPromptBytes = 120000
+)
+
+var (
+	// ErrPlanCannotAppend reports that a plan has already settled or been
+	// cancelled/merged and can no longer accept dynamically appended tasks.
+	ErrPlanCannotAppend = errors.New("orchestration plan is no longer active and cannot accept new tasks")
+	// ErrPlanIsolationIncompatible reports that appended tasks cannot run safely
+	// under the existing plan's worktree isolation mode (for example, targeting a
+	// nested Git repository inside an isolated plan).
+	ErrPlanIsolationIncompatible = errors.New("appended tasks are incompatible with the active plan's isolation mode")
+)
+
+// ParentContextProvider is an optional extension implemented by session
+// backends to supply a concise, read-only summary of the parent conversation's
+// recent goals, active checklist, and edited files so background subtasks
+// inherit live context without duplicating full transcripts.
+type ParentContextProvider interface {
+	ParentContextBrief(parentSessionID string) string
+}
+
+// AppendTasksRequest adds one or more tasks to an active (running or
+// pending-finalization) orchestration plan without interrupting existing tasks.
+type AppendTasksRequest struct {
+	Tasks       []TaskSpec `json:"tasks"`
+	Concurrency int        `json:"concurrency,omitempty"`
+}
+
+func ensureWakeChLocked(run *planRun) chan struct{} {
+	if run.wakeCh == nil {
+		run.wakeCh = make(chan struct{}, 1)
+	}
+	return run.wakeCh
+}
+
+func signalWakeCh(ch chan struct{}) {
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func taskSpecFromState(task TaskState) TaskSpec {
+	return TaskSpec{
+		ID:           strings.TrimSpace(task.ID),
+		Title:        task.Title,
+		Agent:        task.Agent,
+		WorkspaceDir: task.WorkspaceDir,
+		Directory:    task.Directory,
+		TargetPaths:  append([]string(nil), task.TargetPaths...),
+		Prompt:       task.Prompt,
+		DependsOn:    append([]string(nil), task.DependsOn...),
+	}
+}
+
+func planRequestFromPlan(plan Plan) PlanRequest {
+	tasks := make([]TaskSpec, 0, len(plan.Tasks))
+	for _, task := range plan.Tasks {
+		tasks = append(tasks, taskSpecFromState(task))
+	}
+	return PlanRequest{
+		Directory:       plan.Directory,
+		ParentSessionID: plan.ParentSessionID,
+		Title:           plan.Title,
+		Mode:            plan.Mode,
+		Model:           plan.Model,
+		Provider:        plan.Provider,
+		Concurrency:     plan.Concurrency,
+		AutoFinalize:    boolPtr(plan.AutoFinalize),
+		AutoMerge:       boolPtr(plan.AutoMerge),
+		Tasks:           tasks,
+	}
+}
+
+func nextAutoSubtaskID(seen map[string]bool) string {
+	for n := len(seen) + 1; ; n++ {
+		cand := fmt.Sprintf("subtask-%d", n)
+		if !seen[cand] {
+			return cand
+		}
+	}
+}
+
+func (s *Service) parentContextBrief(parentSessionID string) string {
+	sid := strings.TrimSpace(parentSessionID)
+	if s == nil || s.sessions == nil || sid == "" {
+		return ""
+	}
+	provider, ok := s.sessions.(ParentContextProvider)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(provider.ParentContextBrief(sid))
+}
+
+// AppendTasks dynamically appends tasks to a running plan (or one waiting in
+// FinalizePending prior to merge/wrap-up) without interrupting in-flight tasks
+// or the parent conversation.
+func (s *Service) AppendTasks(id string, req AppendTasksRequest) (Plan, error) {
+	if s == nil || s.sessions == nil {
+		return Plan{}, errors.New("convoy sessions are unavailable")
+	}
+	if len(req.Tasks) == 0 {
+		return Plan{}, errors.New("at least one task is required")
+	}
+	if len(req.Tasks) > maxPlanTasks {
+		return Plan{}, fmt.Errorf("a plan supports at most %d tasks", maxPlanTasks)
+	}
+
+	s.mu.Lock()
+	run := s.plans[id]
+	if run == nil {
+		s.mu.Unlock()
+		return Plan{}, ErrPlanNotFound
+	}
+	if err := checkAppendableLocked(run); err != nil {
+		s.mu.Unlock()
+		return Plan{}, err
+	}
+	planDir := run.plan.Directory
+	parentID := run.plan.ParentSessionID
+	planIsolated := run.plan.Isolated
+	probeReq := planRequestFromPlan(run.plan)
+	if req.Concurrency > probeReq.Concurrency {
+		probeReq.Concurrency = req.Concurrency
+	}
+	s.mu.Unlock()
+
+	additionalRoots := s.allowedWorkspaceRoots(planDir, parentID)
+	inspector := s.scopeInspector()
+	normalized := make([]TaskSpec, len(req.Tasks))
+	var scopeIssues []ScopeIssue
+	var firstScopeErr error
+	for i, raw := range req.Tasks {
+		task := TaskSpec{
+			ID:          strings.TrimSpace(raw.ID),
+			Title:       normalizeTaskTitle(raw.Title),
+			Agent:       strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw.Agent), "@")),
+			Directory:   raw.Directory,
+			TargetPaths: append([]string(nil), raw.TargetPaths...),
+			Prompt:      strings.TrimSpace(raw.Prompt),
+			DependsOn:   append([]string(nil), raw.DependsOn...),
+		}
+		if task.ID != "" && !validID(task.ID) {
+			return Plan{}, fmt.Errorf("task id %q may only contain letters, digits, dash and underscore", task.ID)
+		}
+		if task.Agent != "" && (!validID(task.Agent) || len(task.Agent) > 64) {
+			return Plan{}, fmt.Errorf("task %q has invalid agent %q", task.ID, task.Agent)
+		}
+		if task.Prompt == "" {
+			return Plan{}, fmt.Errorf("task %d requires a prompt", i+1)
+		}
+		if len(task.Prompt) > 20000 {
+			return Plan{}, fmt.Errorf("task %d prompt is too long", i+1)
+		}
+		labelID := task.ID
+		if labelID == "" {
+			labelID = fmt.Sprintf("task-%d", i+1)
+		}
+		wsDir, normDir, normTargets, issue, err := resolveTaskScopeDetailed(
+			planDir,
+			parentID,
+			additionalRoots,
+			inspector,
+			labelID,
+			task.Directory,
+			task.TargetPaths,
+		)
+		if err != nil {
+			if issue != nil {
+				scopeIssues = append(scopeIssues, *issue)
+				if firstScopeErr == nil {
+					firstScopeErr = err
+				}
+			} else {
+				return Plan{}, err
+			}
+		} else {
+			task.WorkspaceDir = wsDir
+			task.Directory = normDir
+			task.TargetPaths = normTargets
+		}
+		normalized[i] = task
+	}
+	if len(scopeIssues) > 0 {
+		return Plan{}, buildScopeError(scopeIssues, firstScopeErr)
+	}
+
+	if planIsolated {
+		isoProbe := probeReq
+		isoProbe.Tasks = normalized
+		if !s.canIsolatePlan(isoProbe) {
+			return Plan{}, ErrPlanIsolationIncompatible
+		}
+	}
+	cappedConcurrency := s.capConcurrency(probeReq, planIsolated)
+
+	s.mu.Lock()
+	run = s.plans[id]
+	if run == nil {
+		s.mu.Unlock()
+		return Plan{}, ErrPlanNotFound
+	}
+	if err := checkAppendableLocked(run); err != nil {
+		s.mu.Unlock()
+		return Plan{}, err
+	}
+	if len(run.plan.Tasks)+len(normalized) > maxPlanTasks {
+		s.mu.Unlock()
+		return Plan{}, fmt.Errorf("a plan supports at most %d tasks", maxPlanTasks)
+	}
+
+	seen := make(map[string]bool, len(run.plan.Tasks)+len(normalized))
+	totalPromptBytes := 0
+	combinedSpecs := make([]TaskSpec, 0, len(run.plan.Tasks)+len(normalized))
+	for _, existing := range run.plan.Tasks {
+		seen[existing.ID] = true
+		totalPromptBytes += len(existing.Prompt)
+		combinedSpecs = append(combinedSpecs, taskSpecFromState(existing))
+	}
+	finalNew := make([]TaskSpec, len(normalized))
+	for i, task := range normalized {
+		if task.ID == "" {
+			task.ID = nextAutoSubtaskID(seen)
+		}
+		if seen[task.ID] {
+			s.mu.Unlock()
+			return Plan{}, fmt.Errorf("duplicate task id %q", task.ID)
+		}
+		seen[task.ID] = true
+		totalPromptBytes += len(task.Prompt)
+		finalNew[i] = task
+		combinedSpecs = append(combinedSpecs, task)
+	}
+	if totalPromptBytes > maxPlanPromptBytes {
+		s.mu.Unlock()
+		return Plan{}, errors.New("plan prompts exceed the total size limit")
+	}
+	for i := range finalNew {
+		task := &finalNew[i]
+		for j, dep := range task.DependsOn {
+			dep = strings.TrimSpace(dep)
+			task.DependsOn[j] = dep
+			if dep == task.ID {
+				s.mu.Unlock()
+				return Plan{}, fmt.Errorf("task %q cannot depend on itself", task.ID)
+			}
+			if !seen[dep] {
+				s.mu.Unlock()
+				return Plan{}, fmt.Errorf("task %q depends on unknown task %q", task.ID, dep)
+			}
+		}
+		combinedSpecs[len(run.plan.Tasks)+i].DependsOn = task.DependsOn
+	}
+	if err := validateAcyclic(combinedSpecs); err != nil {
+		s.mu.Unlock()
+		return Plan{}, err
+	}
+
+	prevPlan := clonePlan(run.plan)
+	prevEpoch := run.epoch
+	prevCancel := run.cancel
+	prevWake := run.wakeCh
+	reopenFromFinalize := terminal(run.plan.Status)
+
+	now := time.Now().UnixMilli()
+	for _, task := range finalNew {
+		run.plan.Tasks = append(run.plan.Tasks, TaskState{
+			ID:           task.ID,
+			Title:        task.Title,
+			Agent:        task.Agent,
+			WorkspaceDir: task.WorkspaceDir,
+			Directory:    task.Directory,
+			TargetPaths:  append([]string(nil), task.TargetPaths...),
+			Prompt:       task.Prompt,
+			DependsOn:    append([]string(nil), task.DependsOn...),
+			Status:       StatusQueued,
+		})
+	}
+	if req.Concurrency > run.plan.Concurrency && cappedConcurrency > run.plan.Concurrency {
+		run.plan.Concurrency = cappedConcurrency
+	}
+	run.plan.UpdatedAt = now
+
+	var (
+		reopenCtx    context.Context
+		reopenCancel context.CancelFunc
+		reopenReq    PlanRequest
+		reopenEpoch  int64
+		wakeCh       chan struct{}
+	)
+	if reopenFromFinalize {
+		run.plan.Status = StatusRunning
+		run.plan.Error = ""
+		run.plan.FinalizeStatus = FinalizeNone
+		run.plan.FinalizeError = ""
+		run.plan.MergeError = ""
+		run.epoch++
+		run.plan.Epoch = run.epoch
+		reopenEpoch = run.epoch
+		reopenCtx, reopenCancel = context.WithCancel(context.Background())
+		run.cancel = reopenCancel
+		run.wakeCh = make(chan struct{}, 1)
+		reopenReq = planRequestFromPlan(run.plan)
+	} else {
+		wakeCh = ensureWakeChLocked(run)
+	}
+	snap := snapshotLocked(run)
+	plan := clonePlan(run.plan)
+	s.mu.Unlock()
+
+	if err := s.persist(snap); err != nil {
+		if reopenCancel != nil {
+			reopenCancel()
+		}
+		s.mu.Lock()
+		if run.epoch == snap.plan.Epoch {
+			run.plan = prevPlan
+			run.epoch = prevEpoch
+			run.cancel = prevCancel
+			run.wakeCh = prevWake
+		}
+		s.mu.Unlock()
+		return Plan{}, fmt.Errorf("could not persist orchestration plan: %w", err)
+	}
+
+	if reopenFromFinalize {
+		if prevCancel != nil {
+			prevCancel()
+		}
+		s.notifyPlan(snap.plan)
+		s.spawn(func() { s.run(reopenCtx, id, reopenReq, reopenEpoch) })
+	} else {
+		s.notifyPlan(snap.plan)
+		signalWakeCh(wakeCh)
+	}
+	return plan, nil
+}
+
+func checkAppendableLocked(run *planRun) error {
+	if run.merging {
+		return ErrPlanMergeInProgress
+	}
+	if run.plan.MergedAt > 0 || run.plan.Status == StatusCancelled {
+		return ErrPlanCannotAppend
+	}
+	if !terminal(run.plan.Status) {
+		return nil
+	}
+	if run.plan.FinalizeStatus == FinalizePending {
+		for _, task := range run.plan.Tasks {
+			if task.Status == StatusRunning {
+				return ErrPlanStopping
+			}
+		}
+		return nil
+	}
+	return ErrPlanCannotAppend
+}

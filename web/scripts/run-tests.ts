@@ -53,6 +53,7 @@ import "../src/__tests__/deep-link.test";
 import "../src/__tests__/task-overview.test";
 import "../src/__tests__/task-overview-polling.test";
 import "../src/__tests__/task-overview-execution.test";
+import "../src/__tests__/in-task-append.test";
 import "../src/__tests__/session-search.test";
 import "../src/__tests__/syntax-highlight.test";
 import "../src/__tests__/syntax-highlight-client.test";

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/hoxiai/hoxi/internal/runner/taskledger"
 	"github.com/hoxiai/hoxi/internal/worktree"
@@ -89,6 +90,66 @@ func writeCodedRunnerError(w http.ResponseWriter, status int, code, msg, clientR
 	})
 }
 
+type cachedPromptReceipt struct {
+	receipt   PromptReceipt
+	expiresAt time.Time
+}
+
+const idempotencyReceiptTTL = 15 * time.Minute
+
+func (s *Service) lookupPromptReceipt(sessionID, clientRequestID string) (PromptReceipt, bool) {
+	clientRequestID = strings.TrimSpace(clientRequestID)
+	if clientRequestID == "" {
+		return PromptReceipt{}, false
+	}
+	if s.ledger != nil {
+		out, found := s.ledger.PeekRequest(RequestKindPrompt, sessionID, clientRequestID, "", nil)
+		if !found || out.State != RequestAdmissionDone {
+			return PromptReceipt{}, false
+		}
+		var cached PromptReceipt
+		if err := json.Unmarshal(out.ResponseBody, &cached); err != nil {
+			return PromptReceipt{}, false
+		}
+		cached.Deduplicated = true
+		return cached, true
+	}
+	key := sessionID + "\x00" + clientRequestID
+	entry, ok := s.promptReceipts.Load(key)
+	if !ok {
+		return PromptReceipt{}, false
+	}
+	if time.Now().After(entry.expiresAt) {
+		s.promptReceipts.Delete(key)
+		return PromptReceipt{}, false
+	}
+	out := entry.receipt
+	out.Deduplicated = true
+	return out, true
+}
+
+func (s *Service) storePromptReceipt(sessionID, clientRequestID string, receipt PromptReceipt) {
+	clientRequestID = strings.TrimSpace(clientRequestID)
+	if clientRequestID == "" {
+		return
+	}
+	now := time.Now()
+	expiresAt := now.Add(idempotencyReceiptTTL)
+	s.promptReceipts.Range(func(k string, entry cachedPromptReceipt) bool {
+		if now.After(entry.expiresAt) {
+			s.promptReceipts.Delete(k)
+		}
+		return true
+	})
+	s.promptReceipts.Store(sessionID+"\x00"+clientRequestID, cachedPromptReceipt{
+		receipt:   receipt,
+		expiresAt: expiresAt,
+	})
+	if s.ledger != nil {
+		s.ledger.PutPromptReceipt(sessionID, clientRequestID, receipt, expiresAt)
+	}
+}
+
 type canonicalPromptDigestPayload struct {
 	SessionID      string              `json:"sessionID"`
 	Text           string              `json:"text"`
@@ -105,10 +166,12 @@ type canonicalPromptDigestPayload struct {
 	Subagent       string              `json:"subagent,omitempty"`
 	ContinueTask   bool                `json:"continueTask,omitempty"`
 	Forwarded      bool                `json:"forwarded,omitempty"`
+	SteerMode      string              `json:"steerMode,omitempty"`
 }
 
 // PromptRequestDigest computes a deterministic SHA-256 hex digest of a prompt's semantic inputs.
 func PromptRequestDigest(sessionID string, body PromptRequest) string {
+	steerMode, _ := normalizeSteerMode(body.SteerMode)
 	payload := canonicalPromptDigestPayload{
 		SessionID:      strings.TrimSpace(sessionID),
 		Text:           strings.TrimSpace(body.Text),
@@ -125,6 +188,7 @@ func PromptRequestDigest(sessionID string, body PromptRequest) string {
 		Subagent:       strings.TrimSpace(body.Subagent),
 		ContinueTask:   body.ContinueTask,
 		Forwarded:      body.Forwarded,
+		SteerMode:      steerMode,
 	}
 	raw, _ := json.Marshal(payload)
 	sum := sha256.Sum256(raw)

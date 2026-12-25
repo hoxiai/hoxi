@@ -66,6 +66,37 @@ func (s *Service) handlePlan(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeOrchestrationJSON(w, http.StatusOK, plan)
+	case action == "tasks" && r.Method == http.MethodPost:
+		var req AppendTasksRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 512<<10)).Decode(&req); err != nil {
+			writeOrchestrationError(w, http.StatusBadRequest, "invalid orchestration append request")
+			return
+		}
+		plan, err := s.AppendTasks(id, req)
+		if err != nil {
+			var scopeErr *ScopeError
+			if errors.As(err, &scopeErr) {
+				writeOrchestrationJSON(w, http.StatusBadRequest, map[string]any{
+					"error":         scopeErr.Error(),
+					"code":          scopeErr.Code,
+					"taskID":        scopeErr.TaskID,
+					"path":          scopeErr.Path,
+					"suggestedRoot": scopeErr.SuggestedRoot,
+					"issues":        scopeErr.Issues,
+				})
+				return
+			}
+			switch {
+			case errors.Is(err, ErrPlanNotFound):
+				writeOrchestrationError(w, http.StatusNotFound, err.Error())
+			case errors.Is(err, ErrPlanCannotAppend), errors.Is(err, ErrPlanIsolationIncompatible), errors.Is(err, ErrPlanStopping), errors.Is(err, ErrPlanMergeInProgress):
+				writeOrchestrationError(w, http.StatusConflict, err.Error())
+			default:
+				writeOrchestrationError(w, http.StatusBadRequest, err.Error())
+			}
+			return
+		}
+		writeOrchestrationJSON(w, http.StatusOK, plan)
 	case action == "cancel" && r.Method == http.MethodPost:
 		plan, err := s.Cancel(id)
 		if err != nil {

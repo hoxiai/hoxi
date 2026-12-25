@@ -18,11 +18,13 @@ import {
   convoyStatusLabel,
   PlanProgressBar,
 } from "../timeline/inline-subtask-rows";
+import { ConvoyAppendBar } from "../timeline/ConvoyAppendBar";
 import { DelegatedAgentBadge } from "../timeline/DelegatedAgentBadge";
 import {
   formatConvoyElapsed,
   formatConvoyScopeSummary,
   formatConvoyTaskTitle,
+  isConvoyPlanAppendable,
   isConvoyPlanTerminal,
   resolveSessionDelegatedAgent,
   type ConvoyPlan,
@@ -46,6 +48,7 @@ export function ConvoyModalLiveSection(props: {
   onRetry: () => void;
   onMerge: () => void;
   onSummarizeInChat: () => void;
+  onAppended?: (plan: ConvoyPlan) => void;
   onReset: () => void;
   onClose: () => void;
 }) {
@@ -154,6 +157,11 @@ export function ConvoyModalLiveSection(props: {
             }}
           </For>
         </div>
+        <Show when={isConvoyPlanAppendable(props.plan)}>
+          <div class="mt-2 overflow-hidden rounded-xl border border-[var(--border-subtle)]">
+            <ConvoyAppendBar plan={props.plan} onAppended={props.onAppended} />
+          </div>
+        </Show>
       </div>
       <div class="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] px-3 py-2">
         <span class={`text-[12px] ${convoyStatusColor[props.plan.status]}`}>
