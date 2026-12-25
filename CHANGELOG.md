@@ -2,6 +2,13 @@
 
 All notable releases of **Hoxi Desktop** are documented below. Full per-version release notes are archived under [`docs/release-notes/`](docs/release-notes/).
 
+## [v0.8.4](docs/release-notes/v0.8.4.md) — 2026-12-25
+
+- **Browser Automation Engine Selection, Session-Aware Takeover & Desktop Control Ownership**: Detect Chrome, Edge, and Chromium with pinned local executables; display controlling project, session, and tab across browser and computer controls with handoff/stop actions, stale-grant rejection, opt-in browser preview, and macOS keychain preflight recovery guidance.
+- **Cross-Workspace Reply Forwarding & Local CLI Side Chat**: Forward assistant replies to existing chats across workspaces as drafts or queued messages without interrupting active turns; guarded CJK IME composition keys in Side Chat and added strictly read-only local CLI model support to Side Chat and `/btw`.
+- **Native Engine `hoxi-agent v0.1.23`, Stream & Resume Reliability, and Accurate Task Cancellation**: Upgraded `hoxi-agent` to `v0.1.23`, bounded stream header waits separately from body stalls, preserved byte-identical prompt-cache parity across restarts/resumes, passed authorized `--add-dir` workspace roots to CLI runtimes, added structured out-of-workspace subtask scope recovery, and stopped killed or aborted tasks/subagents from settling as completed.
+- **macOS WKWebView Hang Watchdog, Media Capability & UI Polish**: Added a macOS WKWebView responsiveness watchdog with non-blocking reload recovery, exposed a desktop-only capability-scoped local Range media streaming hook, hardened session MCP overrides and credential path guards, reduced renderer/verification/search overhead, and refined read tool cards, Work result-file previews, and frosted-glass turn hover footers.
+
 ## [v0.8.3](docs/release-notes/v0.8.3.md) — 2026-12-22
 
 - **Computer Control — Isolated Virtual Desktop, BYOK Visual Grounding & Cross-Platform Parity**: Added an isolated network-disabled Virtual Desktop sandbox alongside Linux AT-SPI2/X11 and warm Windows UIA worker parity, cross-app HUD with `Esc×2` kill switch, two-stage BYOK visual grounding with password masking, Set-of-Mark annotations, native OCR, macOS Retina zoom, attached sheets, native menus, and fail-fast action batching.
