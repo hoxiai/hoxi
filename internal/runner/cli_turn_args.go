@@ -4,7 +4,27 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/hoxiai/hoxi/internal/agentcli"
 )
+
+// shouldPassAgyNoServer reports whether Hoxi should pass `--no-server` to `agy`
+// so headless turns run with an embedded server and keep Hoxi's per-turn hook
+// environment variables instead of attaching to a shared `agy server` process.
+func (s *Service) shouldPassAgyNoServer(binPath string) bool {
+	if s == nil {
+		return false
+	}
+	if fn := s.agyNoServerProbe; fn != nil {
+		return fn(binPath)
+	}
+	// Probing `--help` spawns the target executable; only probe when the host
+	// opted into Antigravity hook management so synthetic test stubs stay untouched.
+	if !s.agyHookAutoInstallEnabled() {
+		return false
+	}
+	return agentcli.AgySupportsNoServerFlag(binPath)
+}
 
 // shouldEnableAgySandbox reports whether an Antigravity turn should pass
 // `--sandbox` to `agy`. It fails closed (returns true) unless the session is
@@ -161,13 +181,17 @@ func buildTurnCLIArgsWithFast(runtime, mode, providerID, modelID, effort, extern
 }
 
 func buildTurnCLIArgsWithOptions(runtime, mode, providerID, modelID, effort, externalID string, geminiUsesAgy, fastMode, agySandbox bool, claudeHookArgs []string) []string {
+	return buildTurnCLIArgsWithAgyConfig(runtime, mode, providerID, modelID, effort, externalID, geminiUsesAgy, fastMode, AgyCLIOptions{Sandbox: agySandbox}, claudeHookArgs)
+}
+
+func buildTurnCLIArgsWithAgyConfig(runtime, mode, providerID, modelID, effort, externalID string, geminiUsesAgy, fastMode bool, agyOpts AgyCLIOptions, claudeHookArgs []string) []string {
 	switch runtime {
 	case string(RuntimeClaudeCode):
 		return append(BuildClaudeArgs(mode, modelID, effort, externalID), claudeHookArgs...)
 	case string(RuntimeGeminiCLI):
 		if geminiUsesAgy {
 			agyModel, agyEffort := ResolveGeminiAgyModelAndEffort(modelID, effort)
-			return BuildAgyArgsWithOptions(mode, agyModel, agyEffort, externalID, agySandbox)
+			return BuildAgyArgsWithConfig(mode, agyModel, agyEffort, externalID, agyOpts)
 		}
 		return BuildGeminiArgs(mode, modelID, effort, externalID)
 	case string(RuntimeCodeBuddy):
@@ -179,7 +203,7 @@ func buildTurnCLIArgsWithOptions(runtime, mode, providerID, modelID, effort, ext
 	case string(RuntimeOpenCode):
 		return BuildOpenCodeCLIArgs(mode, providerID, modelID, effort, externalID)
 	default:
-		return BuildAgyArgsWithOptions(mode, modelID, effort, externalID, agySandbox)
+		return BuildAgyArgsWithConfig(mode, modelID, effort, externalID, agyOpts)
 	}
 }
 
@@ -198,7 +222,21 @@ func buildTurnCLIArgsForSession(
 	geminiUsesAgy, fastMode, agySandbox, codexAllowWrite bool,
 	claudeHookArgs, extraWorkspaceDirs, mcpArgs []string,
 ) []string {
-	base := buildTurnCLIArgsWithOptions(runtime, mode, providerID, modelID, effort, externalID, geminiUsesAgy, fastMode, agySandbox, claudeHookArgs)
+	return buildTurnCLIArgsForSessionWithAgyConfig(
+		runtime, mode, providerID, modelID, effort, externalID,
+		geminiUsesAgy, fastMode, AgyCLIOptions{Sandbox: agySandbox}, codexAllowWrite,
+		claudeHookArgs, extraWorkspaceDirs, mcpArgs,
+	)
+}
+
+func buildTurnCLIArgsForSessionWithAgyConfig(
+	runtime, mode, providerID, modelID, effort, externalID string,
+	geminiUsesAgy, fastMode bool,
+	agyOpts AgyCLIOptions,
+	codexAllowWrite bool,
+	claudeHookArgs, extraWorkspaceDirs, mcpArgs []string,
+) []string {
+	base := buildTurnCLIArgsWithAgyConfig(runtime, mode, providerID, modelID, effort, externalID, geminiUsesAgy, fastMode, agyOpts, claudeHookArgs)
 	dirArgs := runtimeExtraWorkspaceDirArgs(runtime, geminiUsesAgy, mode, externalID, codexAllowWrite, extraWorkspaceDirs)
 	if len(dirArgs) == 0 && len(mcpArgs) == 0 {
 		return base

@@ -597,3 +597,74 @@ func TestStripInheritedAgySessionEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestAgySupportsNoServerFlag(t *testing.T) {
+	if !agyHelpSupportsNoServer("Usage of agy:\n  --no-server   Run with an embedded language server\n") {
+		t.Fatal("expected --no-server flag in help text to be detected")
+	}
+	if agyHelpSupportsNoServer("Usage of agy:\n  --no-server-extra  unrelated flag\n  --sandbox  sandbox mode\n") {
+		t.Fatal("expected prefix collision --no-server-extra not to match --no-server")
+	}
+
+	tmpDir := t.TempDir()
+	callLog := filepath.Join(tmpDir, "probe_calls.txt")
+	envLog := filepath.Join(tmpDir, "probe_env.txt")
+	t.Setenv("TEST_SHOULD_NOT_LEAK", "secret")
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:59999")
+
+	// Write a stub agy binary that prints --no-server to stderr (matching real `agy --help`).
+	agyBin := execstub.Write(t, tmpDir, "agy",
+		"echo called >> "+callLog+"\n"+
+			"env > "+envLog+"\n"+
+			"printf 'Usage of agy:\\n  --no-server  Run with an embedded language server\\n' >&2\n",
+	)
+
+	if !AgySupportsNoServerFlag(agyBin) {
+		t.Fatal("expected AgySupportsNoServerFlag=true for stub advertising --no-server")
+	}
+	// Second call must hit cache without re-running the binary.
+	if !AgySupportsNoServerFlag(agyBin) {
+		t.Fatal("expected cached AgySupportsNoServerFlag=true")
+	}
+	callsRaw, err := os.ReadFile(callLog)
+	if err != nil {
+		t.Fatalf("ReadFile(%s): %v", callLog, err)
+	}
+	if gotCalls := len(strings.Fields(string(callsRaw))); gotCalls != 1 {
+		t.Fatalf("expected --help probe to run once and cache, got %d calls", gotCalls)
+	}
+	envRaw, err := os.ReadFile(envLog)
+	if err != nil {
+		t.Fatalf("ReadFile(%s): %v", envLog, err)
+	}
+	for _, forbidden := range []string{"TEST_SHOULD_NOT_LEAK=", "ANTIGRAVITY_LS_ADDRESS="} {
+		if strings.Contains(string(envRaw), forbidden) {
+			t.Fatalf("probe env leaked %s:\n%s", forbidden, string(envRaw))
+		}
+	}
+
+	// A different binary path without --no-server must probe independently and return false.
+	oldDir := t.TempDir()
+	oldBin := execstub.Write(t, oldDir, "agy", "printf 'Usage of agy:\\n  --sandbox  sandbox\\n' >&2\n")
+	if AgySupportsNoServerFlag(oldBin) {
+		t.Fatal("expected AgySupportsNoServerFlag=false for older stub without --no-server")
+	}
+
+	// Replacing the binary at the same path (changing link/file metadata) invalidates the cache.
+	if err := os.Remove(agyBin); err != nil {
+		t.Fatalf("Remove(%s): %v", agyBin, err)
+	}
+	if err := os.Symlink(oldBin, agyBin); err != nil {
+		t.Fatalf("Symlink(%s -> %s): %v", agyBin, oldBin, err)
+	}
+	// execstub dispatches via argv[0] sidecar, so also point the sidecar to the old output.
+	if err := os.WriteFile(filepath.Join(tmpDir, ".agy.execstub.sh"), []byte("printf 'Usage of agy:\\n  --sandbox  sandbox\\n' >&2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if AgySupportsNoServerFlag(agyBin) {
+		t.Fatal("expected AgySupportsNoServerFlag=false after replacing symlink at the same path")
+	}
+	if AgySupportsNoServerFlag("") {
+		t.Fatal("expected empty path to return false")
+	}
+}

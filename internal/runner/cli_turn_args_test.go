@@ -480,3 +480,149 @@ printf '%s\n' '{"conversation_id":"conv-ws-1","event":"result","result":{"conver
 		t.Fatalf("isolated worktree without sibling grant must not pass --add-dir %q, got %v", realSibling, isoArgs)
 	}
 }
+
+func TestBuildAgyArgsWithConfigNoServerAndHookObservationEndToEnd(t *testing.T) {
+	cfgArgs := BuildAgyArgsWithConfig("build", "gemini-4-neon-xhigh", "xhigh", "conv-1", AgyCLIOptions{Sandbox: true, NoServer: true})
+	if !slices.Contains(cfgArgs, "--no-server") || !slices.Contains(cfgArgs, "--sandbox") {
+		t.Fatalf("expected both --no-server and --sandbox, got %v", cfgArgs)
+	}
+	if cfgArgs[len(cfgArgs)-1] != "-p=" {
+		t.Fatalf("BuildAgyArgsWithConfig must end with -p=, got %v", cfgArgs)
+	}
+	sideArgs := buildSideChatCLIArgsWithNoServer(string(RuntimeAntigravity), "antigravity", "gemini-4-neon-xhigh", false, true, nil)
+	if !slices.Contains(sideArgs, "--no-server") || sideArgs[len(sideArgs)-1] != "-p=" {
+		t.Fatalf("side-chat agy args must include --no-server before -p=, got %v", sideArgs)
+	}
+
+	withHookPaths(t, "/Applications/Hoxi.app/Contents/MacOS/Hoxi")
+	if _, err := InstallAgyApprovalHook(); err != nil {
+		t.Fatalf("InstallAgyApprovalHook: %v", err)
+	}
+	repo := initTestGitRepo(t)
+	binRoot := t.TempDir()
+	agyDir := filepath.Join(binRoot, "bin")
+	if err := os.MkdirAll(agyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	argsLog := filepath.Join(t.TempDir(), "agy_noserver_args.txt")
+	t.Setenv("GEMINI_HOME", binRoot)
+	t.Setenv("PATH", agyDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TEST_ARGS_LOG", argsLog)
+	execstub.Write(t, agyDir, "agy", `#!/bin/sh
+if [ "$1" = "--help" ]; then
+  printf 'Usage of agy:\n  --no-server  Run with an embedded language server\n' >&2
+  exit 0
+fi
+printf '%s\n' "$@" > "$TEST_ARGS_LOG"
+cat >/dev/null
+printf '%s\n' '{"conversation_id":"conv-ns-1","event":"init","init":{"model":"gemini-4-neon-xhigh","permission_mode":"accept-edits"}}'
+printf '%s\n' '{"conversation_id":"conv-ns-1","event":"step_update","step_update":{"conversation_id":"conv-ns-1","state":"DONE","step_index":2,"step_type":"tool","tool_info":{"name":"run_command","output":"","parameters":{"CommandLine":"git status && git branch"}},"tool_name":"run_command"}}'
+printf '%s\n' '{"conversation_id":"conv-ns-1","event":"result","result":{"conversation_id":"conv-ns-1","denied_actions":[{"action":"command","display_name":"Bash"}],"response":"","status":"DONE"}}'
+`)
+
+	svc := NewService(repo, worktree.NewManager(repo), nil, filepath.Join(t.TempDir(), "sessions.json"))
+	defer svc.CloseAll()
+	svc.SetHookBaseURL("http://127.0.0.1:5400")
+	// Without EnableAgyHookAutoInstall, shouldPassAgyNoServer must stay false (never probe synthetic stubs implicitly).
+	if svc.shouldPassAgyNoServer(filepath.Join(agyDir, "agy")) {
+		t.Fatal("shouldPassAgyNoServer must stay false when hook auto-install is disabled")
+	}
+	svc.EnableAgyHookAutoInstall()
+	if !svc.shouldPassAgyNoServer(filepath.Join(agyDir, "agy")) {
+		t.Fatal("shouldPassAgyNoServer must return true when stub advertises --no-server and hook auto-install is enabled")
+	}
+
+	mux := http.NewServeMux()
+	svc.RegisterRoutes(mux)
+	createBody, _ := json.Marshal(map[string]string{
+		"runtime":     "antigravity",
+		"title":       "NoServer Denied Test",
+		"modelID":     "gemini-4-neon-xhigh",
+		"directory":   repo,
+		"sandboxMode": "local",
+	})
+	recCreate := httptest.NewRecorder()
+	mux.ServeHTTP(recCreate, httptest.NewRequest(http.MethodPost, "/api/hoxi/runner/sessions", bytes.NewReader(createBody)))
+	if recCreate.Code != http.StatusOK {
+		t.Fatalf("create session (%d): %s", recCreate.Code, recCreate.Body.String())
+	}
+	var created SessionInfo
+	if err := json.Unmarshal(recCreate.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	ch, unsub := svc.Subscribe(created.ID)
+	defer unsub()
+
+	recPrompt := httptest.NewRecorder()
+	mux.ServeHTTP(recPrompt, httptest.NewRequest(http.MethodPost, "/api/hoxi/runner/sessions/"+created.ID+"/prompt", strings.NewReader(`{"text":"提交"}`)))
+	if recPrompt.Code != http.StatusOK {
+		t.Fatalf("prompt (%d): %s", recPrompt.Code, recPrompt.Body.String())
+	}
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case evt := <-ch:
+			if evt.Type == "session.idle" {
+				goto done
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for session.idle")
+		}
+	}
+done:
+	rawArgs, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotArgs := strings.Split(strings.TrimSpace(string(rawArgs)), "\n")
+	if !slices.Contains(gotArgs, "--no-server") {
+		t.Fatalf("expected agy turn to pass --no-server, got %v", gotArgs)
+	}
+	if gotArgs[len(gotArgs)-1] != "-p=" {
+		t.Fatalf("expected trailing -p=, got %v", gotArgs)
+	}
+
+	time.Sleep(30 * time.Millisecond)
+	stored, ok := svc.store.Get(created.ID)
+	if !ok || len(stored.Turns) < 2 {
+		t.Fatalf("expected stored assistant turn, got %+v", stored)
+	}
+	asst := stored.Turns[len(stored.Turns)-1]
+	var toolPart *MessagePart
+	var deniedPart *MessagePart
+	for i := range asst.Parts {
+		p := &asst.Parts[i]
+		if p.Type == "tool" {
+			toolPart = p
+		}
+		if p.Type == "text" && strings.HasSuffix(p.ID, "_text_denied") {
+			deniedPart = p
+		}
+	}
+	if toolPart == nil || toolPart.State == nil || toolPart.State.Status != "error" {
+		t.Fatalf("expected blocked Bash step to be persisted as status=error, got %+v", toolPart)
+	}
+	if deniedPart == nil || !strings.Contains(deniedPart.Text, "git status && git branch") || !strings.Contains(deniedPart.Text, "was not invoked during this turn") {
+		t.Fatalf("expected denied notice with command detail and unobserved hook status, got %+v", deniedPart)
+	}
+
+	// Verify activeProcess per-step hook decision recording feeds AgyHookObservation.
+	ap := &activeProcess{sessionID: created.ID, cliMessageID: "msg_hook_obs"}
+	svc.mu.Lock()
+	svc.procs[created.ID] = ap
+	svc.mu.Unlock()
+	defer func() {
+		svc.mu.Lock()
+		delete(svc.procs, created.ID)
+		svc.mu.Unlock()
+	}()
+	svc.recordParentAgyHookDecision(hookCredential{sessionID: created.ID, messageID: "msg_hook_obs"}, 4, hookDecisionApprove)
+	obsStep := ap.agyHookObservation(4)
+	if !obsStep.TurnObserved || !obsStep.StepObserved || obsStep.StepDecision != hookDecisionApprove {
+		t.Fatalf("unexpected observation for recorded step 4: %+v", obsStep)
+	}
+	obsOther := ap.agyHookObservation(5)
+	if !obsOther.TurnObserved || obsOther.StepObserved || obsOther.StepDecision != "" {
+		t.Fatalf("unexpected observation for unrecorded step 5: %+v", obsOther)
+	}
+}

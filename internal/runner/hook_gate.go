@@ -292,7 +292,7 @@ func (s *Service) handleHookPreTool(w http.ResponseWriter, r *http.Request) {
 	writeHookDecision(w, decision, reason)
 }
 
-func (s *Service) decideHookCall(r *http.Request, cred hookCredential, p hookPayload) (string, string) {
+func (s *Service) decideHookCall(r *http.Request, cred hookCredential, p hookPayload) (decision, reason string) {
 	if cred.sideChatDenyAll {
 		if hookToolAction(p.ToolCall.Name) == hookActionPassthrough {
 			return hookDecisionApprove, ""
@@ -312,6 +312,9 @@ func (s *Service) decideHookCall(r *http.Request, cred hookCredential, p hookPay
 	origin, ok := s.resolveAgyHookOrigin(r, rec, p.ConversationID)
 	if !ok {
 		return hookDecisionDeny, "Antigravity conversation does not belong to this Hoxi session"
+	}
+	if origin.childID == "" {
+		defer func() { s.recordParentAgyHookDecision(cred, p.StepIdx, decision) }()
 	}
 	cred.subagentSessionID = origin.subagentSessionID()
 	cred.syntheticChild = origin.synthetic

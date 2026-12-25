@@ -5,36 +5,39 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/hoxiai/hoxi/internal/runner/turnstream"
 	"github.com/hoxiai/hoxi/internal/subproc"
 )
 
 type activeProcess struct {
-	cliMessageID  string
-	cliRequestID  string
-	hookObserved  atomic.Bool
-	sessionID     string
-	runtime       string
-	cmd           *exec.Cmd
-	stdin         io.WriteCloser
-	done          chan struct{}
-	abortCh       chan struct{}
-	aborted       bool
-	steered       bool
-	restarting    bool
-	retrying      bool
-	idleCh        chan struct{}
-	cancel        func()
-	steerQueue    *nativeSteerQueue
-	mu            sync.Mutex
-	stall         stallState
-	toolFails     toolFailureStreak
-	reasoningLoop openCodeReasoningGuard
-	pendingErr    *SSEEvent
-	openCodeRec   SessionRecord
+	cliMessageID     string
+	cliRequestID     string
+	hookObserved     atomic.Bool
+	agyHookDecisions map[int]string // stepIdx -> last parent PreToolUse decision (bounded; released with activeProcess)
+	sessionID        string
+	runtime          string
+	cmd              *exec.Cmd
+	stdin            io.WriteCloser
+	done             chan struct{}
+	abortCh          chan struct{}
+	aborted          bool
+	steered          bool
+	restarting       bool
+	retrying         bool
+	idleCh           chan struct{}
+	cancel           func()
+	steerQueue       *nativeSteerQueue
+	mu               sync.Mutex
+	stall            stallState
+	toolFails        toolFailureStreak
+	reasoningLoop    openCodeReasoningGuard
+	pendingErr       *SSEEvent
+	openCodeRec      SessionRecord
 	// Owned by the live turn under Service.mu, never persisted in a transcript.
 	compactionRequest int
 	// openCodeChildren holds the OpenCode subagent session IDs spawned by
@@ -64,6 +67,55 @@ func (ap *activeProcess) lookupSubagentSessionID(runtimeAgentID, toolCallID stri
 		return ""
 	}
 	return fn(runtimeAgentID, toolCallID)
+}
+
+func (ap *activeProcess) recordAgyHookDecision(stepIdx int, decision string) {
+	if ap == nil {
+		return
+	}
+	ap.hookObserved.Store(true)
+	dec := strings.TrimSpace(decision)
+	if stepIdx < 0 || dec == "" {
+		return
+	}
+	ap.mu.Lock()
+	if ap.agyHookDecisions == nil {
+		ap.agyHookDecisions = make(map[int]string)
+	}
+	if len(ap.agyHookDecisions) < 256 || ap.agyHookDecisions[stepIdx] != "" {
+		ap.agyHookDecisions[stepIdx] = dec
+	}
+	ap.mu.Unlock()
+}
+
+func (ap *activeProcess) agyHookObservation(stepIdx int) turnstream.AgyHookObservation {
+	if ap == nil {
+		return turnstream.AgyHookObservation{}
+	}
+	obs := turnstream.AgyHookObservation{
+		TurnObserved: ap.hookObserved.Load(),
+	}
+	if stepIdx >= 0 {
+		ap.mu.Lock()
+		if dec, ok := ap.agyHookDecisions[stepIdx]; ok {
+			obs.StepObserved = true
+			obs.StepDecision = dec
+		}
+		ap.mu.Unlock()
+	}
+	return obs
+}
+
+func (s *Service) recordParentAgyHookDecision(cred hookCredential, stepIdx int, decision string) {
+	if s == nil || cred.sessionID == "" || cred.messageID == "" {
+		return
+	}
+	s.mu.Lock()
+	ap := s.procs[cred.sessionID]
+	s.mu.Unlock()
+	if ap != nil && ap.cliMessageID == cred.messageID {
+		ap.recordAgyHookDecision(stepIdx, decision)
+	}
 }
 
 func (ap *activeProcess) setOpenCodeRecord(rec SessionRecord) {

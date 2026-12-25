@@ -95,13 +95,18 @@ func sideChatCodexEffort(modelID string) string {
 }
 
 func buildSideChatCLIArgs(cliRuntime, providerID, modelID string, geminiUsesAgy bool, claudeHookArgs []string) []string {
+	return buildSideChatCLIArgsWithNoServer(cliRuntime, providerID, modelID, geminiUsesAgy, false, claudeHookArgs)
+}
+
+func buildSideChatCLIArgsWithNoServer(cliRuntime, providerID, modelID string, geminiUsesAgy, agyNoServer bool, claudeHookArgs []string) []string {
+	agyOpts := AgyCLIOptions{Sandbox: true, NoServer: agyNoServer}
 	switch cliRuntime {
 	case string(RuntimeClaudeCode):
 		return append(BuildClaudeArgs("plan", modelID, "low", ""), claudeHookArgs...)
 	case string(RuntimeGeminiCLI):
 		if geminiUsesAgy {
 			agyModel, agyEffort := ResolveGeminiAgyModelAndEffort(modelID, sideChatAgyEffort(modelID))
-			return BuildAgyArgs("plan", agyModel, agyEffort, "")
+			return BuildAgyArgsWithConfig("plan", agyModel, agyEffort, "", agyOpts)
 		}
 		return BuildGeminiArgs("plan", modelID, "low", "")
 	case string(RuntimeCodeBuddy):
@@ -121,7 +126,7 @@ func buildSideChatCLIArgs(cliRuntime, providerID, modelID string, geminiUsesAgy 
 	case string(RuntimeOpenCode):
 		return BuildOpenCodeCLIArgs("plan", providerID, modelID, "", "")
 	default: // antigravity
-		return BuildAgyArgs("plan", modelID, sideChatAgyEffort(modelID), "")
+		return BuildAgyArgsWithConfig("plan", modelID, sideChatAgyEffort(modelID), "", agyOpts)
 	}
 }
 
@@ -257,7 +262,8 @@ func (s *Service) completeSideChatViaCLI(
 	}
 	defer revokeHook()
 
-	args := buildSideChatCLIArgs(cliRuntime, provID, modelID, usesAgy, claudeHookArgs)
+	agyNoServer := usesAgy && s.shouldPassAgyNoServer(binPath)
+	args := buildSideChatCLIArgsWithNoServer(cliRuntime, provID, modelID, usesAgy, agyNoServer, claudeHookArgs)
 	envRec := SessionRecord{
 		ID:             rec.ID,
 		Runtime:        cliRuntime,

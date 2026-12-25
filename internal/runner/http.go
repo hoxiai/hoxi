@@ -56,6 +56,7 @@ type turnLedgerState struct {
 	turnRetryDelays              []time.Duration
 	knownAgyModelCheck           func(string) bool
 	agyModelCatalogSlowThreshold time.Duration
+	agyNoServerProbe             func(string) bool
 }
 
 type Service struct {

@@ -562,8 +562,9 @@ func (t *TurnTranslator) handleAgyResult(res *agyResult) []SSEEvent {
 
 	var deniedNotice string
 	if len(res.DeniedActions) > 0 {
-		deniedNotice = t.buildAgyDeniedNotice(res.DeniedActions)
-		evts = append(evts, t.settleAgyDeniedBatchTools(now)...)
+		var deniedInfo agyDeniedActionDetail
+		deniedNotice, deniedInfo = t.buildAgyDeniedNotice(res.DeniedActions)
+		evts = append(evts, t.settleAgyDeniedBatchTools(res.DeniedActions, deniedInfo, now)...)
 	}
 
 	if !t.hasTextPart && strings.TrimSpace(res.Response) != "" {

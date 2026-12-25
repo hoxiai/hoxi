@@ -376,6 +376,115 @@ func CachedAgyReverseSlug() map[string]string {
 	return out
 }
 
+type agyNoServerCacheEntry struct {
+	resolved    string
+	modTime     int64
+	size        int64
+	linkModTime int64
+	supported   bool
+}
+
+var (
+	agyNoServerMu    sync.Mutex
+	agyNoServerCache = map[string]agyNoServerCacheEntry{}
+)
+
+// AgySupportsNoServerFlag probes whether the given `agy` executable advertises
+// `--no-server` (introduced with the shared local CLI server in agy 1.6.0).
+// Passing `--no-server` prevents headless Hoxi turns from attaching to a shared
+// `agy server` process that lacks Hoxi's per-turn hook environment variables.
+// Results are cached by invoked path, resolved target, modification time, and size.
+func AgySupportsNoServerFlag(binPath string) bool {
+	binPath = strings.TrimSpace(binPath)
+	if binPath == "" {
+		return false
+	}
+	cacheKey := filepath.Clean(binPath)
+	if abs, err := filepath.Abs(cacheKey); err == nil && strings.TrimSpace(abs) != "" {
+		cacheKey = abs
+	}
+	resolved := cacheKey
+	if eval, err := filepath.EvalSymlinks(cacheKey); err == nil && strings.TrimSpace(eval) != "" {
+		resolved = eval
+	}
+	st, err := os.Stat(resolved)
+	if err != nil || st.IsDir() {
+		return false
+	}
+	modTime := st.ModTime().UnixNano()
+	size := st.Size()
+	linkModTime := modTime
+	if lst, lerr := os.Lstat(cacheKey); lerr == nil {
+		linkModTime = lst.ModTime().UnixNano()
+	}
+
+	agyNoServerMu.Lock()
+	if cached, ok := agyNoServerCache[cacheKey]; ok &&
+		cached.resolved == resolved &&
+		cached.modTime == modTime &&
+		cached.size == size &&
+		cached.linkModTime == linkModTime {
+		agyNoServerMu.Unlock()
+		return cached.supported
+	}
+	agyNoServerMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := subproc.CommandContext(ctx, binPath, "--help")
+	cmd.Env = WithUserBinPath(minimalAgyProbeEnv(os.Environ()))
+	cmd.WaitDelay = 500 * time.Millisecond
+	out, _ := cmd.CombinedOutput()
+	supported := agyHelpSupportsNoServer(string(out))
+
+	agyNoServerMu.Lock()
+	if len(agyNoServerCache) >= 32 {
+		agyNoServerCache = map[string]agyNoServerCacheEntry{}
+	}
+	agyNoServerCache[cacheKey] = agyNoServerCacheEntry{
+		resolved:    resolved,
+		modTime:     modTime,
+		size:        size,
+		linkModTime: linkModTime,
+		supported:   supported,
+	}
+	agyNoServerMu.Unlock()
+	return supported
+}
+
+func minimalAgyProbeEnv(env []string) []string {
+	out := make([]string, 0, 12)
+	for _, kv := range env {
+		name, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		switch strings.ToUpper(strings.TrimSpace(name)) {
+		case "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "TEMP", "TMP",
+			"LANG", "LC_ALL", "LC_CTYPE",
+			"SYSTEMROOT", "COMSPEC", "WINDIR", "PATHEXT",
+			"APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+			"GEMINI_HOME", "ANTIGRAVITY_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME":
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+func agyHelpSupportsNoServer(raw string) bool {
+	for _, line := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "--no-server") {
+			continue
+		}
+		rest := trimmed[len("--no-server"):]
+		if rest == "" || rest[0] == ' ' || rest[0] == '\t' || rest[0] == '=' || rest[0] == ',' {
+			return true
+		}
+	}
+	return false
+}
+
 // FormatClaudeModelName derives a human-readable label for any Claude model slug or alias
 // (e.g., "claude-sonnet-4-6" -> "Claude Sonnet 4.6", "claude-haiku-4-5-20251001" -> "Claude Haiku 4.5")
 // without requiring a hardcoded map per point version or tier.

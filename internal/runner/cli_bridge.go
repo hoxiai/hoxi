@@ -44,11 +44,17 @@ func inferClaudeModelEfforts(slug string) ([]string, string, bool) {
 func ValidateWorktreeDir(worktreePath, projectRoot string) error {
 	return turnstream.ValidateWorktreeDir(worktreePath, projectRoot)
 }
+
+type AgyCLIOptions = turnstream.AgyCLIOptions
+
 func BuildAgyArgs(mode, modelID, effort, externalConversationID string) []string {
 	return turnstream.BuildAgyArgs(mode, modelID, effort, externalConversationID)
 }
 func BuildAgyArgsWithOptions(mode, modelID, effort, externalConversationID string, sandbox bool) []string {
 	return turnstream.BuildAgyArgsWithOptions(mode, modelID, effort, externalConversationID, sandbox)
+}
+func BuildAgyArgsWithConfig(mode, modelID, effort, externalConversationID string, opts AgyCLIOptions) []string {
+	return turnstream.BuildAgyArgsWithConfig(mode, modelID, effort, externalConversationID, opts)
 }
 func BuildClaudeArgs(mode, modelID, effort, externalSessionID string) []string {
 	return turnstream.BuildClaudeArgs(mode, modelID, effort, externalSessionID)

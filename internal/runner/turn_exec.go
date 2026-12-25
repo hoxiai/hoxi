@@ -125,15 +125,16 @@ func (s *Service) startTurnProcessWithMode(
 		})
 	}
 
-	agySandbox := true
+	agyOpts := AgyCLIOptions{Sandbox: true}
 	if usesAgy {
-		agySandbox = s.shouldEnableAgySandbox(rec, mode, agyHookActive)
+		agyOpts.Sandbox = s.shouldEnableAgySandbox(rec, mode, agyHookActive)
+		agyOpts.NoServer = s.shouldPassAgyNoServer(rawBinPath)
 	}
 	extraWorkspaceDirs := s.sessionExtraWorkspaceDirs(rec)
 	codexAllowWrite := s.codexAllowsExtraWorkspaceDirWrites()
-	args := buildTurnCLIArgsForSession(
+	args := buildTurnCLIArgsForSessionWithAgyConfig(
 		rec.Runtime, mode, rec.ProviderID, modelID, effort, rec.ExternalID,
-		geminiUsesAgy, fastMode, agySandbox, codexAllowWrite, claudeHookArgs, extraWorkspaceDirs, mcpArgs,
+		geminiUsesAgy, fastMode, agyOpts, codexAllowWrite, claudeHookArgs, extraWorkspaceDirs, mcpArgs,
 	)
 	if base := strings.TrimSpace(s.hookBaseURL()); base != "" {
 		hookEnv = append(hookEnv, "HOXI_GATEWAY_URL="+base, "HOXI_BRIDGE_URL="+base)
@@ -183,6 +184,7 @@ func (s *Service) startTurnProcessWithMode(
 		tr.CheckAgyHookCurrent = func() bool {
 			return AgyApprovalHookStatus().Current
 		}
+		tr.CheckAgyHookObservation = ap.agyHookObservation
 	}
 	if rec.Runtime == string(RuntimeCodex) && fastMode && turnstreamSupportsCodexFast(modelID) {
 		tr.MsgInfo.ServiceTier = "fast"
@@ -465,9 +467,9 @@ func (s *Service) startTurnProcessWithMode(
 					if len(resetEvts) > 0 {
 						s.broadcastRouted(rec.ID, resetEvts)
 					}
-					retryArgs = buildTurnCLIArgsForSession(
+					retryArgs = buildTurnCLIArgsForSessionWithAgyConfig(
 						rec.Runtime, mode, rec.ProviderID, modelID, effort, initialExternalID,
-						geminiUsesAgy, fastMode, agySandbox, codexAllowWrite, claudeHookArgs, extraWorkspaceDirs, mcpArgs,
+						geminiUsesAgy, fastMode, agyOpts, codexAllowWrite, claudeHookArgs, extraWorkspaceDirs, mcpArgs,
 					)
 					retryInput = inputBytes
 				} else {
@@ -479,9 +481,9 @@ func (s *Service) startTurnProcessWithMode(
 					if len(settleEvts) > 0 {
 						s.broadcastRouted(rec.ID, settleEvts)
 					}
-					retryArgs = buildTurnCLIArgsForSession(
+					retryArgs = buildTurnCLIArgsForSessionWithAgyConfig(
 						rec.Runtime, mode, rec.ProviderID, modelID, effort, resumeExtID,
-						geminiUsesAgy, fastMode, agySandbox, codexAllowWrite, claudeHookArgs, extraWorkspaceDirs, mcpArgs,
+						geminiUsesAgy, fastMode, agyOpts, codexAllowWrite, claudeHookArgs, extraWorkspaceDirs, mcpArgs,
 					)
 					retryInput, _ = EncodeStreamInputTurnWithParts(inputRuntime, turnResumePrompt, nil)
 				}
@@ -545,9 +547,9 @@ func (s *Service) startTurnProcessWithMode(
 					retryPrompt = sysPrefix + promptText
 				}
 				retryInput, _ := EncodeStreamInputTurnWithParts(inputRuntime, retryPrompt, deliveryParts)
-				retryArgs := buildTurnCLIArgsForSession(
+				retryArgs := buildTurnCLIArgsForSessionWithAgyConfig(
 					rec.Runtime, mode, rec.ProviderID, modelID, effort, "",
-					geminiUsesAgy, fastMode, agySandbox, codexAllowWrite, claudeHookArgs, extraWorkspaceDirs, mcpArgs,
+					geminiUsesAgy, fastMode, agyOpts, codexAllowWrite, claudeHookArgs, extraWorkspaceDirs, mcpArgs,
 				)
 				started, retryWaitErr := retryProcess(retryArgs, retryInput, false, feedStdout)
 				waitErr = retryWaitErr

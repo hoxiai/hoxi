@@ -351,6 +351,16 @@ func (s *Service) EnableAgyHookAutoInstall() {
 	s.gate.mu.Unlock()
 }
 
+func (s *Service) agyHookAutoInstallEnabled() bool {
+	if s == nil || s.gate == nil {
+		return false
+	}
+	s.gate.mu.Lock()
+	enabled := s.gate.autoInstall
+	s.gate.mu.Unlock()
+	return enabled
+}
+
 func (s *Service) ensureAgyHookInstalled() {
 	s.gate.mu.Lock()
 	enabled := s.gate.autoInstall

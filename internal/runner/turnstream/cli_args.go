@@ -51,11 +51,21 @@ func ValidateWorktreeDir(worktreePath, projectRoot string) error {
 	return nil
 }
 
+// AgyCLIOptions configures Antigravity headless invocation flags.
+type AgyCLIOptions struct {
+	Sandbox  bool
+	NoServer bool
+}
+
 func BuildAgyArgs(mode, modelID, effort, externalConversationID string) []string {
-	return BuildAgyArgsWithOptions(mode, modelID, effort, externalConversationID, true)
+	return BuildAgyArgsWithConfig(mode, modelID, effort, externalConversationID, AgyCLIOptions{Sandbox: true})
 }
 
 func BuildAgyArgsWithOptions(mode, modelID, effort, externalConversationID string, sandbox bool) []string {
+	return BuildAgyArgsWithConfig(mode, modelID, effort, externalConversationID, AgyCLIOptions{Sandbox: sandbox})
+}
+
+func BuildAgyArgsWithConfig(mode, modelID, effort, externalConversationID string, opts AgyCLIOptions) []string {
 	agyMode := "accept-edits"
 	if IsReadOnlyMode(mode) {
 		agyMode = "plan"
@@ -64,7 +74,10 @@ func BuildAgyArgsWithOptions(mode, modelID, effort, externalConversationID strin
 		"--input-format", "stream-json",
 		"--output-format", "stream-json",
 	}
-	if sandbox {
+	if opts.NoServer {
+		args = append(args, "--no-server")
+	}
+	if opts.Sandbox {
 		args = append(args, "--sandbox")
 	}
 	args = append(args, "--mode", agyMode)

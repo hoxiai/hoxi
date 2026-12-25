@@ -218,3 +218,137 @@ func TestAgyDeniedBatchIgnoresEarlierPermissionDeniedError(t *testing.T) {
 		t.Fatalf("expected notice to classify trailing .git denial instead of earlier OS error, got %+v", gitNotice)
 	}
 }
+
+func TestAgyDeniedBashClosedDoneSettlesErrorAndExtractsCommand(t *testing.T) {
+	t.Parallel()
+
+	// Exact reproduction of agy closing a soft-denied Bash step as DONE with
+	// empty output instead of ERROR before emitting result.denied_actions.
+	tr := NewTurnTranslator("ses_agy_bash", string(RuntimeAntigravity), "msg_a_bash", "msg_u_bash", "antigravity", "gemini-4-neon-xhigh", "build", "conv-bash")
+	tr.CheckAgyHookCurrent = func() bool { return true }
+	tr.CheckAgyHookObservation = func(stepIdx int) AgyHookObservation {
+		return AgyHookObservation{TurnObserved: false}
+	}
+
+	_ = tr.FeedLine(`{"conversation_id":"conv-bash","event":"step_update","step_update":{"conversation_id":"conv-bash","duration_seconds":0.02,"state":"DONE","step_index":1,"step_type":"tool","tool_info":{"name":"read_file","output":"ok\n","parameters":{"Path":"/repo/main.go"}},"tool_name":"read_file"}}`)
+	_ = tr.FeedLine(`{"conversation_id":"conv-bash","event":"step_update","step_update":{"conversation_id":"conv-bash","duration_seconds":0.01,"state":"DONE","step_index":2,"step_type":"tool","tool_info":{"name":"run_command","output":"","parameters":{"CommandLine":"git branch\ngit log -n 3\ngit status","toolSummary":"Check git status across repos"}},"tool_name":"run_command"}}`)
+
+	resultEvts := tr.FeedLine(`{"conversation_id":"conv-bash","event":"result","result":{"conversation_id":"conv-bash","denied_actions":[{"action":"command","display_name":"Bash"}],"duration_seconds":7.4,"error":"","num_turns":1,"response":"","status":"DONE"}}`)
+
+	readPart, _ := tr.Part("prt_msg_a_bash_tool_1")
+	if readPart == nil || readPart.State == nil || readPart.State.Status != "completed" {
+		t.Fatalf("expected earlier completed read_file with output to stay completed, got %+v", readPart)
+	}
+	bashPart, _ := tr.Part("prt_msg_a_bash_tool_2")
+	if bashPart == nil || bashPart.State == nil || bashPart.State.Status != "error" || bashPart.State.Error != agyBlockedByPolicyToolError {
+		t.Fatalf("expected soft-denied DONE empty-output Bash step to settle to error (%q), got %+v", agyBlockedByPolicyToolError, bashPart)
+	}
+	broadcastedBash := false
+	for _, evt := range resultEvts {
+		if evt.Type == "message.part.updated" {
+			if p, ok := evt.Properties["part"].(MessagePart); ok && p.ID == "prt_msg_a_bash_tool_2" && p.State != nil && p.State.Status == "error" {
+				broadcastedBash = true
+			}
+		}
+	}
+	if !broadcastedBash {
+		t.Fatal("expected result events to broadcast error update for soft-denied Bash step")
+	}
+
+	notice, _ := tr.Part("prt_msg_a_bash_text_denied")
+	if notice == nil {
+		t.Fatal("expected denied notice part")
+	}
+	if !strings.Contains(notice.Text, "(Bash): git branch git log -n 3 git status.") {
+		t.Fatalf("expected notice to include compacted Bash command detail, got %q", notice.Text)
+	}
+	if strings.Contains(notice.Text, "built-in .git path policy") {
+		t.Fatalf("must not misclassify git shell command as file-tool .git policy: %q", notice.Text)
+	}
+	if !strings.Contains(notice.Text, "was not invoked during this turn") {
+		t.Fatalf("expected notice to report unobserved hook, got %q", notice.Text)
+	}
+
+	// Earlier legitimate empty-output mkdir must stay completed when a later
+	// ReadFile (.git) + cancelled sibling close DONE with empty output.
+	trSib := NewTurnTranslator("ses_agy_sib", string(RuntimeAntigravity), "msg_a_sib", "msg_u_sib", "antigravity", "gemini-4-neon-xhigh", "build", "conv-sib")
+	_ = trSib.FeedLine(`{"conversation_id":"conv-sib","event":"step_update","step_update":{"conversation_id":"conv-sib","duration_seconds":0.01,"state":"DONE","step_index":1,"step_type":"tool","tool_info":{"name":"run_command","output":"","parameters":{"CommandLine":"mkdir -p tmp"}},"tool_name":"run_command"}}`)
+	_ = trSib.FeedLine(`{"conversation_id":"conv-sib","event":"step_update","step_update":{"conversation_id":"conv-sib","duration_seconds":0,"state":"DONE","step_index":2,"step_type":"tool","tool_info":{"name":"read_file","output":"","parameters":{"Path":"/repo/.git/config"}},"tool_name":"read_file"}}`)
+	_ = trSib.FeedLine(`{"conversation_id":"conv-sib","event":"step_update","step_update":{"conversation_id":"conv-sib","duration_seconds":0,"state":"DONE","step_index":3,"step_type":"tool","tool_info":{"name":"read_file","output":"","parameters":{"Path":"/repo/sibling.go"}},"tool_name":"read_file"}}`)
+	_ = trSib.FeedLine(`{"conversation_id":"conv-sib","event":"result","result":{"conversation_id":"conv-sib","denied_actions":[{"action":"read_file","display_name":"ReadFile"}],"response":"","status":"DONE"}}`)
+
+	if p1, _ := trSib.Part("prt_msg_a_sib_tool_1"); p1 == nil || p1.State == nil || p1.State.Status != "completed" {
+		t.Fatalf("expected earlier mkdir to remain completed, got %+v", p1)
+	}
+	if p2, _ := trSib.Part("prt_msg_a_sib_tool_2"); p2 == nil || p2.State == nil || p2.State.Status != "error" || p2.State.Error != agyBlockedByPolicyToolError {
+		t.Fatalf("expected denied .git read_file step 2 to be marked blocked, got %+v", p2)
+	}
+	if p3, _ := trSib.Part("prt_msg_a_sib_tool_3"); p3 == nil || p3.State == nil || p3.State.Status != "error" || p3.State.Error != agyCancelledAfterDenialError {
+		t.Fatalf("expected sibling step 3 to be marked cancelled, got %+v", p3)
+	}
+}
+
+func TestAgyDeniedNoticeReflectsHookObservationStates(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		obs      AgyHookObservation
+		wantSub  string
+		wantStep int
+	}{
+		{
+			name:     "step_auto_approved",
+			obs:      AgyHookObservation{TurnObserved: true, StepObserved: true, StepDecision: "auto_approve"},
+			wantSub:  "returned `auto_approve` for this step",
+			wantStep: 7,
+		},
+		{
+			name:     "turn_observed_step_not_invoked",
+			obs:      AgyHookObservation{TurnObserved: true, StepObserved: false},
+			wantSub:  "active in this turn, but was not invoked for this step",
+			wantStep: 7,
+		},
+		{
+			name:     "turn_observed_other_decision",
+			obs:      AgyHookObservation{TurnObserved: true, StepObserved: true, StepDecision: "allow"},
+			wantSub:  "is installed and ran in this turn",
+			wantStep: 7,
+		},
+		{
+			name:     "turn_not_observed",
+			obs:      AgyHookObservation{TurnObserved: false},
+			wantSub:  "was not invoked during this turn",
+			wantStep: 7,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			gotStep := -1
+			tr := NewTurnTranslator("ses_obs_"+tc.name, string(RuntimeAntigravity), "msg_a_"+tc.name, "msg_u_"+tc.name, "antigravity", "gemini-4-neon-xhigh", "build", "conv-"+tc.name)
+			tr.CheckAgyHookCurrent = func() bool { return true }
+			tr.CheckAgyHookObservation = func(stepIdx int) AgyHookObservation {
+				gotStep = stepIdx
+				return tc.obs
+			}
+			_ = tr.FeedLine(`{"conversation_id":"conv-` + tc.name + `","event":"step_update","step_update":{"conversation_id":"conv-` + tc.name + `","state":"DONE","step_index":7,"step_type":"tool","tool_info":{"name":"run_command","output":"","parameters":{"CommandLine":"git status"}},"tool_name":"run_command"}}`)
+			_ = tr.FeedLine(`{"conversation_id":"conv-` + tc.name + `","event":"result","result":{"conversation_id":"conv-` + tc.name + `","denied_actions":[{"action":"command","display_name":"Bash"}],"response":"","status":"DONE"}}`)
+
+			if gotStep != tc.wantStep {
+				t.Fatalf("CheckAgyHookObservation stepIdx = %d, want %d", gotStep, tc.wantStep)
+			}
+			notice, _ := tr.Part("prt_msg_a_" + tc.name + "_text_denied")
+			if notice == nil {
+				t.Fatal("expected denied notice")
+			}
+			if !strings.Contains(notice.Text, "is installed") || !strings.Contains(notice.Text, tc.wantSub) {
+				t.Fatalf("unexpected notice text: %q (want %q)", notice.Text, tc.wantSub)
+			}
+			if strings.Contains(notice.Text, "check `~/.gemini/config/hooks.json`") {
+				t.Fatalf("installed hook notice must not blame missing hooks.json: %q", notice.Text)
+			}
+		})
+	}
+}

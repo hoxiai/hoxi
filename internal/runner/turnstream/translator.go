@@ -6,6 +6,15 @@ import (
 	"time"
 )
 
+// AgyHookObservation reports whether Hoxi's PreToolUse hook was actually
+// invoked by Antigravity during the current turn (and for a specific step when
+// step index correlation is available).
+type AgyHookObservation struct {
+	TurnObserved bool
+	StepObserved bool
+	StepDecision string
+}
+
 type TurnTranslator struct {
 	sessionID          string
 	runtime            string
@@ -25,19 +34,20 @@ type TurnTranslator struct {
 	geminiLastErrMsg   string
 	startedAtMs        int64
 
-	MsgInfo              MessageInfo
-	partOrder            []string
-	partsByID            map[string]*MessagePart
-	partBuilders         map[string]*strings.Builder
-	stepStartMs          map[int]int64
-	hasTextPart          bool
-	agyFinalResponseDone bool
-	agyFinalResponseStep int
-	turnFinished         bool
-	LookupThink          func(externalID string, stepIndex int) string
-	LookupStep           func(externalID string, stepIndex int) string
-	CheckAgyHookCurrent  func() bool
-	editPayloads         *agyEditPayloadCursor
+	MsgInfo                 MessageInfo
+	partOrder               []string
+	partsByID               map[string]*MessagePart
+	partBuilders            map[string]*strings.Builder
+	stepStartMs             map[int]int64
+	hasTextPart             bool
+	agyFinalResponseDone    bool
+	agyFinalResponseStep    int
+	turnFinished            bool
+	LookupThink             func(externalID string, stepIndex int) string
+	LookupStep              func(externalID string, stepIndex int) string
+	CheckAgyHookCurrent     func() bool
+	CheckAgyHookObservation func(stepIdx int) AgyHookObservation
+	editPayloads            *agyEditPayloadCursor
 
 	// mu serialises stdout feeding against the subagent activity poller.
 	mu                sync.Mutex
