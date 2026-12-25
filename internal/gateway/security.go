@@ -187,6 +187,7 @@ func isTokenProtectedHoxiHostPath(requestPath string) bool {
 		"/api/hoxi/system/cli-link",
 		"/api/hoxi/clipboard/image",
 		"/api/hoxi/clipboard/images",
+		"/api/hoxi/clipboard/files",
 		"/api/hoxi/file/open",
 		"/api/hoxi/file/save",
 		"/api/hoxi/file/save-images",

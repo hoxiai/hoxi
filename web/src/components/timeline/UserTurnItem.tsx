@@ -5,6 +5,7 @@ import type { MessageTurn } from "../../store/workspace";
 import {
   canForkSession,
   canRevertSession,
+  copyMessageToClipboard,
   extractUserTurnSubagent,
   forkFromMessage,
   formatContextPromptForClipboard,
@@ -19,6 +20,7 @@ import {
   hasEditingQueuedPrompt,
   resolveTurnSkillStatus,
   revertToHere,
+  sessionDirectory,
   workspace,
 } from "../../store/workspace";
 import { FileIcon, Icon } from "../icons";
@@ -99,10 +101,26 @@ export function UserTurnItem(props: {
       .join("\n")
       .trim();
     const text = formatContextPromptForClipboard(rawText);
-    if (!text) return;
+    const sid = turnSessionID() || undefined;
+    const dir = sessionDirectory(sid ?? null) || workspace.rootDir || undefined;
+    const attachments = props.turn.parts
+      .filter((p): p is Extract<MessagePart, { type: "file" }> => p.type === "file" && Boolean(p.url?.trim()))
+      .map((p) => ({
+        url: p.url,
+        mime: p.mime,
+        filename: p.filename,
+        sourceSessionID: sid,
+        sourceDirectory: dir,
+      }));
+    if (!text && attachments.length === 0) return;
     try {
-      await navigator.clipboard.writeText(text);
-      if (unmounted) return;
+      const ok = await copyMessageToClipboard({
+        text,
+        attachments,
+        sourceSessionID: sid,
+        sourceDirectory: dir,
+      });
+      if (!ok || unmounted) return;
       setCopied(true);
       if (copyTimer !== undefined) clearTimeout(copyTimer);
       copyTimer = setTimeout(() => {
@@ -286,6 +304,8 @@ export function UserTurnItem(props: {
                                   src: fp.url,
                                   filename: fp.filename,
                                   mime: fp.mime,
+                                  sessionID: turnSessionID() || undefined,
+                                  directory: sessionDirectory(turnSessionID()) || workspace.rootDir || undefined,
                                 })
                               }
                               onClick={(e) => {
@@ -332,6 +352,8 @@ export function UserTurnItem(props: {
                             src: fp.url,
                             filename: fp.filename,
                             mime: fp.mime,
+                            sessionID: turnSessionID() || undefined,
+                            directory: sessionDirectory(turnSessionID()) || workspace.rootDir || undefined,
                             onPreview: () =>
                               openImagePreview({
                                 src: fp.url,

@@ -290,6 +290,7 @@ function AssistantFilePartView(props: { part: Extract<MessagePart, { type: "file
           when={isMedia()}
           fallback={
             <a
+              data-part-id={props.part.id}
               href={props.part.url}
               target="_blank"
               rel="noreferrer"
@@ -300,6 +301,8 @@ function AssistantFilePartView(props: { part: Extract<MessagePart, { type: "file
                   src: props.part.url,
                   filename: props.part.filename,
                   mime: props.part.mime,
+                  sessionID: props.part.sessionID || workspace.activeSessionID || undefined,
+                  directory: sessionDirectory(props.part.sessionID) || workspace.rootDir || undefined,
                 })
               }
               onClick={(e) => {
@@ -319,7 +322,7 @@ function AssistantFilePartView(props: { part: Extract<MessagePart, { type: "file
         </Show>
       }
     >
-      <div class="group/genimg relative my-1.5 inline-block max-w-full sm:max-w-[520px]">
+      <div data-part-id={props.part.id} class="group/genimg relative my-1.5 inline-block max-w-full sm:max-w-[520px]">
         <button
           type="button"
           onClick={() =>
@@ -335,6 +338,8 @@ function AssistantFilePartView(props: { part: Extract<MessagePart, { type: "file
               src: props.part.url,
               filename: props.part.filename,
               mime: props.part.mime,
+              sessionID: props.part.sessionID || workspace.activeSessionID || undefined,
+              directory: sessionDirectory(props.part.sessionID) || workspace.rootDir || undefined,
               onPreview: () =>
                 openImagePreview({
                   src: props.part.url,

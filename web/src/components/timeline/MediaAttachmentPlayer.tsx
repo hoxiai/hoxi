@@ -14,13 +14,16 @@ import {
   resolveAttachmentMenuActions,
   resolveMediaPlaybackURL,
   savedFileToast,
+  sessionDirectory,
   showAttachmentActionFeedback,
+  workspace,
 } from "../../store/workspace";
 import { Icon } from "../icons";
 import { t } from "../../i18n";
 
 export interface MediaAttachmentPart {
   id?: string;
+  sessionID?: string;
   url: string;
   mime?: string;
   filename?: string;
@@ -109,15 +112,18 @@ export function MediaAttachmentPlayer(props: {
       <Match when={audio()}>
         <div
           data-part-id={props.part.id}
-          onContextMenu={(e) =>
+          onContextMenu={(e) => {
+            const sid = ("sessionID" in props.part ? props.part.sessionID : undefined) || workspace.activeSessionID || undefined;
             openAttachmentContextMenu(e, {
               kind: "audio",
               src: props.part.url,
               downloadUrl: mediaSrc(),
               filename: props.part.filename,
               mime: props.part.mime,
-            })
-          }
+              sessionID: sid,
+              directory: sessionDirectory(sid ?? null) || workspace.rootDir || undefined,
+            });
+          }}
           class={`my-1 flex flex-col gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 ${
             props.compact ? "w-[260px] max-w-full" : "w-[320px] max-w-full"
           }`}
@@ -160,16 +166,19 @@ export function MediaAttachmentPlayer(props: {
       <Match when={video()}>
         <div
           data-part-id={props.part.id}
-          onContextMenu={(e) =>
+          onContextMenu={(e) => {
+            const sid = ("sessionID" in props.part ? props.part.sessionID : undefined) || workspace.activeSessionID || undefined;
             openAttachmentContextMenu(e, {
               kind: "video",
               src: props.part.url,
               downloadUrl: mediaSrc(),
               filename: props.part.filename,
               mime: props.part.mime,
+              sessionID: sid,
+              directory: sessionDirectory(sid ?? null) || workspace.rootDir || undefined,
               onPreview: !videoError() ? handleOpenVideoPreview : undefined,
-            })
-          }
+            });
+          }}
           class={`my-1 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] ${
             props.compact ? "max-w-[280px]" : "max-w-[460px]"
           }`}

@@ -73,6 +73,7 @@ describe("attachment context menu state and resolution", () => {
       { portalMode: false }
     );
     assertEqual(desktop.canCopyImage, true);
+    assertEqual(desktop.canCopyAttachment, false);
     assertEqual(desktop.canDownload, true);
     assertEqual(desktop.canPreview, true);
     assertEqual(desktop.canOpenInInspector, true);
@@ -133,6 +134,7 @@ describe("attachment context menu state and resolution", () => {
       { portalMode: false }
     );
     assertEqual(stagedVideo.canCopyImage, false);
+    assertEqual(stagedVideo.canCopyAttachment, true);
     assertEqual(stagedVideo.canDownload, true);
     assertEqual(stagedVideo.canPreview, true);
     assertEqual(stagedVideo.canOpenExternal, true);

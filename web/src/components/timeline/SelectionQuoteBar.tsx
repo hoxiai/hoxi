@@ -6,7 +6,14 @@ import { createEffect, createSignal, onCleanup, Show, type Accessor } from "soli
 import { Portal } from "solid-js/web";
 import { Check, Copy, MessageCircle, Quote } from "lucide-solid";
 import { t } from "../../i18n";
-import { isTesterPortalMode, openSideChat, workspace } from "../../store/workspace";
+import {
+  copyMessageToClipboard,
+  isTesterPortalMode,
+  openSideChat,
+  sessionDirectory,
+  workspace,
+  type MessageClipboardAttachment,
+} from "../../store/workspace";
 import type { ContextEnvelope } from "../../store/context-protocol";
 
 interface SelectionState {
@@ -30,6 +37,7 @@ function isInteractiveInputNode(node: Node | null): boolean {
 export default function SelectionQuoteBar(props: {
   container: Accessor<HTMLElement | undefined>;
   sourceTitle?: string;
+  resolveSelectedAttachments?: (range: Range) => MessageClipboardAttachment[];
 }) {
   const [selection, setSelection] = createSignal<SelectionState | null>(null);
   const [copied, setCopied] = createSignal(false);
@@ -186,8 +194,28 @@ export default function SelectionQuoteBar(props: {
     ev.stopPropagation();
     const cur = selection();
     if (!cur) return;
+    let attachments: MessageClipboardAttachment[] = [];
     try {
-      await navigator.clipboard.writeText(cur.text);
+      const sel = typeof window !== "undefined" ? window.getSelection() : null;
+      if (sel && !sel.isCollapsed && sel.rangeCount > 0 && props.resolveSelectedAttachments) {
+        attachments = props.resolveSelectedAttachments(sel.getRangeAt(0));
+      }
+    } catch {
+      attachments = [];
+    }
+    const sid = workspace.activeSessionID || undefined;
+    const dir = sessionDirectory(sid ?? null) || workspace.rootDir || undefined;
+    try {
+      const ok = await copyMessageToClipboard({
+        text: cur.text,
+        attachments,
+        sourceSessionID: sid,
+        sourceDirectory: dir,
+      });
+      if (!ok) {
+        setSelection(null);
+        return;
+      }
       setCopied(true);
       if (copyTimer) clearTimeout(copyTimer);
       copyTimer = setTimeout(() => {

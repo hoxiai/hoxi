@@ -404,22 +404,19 @@ func (g *Gateway) handleClipboardImages(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	filesOnly := r.URL.Query().Get("filesOnly") == "1"
-	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
-		writeJSON(w, http.StatusOK, map[string]any{"images": []clipboardImageItem{}})
-		return
+	rawDir := strings.TrimSpace(r.URL.Query().Get("directory"))
+	var stageDir string
+	if rawDir != "" {
+		if cDir, _, ok := g.isRegisteredWorkspaceOrSandbox(rawDir, g.allowedWorkspaceRoots()); ok && !isSensitiveCredentialPath(cDir) {
+			stageDir = cDir
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	var cmd *exec.Cmd
-	if runtime.GOOS == "darwin" {
-		cmd = subproc.CommandContext(ctx, "osascript", "-l", "JavaScript", "-e", macPasteboardJXA)
-	} else {
-		cmd = subproc.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-WindowStyle", "Hidden", "-Command", winPasteboardPS)
-	}
-	out, err := cmd.Output()
+	out, err := readClipboardPasteboard(ctx)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"images": []clipboardImageItem{}})
+		writeJSON(w, http.StatusOK, map[string]any{"images": []clipboardImageItem{}, "staged": []clipboardStagedItem{}})
 		return
 	}
 
@@ -428,28 +425,40 @@ func (g *Gateway) handleClipboardImages(w http.ResponseWriter, r *http.Request) 
 		RawPngBase64 string          `json:"rawPngBase64"`
 	}
 	if json.Unmarshal(out, &parsed) != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"images": []clipboardImageItem{}})
+		writeJSON(w, http.StatusOK, map[string]any{"images": []clipboardImageItem{}, "staged": []clipboardStagedItem{}})
 		return
 	}
 
 	files := decodeClipboardFilesField(parsed.Files)
-	images := make([]clipboardImageItem, 0, 4)
+	images := make([]clipboardImageItem, 0, maxClipboardFiles)
+	staged := make([]clipboardStagedItem, 0, maxClipboardFiles)
 	for _, f := range files {
-		if len(images) >= 4 {
+		if len(images)+len(staged) >= maxClipboardFiles {
 			break
+		}
+		if isClipboardSensitivePath(f) {
+			continue
+		}
+		if info, statErr := os.Stat(f); statErr == nil && info.Mode().IsRegular() && info.Size() > 0 && shouldStageClipboardFile(f, info.Size()) {
+			if stageDir != "" {
+				if stagedItem, ok := stageLocalFileIntoWorkspace(stageDir, f, filepath.Base(f)); ok {
+					staged = append(staged, stagedItem)
+					continue
+				}
+			}
 		}
 		if item, ok := readClipboardImageFile(f); ok {
 			images = append(images, item)
 		}
 	}
-	if len(images) == 0 && !filesOnly && parsed.RawPngBase64 != "" {
+	if len(images) == 0 && len(staged) == 0 && !filesOnly && parsed.RawPngBase64 != "" {
 		images = append(images, clipboardImageItem{
 			Filename: "clipboard-image.png",
 			Mime:     "image/png",
 			DataURL:  "data:image/png;base64," + parsed.RawPngBase64,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"images": images})
+	writeJSON(w, http.StatusOK, map[string]any{"images": images, "staged": staged})
 }
 
 func clipboardImageTempExt(mimeType string) string {

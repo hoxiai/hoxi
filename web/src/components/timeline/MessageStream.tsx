@@ -29,6 +29,7 @@ import {
   isUpdateModalOpen,
   loadOlderSessionHistory,
   isUserTurnTaskActive as isUserTurnTaskActiveInStore,
+  recordDomSelectionClipboardCopy,
   scheduleModalOpen,
   sessionDirectory,
   shareImageModalOpen,
@@ -76,6 +77,7 @@ import { createTailHeightHold } from "./tail-hold";
 import { resolveActiveExecutionCycle } from "./context-activity-turns";
 import { createMessageNavigation } from "./message-navigation";
 import SelectionQuoteBar from "./SelectionQuoteBar";
+import { extractSelectedAttachmentsFromDOM } from "./selection-attachments";
 import SideChatDrawer from "./SideChatDrawer";
 import ThreadWidthGrips from "./ThreadWidthGrips";
 import { TurnUndoModal } from "./TurnUndoModal";
@@ -596,6 +598,25 @@ export default function MessageStream(props: { hidden?: boolean }) {
 
       <div
         ref={content}
+        onCopy={(ev) => {
+          if (!content || typeof window === "undefined" || typeof window.getSelection !== "function") return;
+          const sel = window.getSelection();
+          if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
+          const range = sel.getRangeAt(0);
+          if (!content.contains(range.commonAncestorContainer)) return;
+          const sid = renderedSessionID() || undefined;
+          const dir = sessionDirectory(sid ?? null) || workspace.rootDir || undefined;
+          const attachments = extractSelectedAttachmentsFromDOM(range, content, turns(), {
+            sourceSessionID: sid,
+            sourceDirectory: dir,
+          });
+          recordDomSelectionClipboardCopy(ev, {
+            text: sel.toString(),
+            attachments,
+            sourceSessionID: sid,
+            sourceDirectory: dir,
+          });
+        }}
         class="relative mx-auto flex w-full max-w-[calc(var(--thread-max-width)+3rem)] min-h-full flex-col px-6 pt-8 pb-12"
       >
         <ThreadWidthGrips columnEl={() => content} />
@@ -713,7 +734,18 @@ export default function MessageStream(props: { hidden?: boolean }) {
             <Icon name="arrow-down-to-line" />
           </button>
         <Show when={!props.hidden}>
-          <SelectionQuoteBar container={() => content} />
+          <SelectionQuoteBar
+            container={() => content}
+            resolveSelectedAttachments={(range) => {
+              if (!content) return [];
+              const sid = renderedSessionID() || undefined;
+              const dir = sessionDirectory(sid ?? null) || workspace.rootDir || undefined;
+              return extractSelectedAttachmentsFromDOM(range, content, turns(), {
+                sourceSessionID: sid,
+                sourceDirectory: dir,
+              });
+            }}
+          />
           <SideChatDrawer />
           <TurnUndoModal />
         </Show>

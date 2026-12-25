@@ -81,10 +81,6 @@ const COMPONENT_SERVICE_READONLY_ALLOWLIST: Record<
     ],
     reason: "Read-only slash command, skill, and @file autocomplete candidate queries",
   },
-  "web/src/components/timeline/composer-hooks.ts": {
-    allowed: ["hoxiAPI.readClipboardImages"],
-    reason: "Read-only native clipboard image reader for Cmd+V paste in the composer",
-  },
 };
 
 function extractRuntimeServiceUsage(

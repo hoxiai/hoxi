@@ -1,5 +1,7 @@
 // web/src/i18n/locales/en-US/timeline.ts
 
+import { timelineAttachments } from "./timeline-attachments";
+
 export const timeline = {
   autoFailoverReasonRegion: "regional service restriction",
   agyRegionTitle: "Antigravity is unavailable in the detected region",
@@ -694,27 +696,7 @@ export const timeline = {
   richCardsAskMetricTooltip: "Ask follow-up about this metric",
   richCardsOpenLink: "Open",
   richCardsSnapshotNote: "Snapshot at tool run",
-  attachmentContextMenu: "Attachment actions",
-  copyImage: "Copy image",
-  copiedImage: "Image copied",
-  copyImageFailed: "Could not copy image to clipboard",
-  downloadAttachment: "Download",
-  downloadFile: "Download file",
-  downloadAudio: "Download audio",
-  downloadVideo: "Download video",
-  downloadFailed: "Could not download attachment",
-  previewFullSize: "Preview full size",
-  openInInspector: "Open in Inspector",
-  copyImageLink: "Copy image link",
-  copiedImageLink: "Image link copied",
-  copyVideoLink: "Copy video link",
-  copiedVideoLink: "Video link copied",
-  copyFilePath: "Copy file path",
-  copiedFilePath: "File path copied",
-  copyFilename: "Copy filename",
-  copiedFilename: "Filename copied",
-  copyTextFailed: "Could not copy to clipboard",
-  openExternalFailed: "Could not open file",
+  ...timelineAttachments,
   collabRolePM: "Product Manager",
   collabRoleQA: "QA Report",
   collabRoleOP: "Operations",

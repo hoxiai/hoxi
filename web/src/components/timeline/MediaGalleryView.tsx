@@ -244,6 +244,9 @@ function GalleryTile(props: {
     <div
       data-hoxi-gallery-tile="true"
       data-selected={props.selected ? "true" : "false"}
+      data-hoxi-attachment-url={!isPortal() ? res.src() || undefined : undefined}
+      data-hoxi-attachment-name={!isPortal() ? props.image.filename || label() : undefined}
+      data-hoxi-attachment-mime={!isPortal() ? "image/png" : undefined}
       class={`group/tile relative flex flex-col overflow-hidden rounded-lg border transition-colors bg-[var(--bg-inset)] ${
         props.selected
           ? "border-[var(--accent-primary)] ring-1 ring-[var(--accent-primary)]/40"

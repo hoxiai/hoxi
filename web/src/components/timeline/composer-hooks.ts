@@ -7,7 +7,7 @@ import {
   stagePromptFile,
   uploadPromptAttachment,
 } from "../../store/workspace";
-import { hoxiAPI, type PromptAttachment } from "../../services/api";
+import type { PromptAttachment } from "../../services/api";
 import {
   applyAutocompleteToken,
   applySlashCommandToken,
@@ -57,6 +57,7 @@ import {
   isAcceptedComposerDrag,
   readDroppedWebDirectory,
 } from "./composer-drop";
+import { createComposerPasteHandler } from "./composer-paste";
 
 export {
   applyAutocompleteToken,
@@ -241,19 +242,6 @@ function normalizeAttachmentMime(mime: string, filename: string, kind: Attachmen
   if (ext === "webp") return "image/webp";
   if (ext === "gif") return "image/gif";
   return "image/png";
-}
-
-function looksLikeCopiedImageFilenames(text: string): boolean {
-  const trimmed = text.trim();
-  if (!trimmed || trimmed.length > 1024) return false;
-  const lines = trimmed
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  if (lines.length === 0 || lines.length > 4) return false;
-  return lines.every(
-    (line) => !line.includes("://") && classifyAttachmentKind(line, "") !== null
-  );
 }
 
 function convertDataUrlToPngIfNeeded(
@@ -506,12 +494,14 @@ export function createImageAttachments(
     }
   };
 
-  const addFile = (file: File) => {
+  const addFile = (
+    file: File,
+    originKey = currentKey(),
+    originEpoch = getDraftEpoch(originKey)
+  ) => {
     setNotice(null);
     const rawName = file.name || "screenshot.png";
     if (shouldStageFileToWorkspace(file) && (options?.resolveStageDirectory || directory?.())) {
-      const originKey = currentKey();
-      const originEpoch = getDraftEpoch(originKey);
       void stageFileToWorkspace(file, originKey, originEpoch);
       return;
     }
@@ -534,8 +524,6 @@ export function createImageAttachments(
       return;
     }
 
-    const originKey = currentKey();
-    const originEpoch = getDraftEpoch(originKey);
     const normMime = normalizeAttachmentMime(file.type, rawName, kind);
     setPendingCount((n) => n + 1);
 
@@ -585,113 +573,24 @@ export function createImageAttachments(
     setNotice(null);
   };
 
-  const handleClipboardPaste = (
-    ev: ClipboardEvent,
-    onFallbackText?: (text: string) => void
-  ): boolean => {
-    const originKey = currentKey();
-    const originEpoch = getDraftEpoch(originKey);
-    const items = Array.from(ev.clipboardData?.items ?? []);
-    const itemFiles: File[] = [];
-    const isAcceptedClipboardFile = (f: File) =>
-      classifyAttachmentKind(f.name || "", f.type || "") !== null ||
-      shouldStageFileToWorkspace(f);
-    for (const item of items) {
-      if (item.kind === "file") {
-        const f = item.getAsFile();
-        if (f && isAcceptedClipboardFile(f)) {
-          itemFiles.push(f);
-        }
-      }
-    }
-    if (itemFiles.length === 0 && ev.clipboardData?.files?.length) {
-      for (const f of Array.from(ev.clipboardData.files)) {
-        if (isAcceptedClipboardFile(f)) {
-          itemFiles.push(f);
-        }
-      }
-    }
-
-    const plainText = ev.clipboardData?.getData("text/plain") ?? "";
-
-    // macOS Finder Cmd+C on an image file puts the filename in text/plain (and Finder's file icon in image/*).
-    // Prefer reading the actual file URL from NSPasteboard first, except when clipboard already carries
-    // a staged media/large file that should stream directly to workspace inputs/.
-    if (looksLikeCopiedImageFilenames(plainText) && !itemFiles.some(shouldStageFileToWorkspace)) {
-      ev.preventDefault();
-      setPendingCount((n) => n + 1);
-      void hoxiAPI
-        .readClipboardImages({ filesOnly: true })
-        .then((nativeImages) => {
-          if (nativeImages.length > 0) {
-            for (const img of nativeImages) {
-              addDataUrlImage(img, originKey, originEpoch);
-            }
-          } else if (itemFiles.length > 0) {
-            for (const f of itemFiles) addFile(f);
-          } else {
-            onFallbackText?.(plainText);
-          }
-        })
-        .catch(() => {
-          if (itemFiles.length > 0) {
-            for (const f of itemFiles) addFile(f);
-          } else {
-            onFallbackText?.(plainText);
-          }
-        })
-        .finally(() => {
-          setPendingCount((n) => Math.max(0, n - 1));
-        });
-      return true;
-    }
-
-    if (itemFiles.length > 0) {
-      ev.preventDefault();
-      for (const file of itemFiles) {
-        addFile(file);
-      }
-      return true;
-    }
-
-    const html = ev.clipboardData?.getData("text/html") ?? "";
-    if (!plainText.trim() && html) {
-      const m = html.match(/src=["'](data:image\/([a-zA-Z0-9.+-]+);base64,[^"']+)["']/i);
-      if (m?.[1]) {
-        ev.preventDefault();
-        const ext = (m[2] || "png").toLowerCase().replace("jpeg", "jpg");
-        addDataUrlImage(
-          {
-            filename: `clipboard.${ext}`,
-            mime: `image/${(m[2] || "png").toLowerCase()}`,
-            dataUrl: m[1],
-          },
-          originKey,
-          originEpoch
-        );
-        return true;
-      }
-    }
-
-    if (!plainText) {
-      ev.preventDefault();
-      setPendingCount((n) => n + 1);
-      void hoxiAPI
-        .readClipboardImages()
-        .then((nativeImages) => {
-          for (const img of nativeImages) {
-            addDataUrlImage(img, originKey, originEpoch);
-          }
-        })
-        .catch(() => {})
-        .finally(() => {
-          setPendingCount((n) => Math.max(0, n - 1));
-        });
-      return true;
-    }
-
-    return false;
-  };
+  const handleClipboardPaste = createComposerPasteHandler({
+    sessionID,
+    directory,
+    hasStageDirectory: () => Boolean(options?.resolveStageDirectory || directory?.()),
+    currentKey,
+    images,
+    pendingCount,
+    maxAttachments: MAX_ATTACHMENTS,
+    adjustPendingCount: (delta) => setPendingCount((n) => Math.max(0, n + delta)),
+    setNotice,
+    classifyAttachmentKind,
+    normalizeAttachmentMime,
+    shouldStageFileToWorkspace,
+    commitAttachmentForTarget,
+    addDataUrlImage,
+    addFile,
+    stageFileToWorkspace,
+  });
 
   const dropCoordinator = createComposerDropCoordinator({
     sessionID,

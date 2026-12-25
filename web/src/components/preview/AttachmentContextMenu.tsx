@@ -22,6 +22,7 @@ import {
   closeImagePreview,
   copyAttachmentTextValue,
   copyImageSourceToClipboard,
+  copyMessageToClipboard,
   downloadAttachmentTarget,
   openAttachmentTargetExternally,
   openAttachmentTargetInInspector,
@@ -30,6 +31,28 @@ import {
   showAttachmentActionFeedback,
   type AttachmentContextMenuState,
 } from "../../store/workspace";
+
+function copyAttachmentLabelForKind(kind: AttachmentContextMenuState["target"]["kind"]): string {
+  switch (kind) {
+    case "video":
+      return t("timeline.copyVideo");
+    case "audio":
+      return t("timeline.copyAudio");
+    default:
+      return t("timeline.copyFile");
+  }
+}
+
+function copiedAttachmentLabelForKind(kind: AttachmentContextMenuState["target"]["kind"]): string {
+  switch (kind) {
+    case "video":
+      return t("timeline.copiedVideo");
+    case "audio":
+      return t("timeline.copiedAudio");
+    default:
+      return t("timeline.copiedFile");
+  }
+}
 
 function downloadLabelForKind(kind: AttachmentContextMenuState["target"]["kind"]): string {
   switch (kind) {
@@ -151,12 +174,46 @@ function AttachmentContextMenuPopup(props: { menu: AttachmentContextMenuState })
   }
 
   const handleCopyImage = () => {
-    const src = props.menu.target.src;
-    const promise = copyImageSourceToClipboard(src);
+    const target = props.menu.target;
+    const promise = copyImageSourceToClipboard(target.src, {
+      filename: actions().filename,
+      mime: target.mime,
+      sourceSessionID: target.sessionID,
+      sourceDirectory: target.directory,
+    });
     closeAttachmentContextMenu();
     void promise.then((ok) => {
       showAttachmentActionFeedback(
         ok ? t("timeline.copiedImage") : t("timeline.copyImageFailed"),
+        ok ? "ok" : "error"
+      );
+    });
+  };
+
+  const handleCopyAttachment = () => {
+    const target = props.menu.target;
+    const filename = actions().filename;
+    const src = target.src || target.downloadUrl || "";
+    const promise = copyMessageToClipboard({
+      text: "",
+      attachments: [
+        {
+          url: src,
+          filename,
+          mime: target.mime,
+          sourceSessionID: target.sessionID,
+          sourceDirectory: target.directory,
+        },
+      ],
+      sourceSessionID: target.sessionID,
+      sourceDirectory: target.directory,
+    });
+    closeAttachmentContextMenu();
+    void promise.then((ok) => {
+      showAttachmentActionFeedback(
+        ok
+          ? copiedAttachmentLabelForKind(target.kind)
+          : t("timeline.copyAttachmentFailed"),
         ok ? "ok" : "error"
       );
     });
@@ -212,6 +269,7 @@ function AttachmentContextMenuPopup(props: { menu: AttachmentContextMenuState })
 
   const hasPrimary = () =>
     actions().canCopyImage ||
+    actions().canCopyAttachment ||
     actions().canDownload ||
     actions().canPreview ||
     (!isImage() && actions().canOpenInInspector);
@@ -239,6 +297,13 @@ function AttachmentContextMenuPopup(props: { menu: AttachmentContextMenuState })
         <button type="button" role="menuitem" class={itemClass} onClick={handleCopyImage}>
           <Copy size={13} class="shrink-0 text-[var(--text-muted)]" />
           <span class="truncate">{t("timeline.copyImage")}</span>
+        </button>
+      </Show>
+
+      <Show when={actions().canCopyAttachment}>
+        <button type="button" role="menuitem" class={itemClass} onClick={handleCopyAttachment}>
+          <Copy size={13} class="shrink-0 text-[var(--text-muted)]" />
+          <span class="truncate">{copyAttachmentLabelForKind(props.menu.target.kind)}</span>
         </button>
       </Show>
 

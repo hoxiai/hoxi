@@ -64,7 +64,7 @@ function collectEmbeddedMediaURLs(parts: MessagePart[]): Set<string> {
   return urls;
 }
 
-function resolvePromotedMediaParts(part: ToolPart): SyntheticFilePart[] {
+export function resolvePromotedMediaParts(part: ToolPart): SyntheticFilePart[] {
   if (!isPromotableMediaTool(part.tool) || part.state.status !== "completed") return [];
   const cached = promotedToolMediaCache.get(part.state);
   if (cached) return cached;
@@ -81,6 +81,36 @@ function resolvePromotedMediaParts(part: ToolPart): SyntheticFilePart[] {
   }));
   promotedToolMediaCache.set(part.state, built);
   return built;
+}
+
+/**
+ * Collects user-facing file/media attachments across an assistant turn cycle
+ * (direct file parts + promoted generated image/video/audio tool outputs),
+ * deduplicated by URL while preserving display order.
+ */
+export function collectAssistantCycleAttachments(
+  turns: ReadonlyArray<{ parts: MessagePart[] }>
+): Array<{ url: string; mime?: string; filename?: string }> {
+  const out: Array<{ url: string; mime?: string; filename?: string }> = [];
+  const seen = new Set<string>();
+  const push = (url?: string, mime?: string, filename?: string) => {
+    const trimmed = (url || "").trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    out.push({ url: trimmed, mime, filename });
+  };
+  for (const turn of turns) {
+    for (const part of turn.parts) {
+      if (isVisibleFilePart(part)) {
+        push(part.url, part.mime, part.filename);
+      } else if (part.type === "tool") {
+        for (const mediaPart of resolvePromotedMediaParts(part)) {
+          push(mediaPart.url, mediaPart.mime, mediaPart.filename);
+        }
+      }
+    }
+  }
+  return out;
 }
 
 /**

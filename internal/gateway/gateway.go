@@ -662,6 +662,7 @@ func (g *Gateway) registerRoutes(distFS fs.FS) {
 	g.mux.HandleFunc("/api/hoxi/sandbox/session", g.handleSandboxSession)
 	g.mux.HandleFunc("/api/hoxi/clipboard/images", g.handleClipboardImages)
 	g.mux.HandleFunc("/api/hoxi/clipboard/image", g.handleClipboardImageWrite)
+	g.mux.HandleFunc("/api/hoxi/clipboard/files", g.handleClipboardFilesWrite)
 	g.mux.HandleFunc("/api/hoxi/dev-pulse", g.handleDevPulse)
 	g.mux.HandleFunc("/api/hoxi/dev-pulse/history", g.handleDevPulseHistory)
 	g.mux.HandleFunc("/api/hoxi/memory", g.handleMemory)

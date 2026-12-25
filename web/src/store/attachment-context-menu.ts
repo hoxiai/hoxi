@@ -2,11 +2,13 @@
 // Shared context menu state and clipboard/download/open actions for conversation
 // attachments (images, files, audio, video) and the fullscreen image preview.
 import { createSignal } from "solid-js";
-import { hoxiAPI } from "../services/api";
-import { writeDesktopClipboard } from "../services/desktop-events";
-import { getGatewayToken, getLoopbackHTTPBase, isWailsDesktopWebView } from "../services/http";
 import { isAnyPortalMode } from "./portal-mode";
 import { saveBlobWithFeedback } from "./file-save";
+import {
+  buildGatewayFetchHeaders,
+  isLocalLoopbackHTTPURL,
+  isRemoteHTTPResourceURL,
+} from "../services/clipboard";
 import {
   openAttachmentInInspector,
   openExternalFile,
@@ -22,6 +24,7 @@ export interface AttachmentMenuTarget {
   mime?: string;
   localPath?: string;
   directory?: string;
+  sessionID?: string;
   ownerID?: string;
   downloadUrl?: string;
   onPreview?: () => void;
@@ -44,6 +47,7 @@ export interface ResolvedAttachmentActions {
   filename: string;
   downloadHref: string;
   canCopyImage: boolean;
+  canCopyAttachment: boolean;
   canDownload: boolean;
   canPreview: boolean;
   canOpenInInspector: boolean;
@@ -107,34 +111,8 @@ export function clearAttachmentActionFeedback(): void {
   setFeedbackState(null);
 }
 
-function isLocalLoopbackURL(url: string): boolean {
-  const trimmed = url.trim();
-  if (!/^https?:\/\//i.test(trimmed)) return false;
-  try {
-    const parsed = new URL(trimmed);
-    const loopbackBase = getLoopbackHTTPBase();
-    if (loopbackBase) {
-      try {
-        if (parsed.origin === new URL(loopbackBase).origin) return true;
-      } catch {
-        /* ignore invalid loopback base */
-      }
-    }
-    const host = parsed.hostname.toLowerCase();
-    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
-  } catch {
-    return false;
-  }
-}
-
-function isLocalGatewayURL(url: string): boolean {
-  const trimmed = url.trim();
-  return trimmed.startsWith("/") || isLocalLoopbackURL(trimmed);
-}
-
 function isRemoteHttpURL(url: string): boolean {
-  const trimmed = url.trim();
-  return /^https?:\/\//i.test(trimmed) && !isLocalLoopbackURL(trimmed);
+  return isRemoteHTTPResourceURL(url);
 }
 
 function cleanGatewayAttachmentPath(url: string): string {
@@ -293,6 +271,7 @@ export function resolveAttachmentMenuActions(
     filename,
     downloadHref,
     canCopyImage: target.kind === "image" && Boolean(src),
+    canCopyAttachment: target.kind !== "image" && Boolean(src || downloadHref),
     canDownload: Boolean(downloadHref),
     canPreview: (target.kind === "image" || target.kind === "video") && Boolean(target.onPreview),
     canOpenInInspector: !portalMode && hasInspectorTarget,
@@ -302,152 +281,6 @@ export function resolveAttachmentMenuActions(
     externalFileDir,
     copyMeta,
   };
-}
-
-function buildFetchHeaders(url: string): Record<string, string> | undefined {
-  if (!isLocalGatewayURL(url)) return undefined;
-  const token = getGatewayToken();
-  return token ? { "X-Hoxi-Token": token } : undefined;
-}
-
-function blobToDataURL(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        resolve(reader.result);
-      } else {
-        reject(new Error("Failed to encode image"));
-      }
-    };
-    reader.onerror = () => reject(reader.error || new Error("Failed to read blob"));
-    reader.readAsDataURL(blob);
-  });
-}
-
-function renderImageURLToPngBlob(url: string, crossOrigin?: string): Promise<Blob> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    if (crossOrigin) img.crossOrigin = crossOrigin;
-    img.onload = () => {
-      try {
-        const width = img.naturalWidth || img.width || 1024;
-        const height = img.naturalHeight || img.height || 1024;
-        const canvas = document.createElement("canvas");
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) {
-          reject(new Error("Canvas unavailable"));
-          return;
-        }
-        ctx.drawImage(img, 0, 0, width, height);
-        canvas.toBlob(
-          (blob) => {
-            if (blob) resolve(blob);
-            else reject(new Error("PNG conversion failed"));
-          },
-          "image/png"
-        );
-      } catch (err) {
-        reject(err instanceof Error ? err : new Error("Canvas export blocked"));
-      }
-    };
-    img.onerror = () => reject(new Error("Image decode failed"));
-    img.src = url;
-  });
-}
-
-async function blobToPngBlob(blob: Blob): Promise<Blob> {
-  const mime = (blob.type || "").toLowerCase();
-  if (mime === "image/png") return blob;
-  const objectURL = URL.createObjectURL(blob);
-  try {
-    return await renderImageURLToPngBlob(objectURL);
-  } finally {
-    URL.revokeObjectURL(objectURL);
-  }
-}
-
-async function loadImageSourceAsPngBlob(src: string): Promise<Blob> {
-  const trimmed = src.trim();
-  if (!trimmed) throw new Error("Empty image source");
-  try {
-    const resp = await fetch(trimmed, {
-      headers: buildFetchHeaders(trimmed),
-    });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const blob = await resp.blob();
-    return await blobToPngBlob(blob);
-  } catch (err) {
-    if (isRemoteHttpURL(trimmed)) {
-      return renderImageURLToPngBlob(trimmed, "anonymous");
-    }
-    throw err;
-  }
-}
-
-async function writeBrowserClipboardPng(pngBlobPromise: Promise<Blob>): Promise<boolean> {
-  if (
-    typeof navigator === "undefined" ||
-    !navigator.clipboard?.write ||
-    typeof ClipboardItem === "undefined"
-  ) {
-    return false;
-  }
-  try {
-    // Passing the Promise directly keeps WebKit/Chromium user-gesture activation alive.
-    await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlobPromise })]);
-    return true;
-  } catch {
-    try {
-      const resolved = await pngBlobPromise;
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": resolved })]);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-}
-
-export async function copyImageSourceToClipboard(src: string): Promise<boolean> {
-  const trimmed = src.trim();
-  if (!trimmed) return false;
-
-  const pngPromise = loadImageSourceAsPngBlob(trimmed);
-  // Prevent unhandled rejection if clipboard APIs are unavailable before awaiting.
-  pngPromise.catch(() => undefined);
-
-  // Inside the Wails desktop WebView, write directly via the native desktop
-  // pasteboard endpoint first to avoid WKWebView/WebView2 clipboard restrictions.
-  if (isWailsDesktopWebView() && !isAnyPortalMode()) {
-    try {
-      const pngBlob = await pngPromise;
-      const dataUrl = await blobToDataURL(pngBlob);
-      await hoxiAPI.writeClipboardImage(dataUrl);
-      return true;
-    } catch {
-      return writeBrowserClipboardPng(pngPromise);
-    }
-  }
-
-  if (await writeBrowserClipboardPng(pngPromise)) {
-    return true;
-  }
-
-  // Fallback for local browser sessions talking to the local Hoxi gateway.
-  if (!isAnyPortalMode()) {
-    try {
-      const pngBlob = await pngPromise;
-      const dataUrl = await blobToDataURL(pngBlob);
-      await hoxiAPI.writeClipboardImage(dataUrl);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  return false;
 }
 
 function triggerAnchorDownload(href: string, filename: string, openBlank?: boolean): void {
@@ -485,7 +318,7 @@ export async function downloadAttachmentTarget(
 
   try {
     const resp = await fetch(href, {
-      headers: buildFetchHeaders(href),
+      headers: buildGatewayFetchHeaders(href),
     });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const blob = await resp.blob();
@@ -496,17 +329,6 @@ export async function downloadAttachmentTarget(
       triggerAnchorDownload(href, resolved.filename, true);
       return true;
     }
-    return false;
-  }
-}
-
-export async function copyAttachmentTextValue(value: string): Promise<boolean> {
-  const trimmed = value.trim();
-  if (!trimmed) return false;
-  try {
-    await writeDesktopClipboard(trimmed);
-    return true;
-  } catch {
     return false;
   }
 }

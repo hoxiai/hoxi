@@ -3,12 +3,14 @@ import { createMemo, createSignal, onCleanup, Show } from "solid-js";
 import { ArrowRightLeft, Forward, ImageDown } from "lucide-solid";
 import { hasLeakedReasoningToolMarkup, normalizeReasoningText } from "./ThoughtBox";
 import { extractVisibleAssistantText } from "./context-activity-parts";
+import { collectAssistantCycleAttachments } from "./context-activity-turns";
 import { isTodoToolPart as isTodoTool } from "./ContextActivityGroupView";
 import type { MessageInfo, MessagePart } from "../../services/sse-types";
 import {
   canDelegateFromSession,
   canForwardReply,
   canRevertSession,
+  copyMessageToClipboard,
   isUserAbortError,
   openDelegationModal,
   openForwardModal,
@@ -18,6 +20,7 @@ import {
   retryLastUserPrompt,
   revertToHere,
   saveBlobWithFeedback,
+  sessionDirectory,
   surfaceMode,
   workspace,
 } from "../../store/workspace";
@@ -210,6 +213,7 @@ export function AssistantTurnFooter(props: {
         serviceTier,
         replyText,
         finalText: replyText || fallbackReasoningText(),
+        attachments: collectAssistantCycleAttachments(cycleTurns),
         changedFiles: collectCycleChangedFiles(cycleTurns, props.info.sessionID, {
           trackSessionDiffs: isLatestExchange(),
         }),
@@ -239,6 +243,7 @@ export function AssistantTurnFooter(props: {
       serviceTier: props.info.serviceTier || "",
       replyText: texts,
       finalText: texts || fallbackReasoningText(),
+      attachments: collectAssistantCycleAttachments([{ parts: props.parts }]),
       changedFiles: collectCycleChangedFiles(
         [{ info: props.info, parts: props.parts }],
         props.info.sessionID,
@@ -280,10 +285,20 @@ export function AssistantTurnFooter(props: {
   const timestampTitle = createMemo(() => formatExactDateTime(timestampMs()));
 
   const copyResponse = async () => {
-    const text = cycleSummary()?.finalText;
-    if (!text) return;
+    const summary = cycleSummary();
+    if (!summary) return;
+    const text = summary.finalText;
+    const attachments = summary.attachments;
+    if (!text && attachments.length === 0) return;
+    const dir = sessionDirectory(props.info.sessionID) || workspace.rootDir || undefined;
     try {
-      await navigator.clipboard.writeText(text);
+      const ok = await copyMessageToClipboard({
+        text,
+        attachments,
+        sourceSessionID: props.info.sessionID,
+        sourceDirectory: dir,
+      });
+      if (!ok) return;
       setCopied(true);
       if (copyTimer !== undefined) clearTimeout(copyTimer);
       copyTimer = setTimeout(() => setCopied(false), 1800);
@@ -348,6 +363,7 @@ export function AssistantTurnFooter(props: {
             !isTurnExecuting() &&
             (summary().changedFiles.length > 0 ||
               summary().finalText.length > 0 ||
+              summary().attachments.length > 0 ||
               summary().toolCount > 0 ||
               hasTelemetry() ||
               (Boolean(summary().completed) && Boolean(timestampLabel())) ||
@@ -410,14 +426,16 @@ export function AssistantTurnFooter(props: {
                 data-turn-hover-actions="true"
                 class="hoxi-turn-hover-actions flex items-center gap-2"
               >
-                <Show when={summary().finalText.length > 0 || hasTelemetry()}>
+                <Show when={summary().finalText.length > 0 || summary().attachments.length > 0 || hasTelemetry()}>
                   <div class="flex items-center gap-1">
-                    <Show when={summary().finalText.length > 0}>
+                    <Show when={summary().finalText.length > 0 || summary().attachments.length > 0}>
                       <ActionIconButton label={copied() ? t("common.copied") : t("common.copy")} onClick={() => void copyResponse()}>
                         <Show when={copied()} fallback={<Icon name="copy" size="small" />}>
                           <Icon name="check" size="small" class="text-[var(--ok-text)]" />
                         </Show>
                       </ActionIconButton>
+                    </Show>
+                    <Show when={summary().finalText.length > 0}>
                       <Show when={summary().replyText && canForwardReply(props.info.sessionID)}>
                         {/* Keep a tab stop in the faded toolbar; :focus-within reveals it. */}
                         <ActionIconButton class="visible" label={t("forward.title")} onClick={() =>

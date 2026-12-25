@@ -13,6 +13,7 @@ import {
   type QueuedPromptItem,
   removeQueuedPrompt,
   sendQueuedPromptNow,
+  sessionDirectory,
   validForwardScope,
   workspace,
 } from "../../store/workspace";
@@ -104,6 +105,8 @@ export default function QueuedPromptsList(props: {
                                           src: att.url,
                                           filename: att.filename,
                                           mime: att.mime,
+                                          sessionID: sid(),
+                                          directory: sessionDirectory(sid()) || workspace.rootDir || undefined,
                                         })
                                       }
                                       onClick={(e) => {
@@ -154,6 +157,8 @@ export default function QueuedPromptsList(props: {
                                     src: att.url,
                                     filename: att.filename,
                                     mime: att.mime,
+                                    sessionID: sid(),
+                                    directory: sessionDirectory(sid()) || workspace.rootDir || undefined,
                                     onPreview: () =>
                                       openImagePreview({
                                         src: att.url,
