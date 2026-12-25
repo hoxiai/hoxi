@@ -43,11 +43,11 @@ func TestBuildAgyArgsWithOptions(t *testing.T) {
 
 func TestSessionExtraWorkspaceDirsLocalAndIsolatedBoundaries(t *testing.T) {
 	base := t.TempDir()
-	primary := filepath.Join(base, "qingpu-ai")
-	nested := filepath.Join(primary, "site", "themes", "qingpu")
-	siblingA := filepath.Join(base, "apay")
-	siblingB := filepath.Join(base, "apps", "qingpu")
-	siblingALink := filepath.Join(base, "apay-link")
+	primary := filepath.Join(base, "app-main")
+	nested := filepath.Join(primary, "site", "themes", "default")
+	siblingA := filepath.Join(base, "shared-lib")
+	siblingB := filepath.Join(base, "apps", "plugin-a")
+	siblingALink := filepath.Join(base, "shared-lib-link")
 	missing := filepath.Join(base, "does-not-exist")
 	for _, dir := range []string{primary, nested, siblingA, siblingB} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -63,13 +63,13 @@ func TestSessionExtraWorkspaceDirsLocalAndIsolatedBoundaries(t *testing.T) {
 	svc := NewService(primary, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
 	defer svc.CloseAll()
 	svc.SetProjectResolver(&multiRootStubResolver{
-		id:    "proj_qingpu",
+		id:    "proj_multi",
 		roots: []string{primary, nested, siblingA, siblingALink, siblingB, missing, "/"},
 	})
 
 	localRec := SessionRecord{
 		ID:           "ses_local_multi",
-		ProjectID:    "proj_qingpu",
+		ProjectID:    "proj_multi",
 		Runtime:      string(RuntimeAntigravity),
 		ProjectDir:   primary,
 		WorktreePath: primary,
@@ -140,7 +140,7 @@ func TestSessionExtraWorkspaceDirsLocalAndIsolatedBoundaries(t *testing.T) {
 	}
 	isoRec := SessionRecord{
 		ID:           "ses_iso_1",
-		ProjectID:    "proj_qingpu",
+		ProjectID:    "proj_multi",
 		Runtime:      string(RuntimeAntigravity),
 		ProjectDir:   primary,
 		WorktreePath: wtDir,
@@ -162,7 +162,7 @@ func TestSessionExtraWorkspaceDirsLocalAndIsolatedBoundaries(t *testing.T) {
 func TestBuildTurnCLIArgsForSessionWorkspaceDirPlacement(t *testing.T) {
 	t.Parallel()
 
-	extraDirs := []string{"/ws/apay", "/ws/apps/qingpu"}
+	extraDirs := []string{"/ws/shared-lib", "/ws/apps/plugin-a"}
 	mcpArgs := []string{"--add-dir", "/tmp/hoxi-mcp-1"}
 
 	// Antigravity & Gemini-via-agy: workspace --add-dir + MCP --add-dir before trailing -p=.
@@ -182,7 +182,7 @@ func TestBuildTurnCLIArgsForSessionWorkspaceDirPlacement(t *testing.T) {
 			t.Fatalf("%s: expected trailing -p=, got %v", tc.name, args)
 		}
 		joined := strings.Join(args, " ")
-		for _, must := range []string{"--sandbox", "--add-dir /ws/apay", "--add-dir /ws/apps/qingpu", "--add-dir /tmp/hoxi-mcp-1"} {
+		for _, must := range []string{"--sandbox", "--add-dir /ws/shared-lib", "--add-dir /ws/apps/plugin-a", "--add-dir /tmp/hoxi-mcp-1"} {
 			if !strings.Contains(joined, must) {
 				t.Fatalf("%s: missing %q in %v", tc.name, must, args)
 			}
@@ -197,7 +197,7 @@ func TestBuildTurnCLIArgsForSessionWorkspaceDirPlacement(t *testing.T) {
 	if codexFresh[len(codexFresh)-1] != "-" {
 		t.Fatalf("codex fresh must end with '-', got %v", codexFresh)
 	}
-	if !strings.Contains(strings.Join(codexFresh, " "), "--add-dir /ws/apay --add-dir /ws/apps/qingpu") {
+	if !strings.Contains(strings.Join(codexFresh, " "), "--add-dir /ws/shared-lib --add-dir /ws/apps/plugin-a") {
 		t.Fatalf("codex fresh missing workspace --add-dir, got %v", codexFresh)
 	}
 
@@ -361,7 +361,7 @@ func TestAgyTurnPassesWorkspaceAddDirsAndRespectsTrustedSandbox(t *testing.T) {
 
 	base := t.TempDir()
 	primary := initTestGitRepo(t)
-	sibling := filepath.Join(base, "apay")
+	sibling := filepath.Join(base, "shared-lib")
 	if err := os.MkdirAll(sibling, 0o755); err != nil {
 		t.Fatal(err)
 	}

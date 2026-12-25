@@ -64,7 +64,7 @@ func TestNativeRestartResumeUnstartedUserTurnPreservesByteIdenticalPrefix(t *tes
 
 	// Turn 1 completes and populates automatic session memory on disk.
 	runTestNativePrompt(t, svc1, info.ID, repoDir, PromptRequest{
-		Text:    "Deploy Shopark",
+		Text:    "Deploy Service",
 		Runtime: string(RuntimeNative),
 		Agent:   "build",
 		Model:   model,

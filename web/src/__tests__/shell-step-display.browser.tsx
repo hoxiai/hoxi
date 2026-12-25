@@ -224,7 +224,7 @@ export async function runBrowserTest(): Promise<string[]> {
     readHost.style.cssText = "width: 680px; padding: 12px";
     document.body.append(readHost);
     const brainOutputPath =
-      "/Users/hugh/.gemini/antigravity-cli/brain/d65d5ddd-10ff-4e70-994e-853e49b58d9b/.system_generated/steps/41/output.txt";
+      "/Users/dev/.gemini/antigravity-cli/brain/d65d5ddd-10ff-4e70-994e-853e49b58d9b/.system_generated/steps/41/output.txt";
     const [readPart, setReadPart] = createSignal<ToolPart>({
       ...base,
       id: "prt_read_internal",
@@ -262,7 +262,7 @@ export async function runBrowserTest(): Promise<string[]> {
 
       // Regular file read with a very long directory keeps the short filename intact.
       const deepFile =
-        "/Users/hugh/code/hoxi/hoxi/packages/very/deeply/nested/workspace/directory/structure/for/testing/output.txt";
+        "/Users/dev/code/hoxi/hoxi/packages/very/deeply/nested/workspace/directory/structure/for/testing/output.txt";
       setReadPart({
         ...base,
         id: "prt_read_deep",
@@ -287,7 +287,7 @@ export async function runBrowserTest(): Promise<string[]> {
 
       // Generic tool card deduplicates Path/filePath and wraps long args cleanly above output label.
       const longTarget =
-        "/Users/hugh/code/hoxi/hoxi/packages/very/deeply/nested/workspace/directory/structure/for/testing/long-arg-file.json";
+        "/Users/dev/code/hoxi/hoxi/packages/very/deeply/nested/workspace/directory/structure/for/testing/long-arg-file.json";
       setReadPart({
         ...base,
         id: "prt_generic_wrap",

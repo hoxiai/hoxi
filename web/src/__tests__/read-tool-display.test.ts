@@ -14,7 +14,7 @@ describe("read tool display helpers", () => {
   it("classifies Antigravity internal brain artifacts across steps, tasks, logs, and generic cache", () => {
     setLocale("zh-CN");
     const stepArt = classifyInternalArtifactPath(
-      "/Users/hugh/.gemini/antigravity-cli/brain/d65d5ddd-10ff-4e70-994e-853e49b58d9b/.system_generated/steps/41/output.txt"
+      "/Users/dev/.gemini/antigravity-cli/brain/d65d5ddd-10ff-4e70-994e-853e49b58d9b/.system_generated/steps/41/output.txt"
     );
     assertTrue(Boolean(stepArt));
     assertEqual(stepArt!.kind, "step_output");
@@ -22,7 +22,7 @@ describe("read tool display helpers", () => {
     assertEqual(stepArt!.label, t("toolCard.stepOutputLabel", { step: "41" }));
 
     const taskArt = classifyInternalArtifactPath(
-      "file:///Users/hugh/.gemini/antigravity-cli/brain/conv-1/.system_generated/tasks/task-38.log"
+      "file:///Users/dev/.gemini/antigravity-cli/brain/conv-1/.system_generated/tasks/task-38.log"
     );
     assertEqual(taskArt?.kind, "task_log");
     assertEqual(taskArt?.label, "task-38");
@@ -34,20 +34,20 @@ describe("read tool display helpers", () => {
     assertEqual(logArt?.label, "transcript.jsonl");
 
     const cacheArt = classifyInternalArtifactPath(
-      "/Users/hugh/.gemini/antigravity-cli/brain/conv-3/.system_generated/cache/blob.bin"
+      "/Users/dev/.gemini/antigravity-cli/brain/conv-3/.system_generated/cache/blob.bin"
     );
     assertEqual(cacheArt?.kind, "runtime_cache");
     assertEqual(cacheArt?.label, "blob.bin");
 
     setLocale("en-US");
     const enStep = classifyInternalArtifactPath(
-      "/Users/hugh/.gemini/antigravity-cli/brain/conv-1/.system_generated/steps/7/output.txt"
+      "/Users/dev/.gemini/antigravity-cli/brain/conv-1/.system_generated/steps/7/output.txt"
     );
     assertEqual(enStep?.action, dictionaries["en-US"].toolCard.actionReadStepOutput);
     assertEqual(enStep?.label, "Step #7");
 
     // Normal project and temp paths must not be misclassified as internal artifacts.
-    assertEqual(classifyInternalArtifactPath("/Users/hugh/code/hoxi/web/src/App.tsx"), null);
+    assertEqual(classifyInternalArtifactPath("/Users/dev/code/hoxi/web/src/App.tsx"), null);
     assertEqual(classifyInternalArtifactPath("/tmp/output.txt"), null);
     assertEqual(classifyInternalArtifactPath(".hoxi/worktrees/w1/output.txt"), null);
     setLocale("zh-CN");
@@ -91,14 +91,14 @@ describe("read tool display helpers", () => {
 
   it("deduplicates identical normalized alias keys while preserving differing values", () => {
     const dup = sanitizeDisplayToolInput({
-      Path: "/Users/hugh/code/hoxi/README.md",
-      filePath: "/Users/hugh/code/hoxi/README.md",
+      Path: "/Users/dev/code/hoxi/README.md",
+      filePath: "/Users/dev/code/hoxi/README.md",
       CommandLine: "git status",
       command: "git status",
       StartLine: 10,
     });
     assertDeepEqual(dup, {
-      filePath: "/Users/hugh/code/hoxi/README.md",
+      filePath: "/Users/dev/code/hoxi/README.md",
       command: "git status",
       StartLine: 10,
     });
@@ -164,8 +164,8 @@ describe("read tool display helpers", () => {
       state: {
         status: "completed",
         input: {
-          Path: "/Users/hugh/.gemini/antigravity-cli/brain/d65d5ddd-10ff-4e70-994e-853e49b58d9b/.system_generated/steps/41/output.txt",
-          filePath: "/Users/hugh/.gemini/antigravity-cli/brain/d65d5ddd-10ff-4e70-994e-853e49b58d9b/.system_generated/steps/41/output.txt",
+          Path: "/Users/dev/.gemini/antigravity-cli/brain/d65d5ddd-10ff-4e70-994e-853e49b58d9b/.system_generated/steps/41/output.txt",
+          filePath: "/Users/dev/.gemini/antigravity-cli/brain/d65d5ddd-10ff-4e70-994e-853e49b58d9b/.system_generated/steps/41/output.txt",
           StartLine: 1,
           EndLine: 80,
         },
