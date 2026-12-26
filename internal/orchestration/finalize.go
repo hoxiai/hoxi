@@ -113,7 +113,7 @@ func (s *Service) canAutoFinalizeLocked(run *planRun, epoch int64) bool {
 }
 
 func (s *Service) releaseRunCancel(planID string, epoch int64) {
-	s.mu.Lock()
+	s.lockPlanUpdates(planID)
 	var cancel context.CancelFunc
 	if run := s.plans[planID]; run != nil && run.epoch == epoch && run.cancel != nil {
 		cancel = run.cancel
@@ -126,9 +126,14 @@ func (s *Service) releaseRunCancel(planID string, epoch int64) {
 }
 
 func (s *Service) recordFinalizeOutcome(planID string, epoch int64, status, errText string) {
-	s.mu.Lock()
+	s.lockPlanUpdates(planID)
 	run := s.plans[planID]
 	if run == nil || run.epoch != epoch {
+		s.mu.Unlock()
+		return
+	}
+	run.dispatchEpoch = 0
+	if run.plan.FinalizeStatus == FinalizeSkipped {
 		s.mu.Unlock()
 		return
 	}
@@ -157,7 +162,7 @@ func (s *Service) Merge(id, targetSessionID string) (Plan, error) {
 		return Plan{}, errors.New("convoy sessions are unavailable")
 	}
 	targetSessionID = strings.TrimSpace(targetSessionID)
-	s.mu.Lock()
+	s.lockPlanUpdates(id)
 	run := s.plans[id]
 	if run == nil {
 		s.mu.Unlock()
@@ -247,7 +252,7 @@ func (s *Service) ForgetParentSession(sessionID string) {
 	var snaps []planSnapshot
 	var cancels []context.CancelFunc
 
-	s.mu.Lock()
+	s.lockPlanUpdates("")
 	for _, run := range s.plans {
 		if run == nil || strings.TrimSpace(run.plan.ParentSessionID) != sessionID {
 			continue
@@ -256,6 +261,7 @@ func (s *Service) ForgetParentSession(sessionID string) {
 			continue
 		}
 		run.plan.FinalizeStatus = FinalizeSkipped
+		run.plan.RestartPending = false
 		run.plan.FinalizeError = ""
 		run.plan.FinalizedEpoch = run.epoch
 		run.plan.UpdatedAt = now
@@ -354,17 +360,25 @@ func (s *Service) finalizeParent(ctx context.Context, planID string, request Pla
 			}
 		}
 
-		s.mu.Lock()
+		s.lockPlanUpdates(planID)
 		run = s.plans[planID]
-		if run == nil || run.epoch != epoch || !run.plan.AutoFinalize || run.plan.Status == StatusCancelled || run.plan.FinalizedEpoch == epoch {
+		if run == nil || run.epoch != epoch || !run.plan.AutoFinalize || run.plan.FinalizeStatus != FinalizePending || run.plan.FinalizedEpoch == epoch || ctx.Err() != nil {
 			s.mu.Unlock()
 			return
 		}
+		run.dispatchEpoch = epoch
 		planCopy := clonePlan(run.plan)
 		s.mu.Unlock()
 
 		prompt := buildParentFinalizePrompt(planCopy)
 		dispatched, err := finalizer.DispatchIfIdle(ctx, parentID, prompt, request)
+		if !dispatched || err != nil {
+			s.mu.Lock()
+			if run.dispatchEpoch == epoch {
+				run.dispatchEpoch = 0
+			}
+			s.mu.Unlock()
+		}
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return
@@ -397,7 +411,7 @@ func (s *Service) finalizeParent(ctx context.Context, planID string, request Pla
 // Returns cont=false if the plan epoch was superseded or cancelled, or
 // mergeBusy=true if a manual merge is currently running for this plan.
 func (s *Service) autoMergeLeafWorktrees(ctx context.Context, planID, parentID string, epoch int64) (cont bool, mergeBusy bool) {
-	s.mu.Lock()
+	s.lockPlanUpdates(planID)
 	run := s.plans[planID]
 	if run == nil || run.epoch != epoch || run.plan.Status != StatusSucceeded {
 		s.mu.Unlock()

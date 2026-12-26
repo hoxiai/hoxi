@@ -1,7 +1,7 @@
 // web/src/components/timeline/Composer.tsx
 import { batch, createComputed, createEffect, createMemo, createSignal, lazy, on, onCleanup, Show, Suspense } from "solid-js";
 import {
-  appSettings, bindComposerQueuedEditBridge, cancelQueuedEditInComposer, canSteerSession,
+  activeDirectory, appSettings, bindComposerQueuedEditBridge, cancelQueuedEditInComposer, canSteerSession,
   defaultWorkspaceDir, drainNextQueuedPrompt, errorMessageOf, expandContextMentions,
   forkFromMessage, getComposerSkill, getComposerSkillNotice, getComposerSubagent,
   hasAsyncContextMentions, hasEditingQueuedPrompt, isPureLocalSlashCommand, isSessionBusy,
@@ -198,7 +198,7 @@ export default function Composer() {
   const folderRefs = createFolderReferences(sessionID, () => workspace.rootDir, {
     onNotice: (msg) => imgAttach.setNotice(msg),
   });
-  const imgAttach = createImageAttachments(sessionID, () => workspace.rootDir, { folderRefs });
+  const imgAttach = createImageAttachments(sessionID, () => activeDirectory() ?? "", { folderRefs });
   onCleanup(imgAttach.bindDesktopFileDrop(() => composerBoxRef ?? null, () => !isWorkSurface()));
   createEffect(() => {
     if (workspace.selectedModel && imgAttach.notice() === t("timeline.selectModelToSend")) imgAttach.clearNotice();

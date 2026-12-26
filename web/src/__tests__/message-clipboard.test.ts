@@ -1,7 +1,9 @@
 import { createRoot } from "solid-js";
 import { createImageAttachments, MAX_ATTACHMENTS } from "../components/timeline/composer-hooks";
 import { collectAssistantCycleAttachments } from "../components/timeline/context-activity-turns";
+import { hoxiAPI } from "../services/api";
 import type { MessagePart } from "../services/sse-types";
+import { activeDirectory, setWorkspace, workspace } from "../store/workspace";
 import {
   clearMessageClipboard,
   copyAttachmentTextValue,
@@ -9,6 +11,7 @@ import {
   markMessageClipboardBlurredForTest,
   matchMessageClipboardOnPaste,
   peekMessageClipboardForTest,
+  recordDomSelectionClipboardCopy,
 } from "../store/message-clipboard";
 import { assertEqual, assertTrue, describe, it } from "./test-harness";
 
@@ -230,6 +233,38 @@ describe("message clipboard copy and composer paste with attachments", () => {
     }
   });
 
+  it("yields to an external file or screenshot even without a window blur", async () => {
+    const origFetch = globalThis.fetch;
+    const origNav = globalThis.navigator;
+    const origItem = Object.getOwnPropertyDescriptor(globalThis, "ClipboardItem");
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true, value: { clipboard: { write: async () => {} } },
+    });
+    Object.defineProperty(globalThis, "ClipboardItem", { configurable: true, value: class {} });
+    globalThis.fetch = async (input) => String(input).includes("/clipboard/files")
+      ? Response.json({ ok: true, filenames: ["old.pdf"] })
+      : new Response("png", { headers: { "Content-Type": "image/png" } });
+    try {
+      for (const mode of ["files", "image"] as const) {
+        const image = mode === "image";
+        await copyMessageToClipboard({ text: "", attachments: [{
+          url: "/api/hoxi/attachments/att_old/content",
+          filename: image ? "old.png" : "old.pdf",
+          mime: image ? "image/png" : "application/pdf",
+        }] });
+        assertEqual(peekMessageClipboardForTest()?.osMode, mode);
+        assertEqual(matchMessageClipboardOnPaste({ plainText: "", hasClipboardFiles: true }), null);
+        assertEqual(peekMessageClipboardForTest(), null);
+      }
+    } finally {
+      globalThis.fetch = origFetch;
+      if (origItem) Object.defineProperty(globalThis, "ClipboardItem", origItem);
+      else Reflect.deleteProperty(globalThis, "ClipboardItem");
+      Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+      clearMessageClipboard();
+    }
+  });
+
   it("falls back cleanly to readable text sentinel when desktop file clipboard is unavailable", async () => {
     clearMessageClipboard();
     const origFetch = globalThis.fetch;
@@ -355,6 +390,100 @@ describe("message clipboard copy and composer paste with attachments", () => {
     } finally {
       globalThis.fetch = origFetch;
       Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+      clearMessageClipboard();
+    }
+  });
+
+  it("uploads a pasted PDF under its new session instead of retaining a deletable source blob", async () => {
+    const origFetch = globalThis.fetch;
+    const origUpload = hoxiAPI.uploadAttachment;
+    const origReader = Object.getOwnPropertyDescriptor(globalThis, "FileReader");
+    const origWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    let owner: string | undefined;
+    globalThis.fetch = async () => new Response("pdf", { headers: { "Content-Type": "application/pdf" } });
+    hoxiAPI.uploadAttachment = async (input) => {
+      owner = input.sessionID;
+      return { id: "att_target", url: "/api/hoxi/attachments/att_target/content", filename: input.filename, mime: input.mime, size: 3, kind: "pdf" };
+    };
+    Object.defineProperty(globalThis, "FileReader", { configurable: true, value: class {
+      result = "data:application/pdf;base64,cGRm";
+      onload?: () => void;
+      readAsDataURL() { this.onload?.(); }
+    } });
+    Object.defineProperty(globalThis, "window", { configurable: true, value: { location: { origin: "http://localhost" } } });
+    try {
+      recordDomSelectionClipboardCopy(new Event("copy"), {
+        text: "pdf", sourceSessionID: "ses_pdf_source", sourceDirectory: "/repo",
+        attachments: [{ url: "/api/hoxi/attachments/att_source/content", filename: "spec.pdf", mime: "application/pdf" }],
+      });
+      const attach = createImageAttachments(() => "ses_pdf_target", () => "/repo");
+      attach.handleClipboardPaste(makePasteEvent({ plainText: "pdf" }).ev);
+      await flushMicrotasks();
+      assertEqual(owner, "ses_pdf_target");
+      assertEqual(attach.images()[0]?.dataUrl, "/api/hoxi/attachments/att_target/content");
+    } finally {
+      globalThis.fetch = origFetch;
+      hoxiAPI.uploadAttachment = origUpload;
+      if (origReader) Object.defineProperty(globalThis, "FileReader", origReader);
+      else Reflect.deleteProperty(globalThis, "FileReader");
+      if (origWindow) Object.defineProperty(globalThis, "window", origWindow);
+      else Reflect.deleteProperty(globalThis, "window");
+      clearMessageClipboard();
+    }
+  });
+
+  it("stages only to the session worktree and discards downloads after switching drafts", async () => {
+    const origFetch = globalThis.fetch;
+    const origNav = globalThis.navigator;
+    const prev = { rootDir: workspace.rootDir, sessions: workspace.sessions, activeSessionID: workspace.activeSessionID };
+    const sid = "ses_paste_worktree";
+    const worktree = "/repo-b/worktree-b";
+    const staged: string[] = [];
+    let nativeDir: string | null = null;
+    let resolveDownload!: (r: Response) => void;
+    globalThis.fetch = async (input) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname.endsWith("/stage")) {
+        staged.push(url.searchParams.get("directory") || "");
+        return Response.json({ ok: true, path: "inputs/video.mp4" });
+      }
+      if (url.pathname.endsWith("/clipboard/images")) {
+        nativeDir = url.searchParams.get("directory");
+        return Response.json({ images: [], staged: [] });
+      }
+      return new Promise<Response>((resolve) => { resolveDownload = resolve; });
+    };
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true, value: { clipboard: { writeText: async () => {} } },
+    });
+    setWorkspace({ rootDir: "/repo-b", activeSessionID: sid, sessions: [...prev.sessions, {
+      id: sid, title: "test", directory: worktree, time: { created: 1, updated: 1 },
+    }] });
+    const attach = createImageAttachments(() => workspace.activeSessionID, () => activeDirectory() ?? "");
+    try {
+      attach.handleClipboardPaste(makePasteEvent({ plainText: "finder.mp4" }).ev);
+      await flushMicrotasks();
+      assertEqual(nativeDir, worktree);
+      await copyMessageToClipboard({ text: "video", sourceSessionID: "ses_src", attachments: [{
+        url: "/api/hoxi/file/content?path=inputs%2Fvideo.mp4&directory=%2Frepo-b&raw=1",
+        filename: "video.mp4", mime: "video/mp4",
+      }] });
+      for (const switchDraft of [false, true]) {
+        attach.handleClipboardPaste(makePasteEvent({ plainText: "video" }).ev);
+        assertEqual(attach.pendingCount(), 1);
+        if (switchDraft) setWorkspace({ activeSessionID: null, rootDir: "/repo-c" });
+        resolveDownload(new Response("clip", { headers: { "Content-Type": "video/mp4" } }));
+        await flushMicrotasks();
+        assertEqual(attach.pendingCount(), 0);
+        assertEqual(staged.length, 1);
+        assertEqual(staged[0], worktree);
+        assertEqual(attach.images().length, switchDraft ? 0 : 1);
+        attach.clearImages();
+      }
+    } finally {
+      globalThis.fetch = origFetch;
+      Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+      setWorkspace(prev);
       clearMessageClipboard();
     }
   });

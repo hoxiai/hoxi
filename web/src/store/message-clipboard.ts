@@ -627,13 +627,16 @@ export function matchMessageClipboardOnPaste(params: {
   const entry = currentEntry;
   if (!entry || entry.attachments.length === 0) return null;
 
+  // A screenshot shortcut or another app can replace the pasteboard without
+  // firing blur/copy. File bytes on the paste event take priority over a cache
+  // whose identity we cannot verify, even when text/plain is empty.
+  if (params.hasClipboardFiles) {
+    clearMessageClipboard();
+    return null;
+  }
   const normalizedPlain = normalizeLineEndings(params.plainText || "");
 
   if (entry.osMode === "text") {
-    if (params.hasClipboardFiles) {
-      clearMessageClipboard();
-      return null;
-    }
     if (normalizedPlain !== entry.clipboardText && normalizedPlain.trim() !== entry.clipboardText.trim()) {
       clearMessageClipboard();
       return null;
@@ -677,7 +680,7 @@ export function matchMessageClipboardOnPaste(params: {
   }
 
   // osMode === "none" (e.g. clipboard write blocked or pure-attachment selection)
-  if (entry.windowBlurredAfterCopy || params.hasClipboardFiles) {
+  if (entry.windowBlurredAfterCopy) {
     clearMessageClipboard();
     return null;
   }

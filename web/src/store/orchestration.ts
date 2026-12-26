@@ -30,9 +30,10 @@ import {
   type SubtaskSpawnScope,
 } from "./orchestration-scope";
 import { isOrchestratorModel, peekOrchestratorConcreteModel } from "./orchestrator-mode";
+import { removeQueuedPrompt, restoreQueuedPromptAt } from "./prompt-queue";
 import { resolveSessionModelForConvoy } from "./session-ai";
 import { isSessionDeleted, sessionDirectory } from "./session-query";
-import { workspace } from "./workspace-state";
+import { workspace, type QueuedPromptItem } from "./workspace-state";
 
 export type {
   ConvoyAppendTasksRequest, ConvoyDraftRequest, ConvoyFinalizeStatus, ConvoyPlan, ConvoyPlanRequest,
@@ -400,6 +401,32 @@ export async function appendConvoyPlanTasks(
     recordForOwner: true,
     mutation: () => apiAppendConvoyPlanTasks(planID, request),
   });
+}
+
+// Convoy TaskSpec carries text and a delegated agent, not prompt attachments,
+// skills, forwarding scope or turn-only system instructions. Keep those queued.
+export function canSpawnQueuedSubtask(item: QueuedPromptItem): boolean {
+  return Boolean(item.text.trim()) && !item.forward && !item.attachments.length &&
+    !item.skillSelection && !item.system;
+}
+
+export async function spawnQueuedSubtask(sessionID: string, itemID: string): Promise<void> {
+  const queue = workspace.queuedPromptsBySession[sessionID] ?? [];
+  const index = queue.findIndex((item) => item.id === itemID);
+  const item = queue[index];
+  if (!item || item.sessionID !== sessionID || !canSpawnQueuedSubtask(item) || isSessionDeleted(sessionID)) return;
+  const directory = sessionDirectory(sessionID);
+  if (!directory) return;
+
+  // Removing the last item disposes the Solid <Show> that initiated the action.
+  // Neither submission nor rollback may read its accessor or the active session.
+  removeQueuedPrompt(sessionID, itemID);
+  try {
+    await spawnBackgroundSubtask(item.text, sessionID, directory, item.subagent);
+  } catch (err) {
+    restoreQueuedPromptAt(sessionID, item, index);
+    throw err;
+  }
 }
 
 export async function spawnBackgroundSubtask(

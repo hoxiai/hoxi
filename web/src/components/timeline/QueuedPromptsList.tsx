@@ -3,6 +3,7 @@ import { createMemo, For, Show } from "solid-js";
 import { ArrowUp, Clock, CornerDownRight, Pencil, Sparkles, Trash2, Workflow } from "lucide-solid";
 import {
   canAppendInTurn,
+  canSpawnQueuedSubtask,
   canSteerSession,
   editQueuedPrompt,
   isSessionBusy,
@@ -13,10 +14,9 @@ import {
   parseHoxiContextPrompt,
   type QueuedPromptItem,
   removeQueuedPrompt,
-  restoreQueuedPromptAt,
   sendQueuedPromptNow,
   sessionDirectory,
-  spawnBackgroundSubtask,
+  spawnQueuedSubtask,
   validForwardScope,
   workspace,
 } from "../../store/workspace";
@@ -243,20 +243,11 @@ export default function QueuedPromptsList(props: {
                     </ActionIconButton>
                   </Show>
 
-                  <Show when={!item.forward && isSessionBusy(sid()) && Boolean(item.text?.trim())}>
+                  <Show when={canSpawnQueuedSubtask(item) && isSessionBusy(sid()) && sessionDirectory(sid())}>
                     <ActionIconButton
                       label={t("timeline.queueRunAsSubtask")}
                       onClick={() => {
-                        const list = workspace.queuedPromptsBySession[sid()] ?? [];
-                        const idx = list.findIndex((q) => q.id === item.id);
-                        removeQueuedPrompt(sid(), item.id);
-                        void spawnBackgroundSubtask(
-                          item.text,
-                          sid(),
-                          sessionDirectory(sid()) || workspace.rootDir,
-                          item.subagent
-                        ).catch((err) => {
-                          restoreQueuedPromptAt(sid(), item, idx >= 0 ? idx : 0);
+                        void spawnQueuedSubtask(sid(), item.id).catch((err) => {
                           console.error("spawn subtask from queue failed:", err);
                         });
                       }}

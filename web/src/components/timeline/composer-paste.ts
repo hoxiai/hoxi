@@ -7,6 +7,7 @@ import type { Accessor } from "solid-js";
 import { t } from "../../i18n";
 import {
   fetchClipboardAttachmentFile,
+  isSessionDeleted,
   matchMessageClipboardOnPaste,
   normalizeFolderPath,
   readNativeClipboardAttachments,
@@ -131,10 +132,9 @@ export function createComposerPasteHandler(params: ComposerPasteCoordinatorParam
 
   const rematerializeAttachment = (
     att: MessageClipboardAttachment,
-    kind: AttachmentKind,
-    normMime: string,
     originKey: string,
-    originEpoch: number
+    originEpoch: number,
+    isCurrent: () => boolean
   ) => {
     params.adjustPendingCount(1);
     let released = false;
@@ -146,7 +146,7 @@ export function createComposerPasteHandler(params: ComposerPasteCoordinatorParam
     void fetchClipboardAttachmentFile(att)
       .then((file) => {
         releasePending();
-        if (originEpoch !== getDraftEpoch(originKey)) return;
+        if (!isCurrent()) return;
         if (params.shouldStageFileToWorkspace(file) && params.hasStageDirectory()) {
           void params.stageFileToWorkspace(file, originKey, originEpoch);
           return;
@@ -155,8 +155,7 @@ export function createComposerPasteHandler(params: ComposerPasteCoordinatorParam
       })
       .catch(() => {
         releasePending();
-        if (originEpoch !== getDraftEpoch(originKey)) return;
-        commitDirectAttachment(att, kind, normMime, originKey, originEpoch);
+        if (isCurrent()) params.setNotice(t("timeline.attachmentReadFailed", { name: att.filename }));
       })
       .finally(() => {
         releasePending();
@@ -166,7 +165,8 @@ export function createComposerPasteHandler(params: ComposerPasteCoordinatorParam
   const restoreCopiedAttachments = (
     attachments: MessageClipboardAttachment[],
     originKey: string,
-    originEpoch: number
+    originEpoch: number,
+    isCurrent: () => boolean
   ) => {
     if (attachments.length === 0) return;
     params.setNotice(null);
@@ -189,7 +189,7 @@ export function createComposerPasteHandler(params: ComposerPasteCoordinatorParam
 
       if (att.url.startsWith("data:")) {
         if ((kind === "video" || kind === "audio") && params.hasStageDirectory()) {
-          rematerializeAttachment(att, kind, normMime, originKey, originEpoch);
+          rematerializeAttachment(att, originKey, originEpoch, isCurrent);
         } else {
           params.addDataUrlImage(
             { filename: att.filename, mime: normMime, dataUrl: att.url, size: att.size },
@@ -207,36 +207,27 @@ export function createComposerPasteHandler(params: ComposerPasteCoordinatorParam
         const sameDir = Boolean(targetDir && srcDir && srcDir === targetDir);
         if (sameDir && (inInputs || (kind !== "video" && kind !== "audio"))) {
           commitDirectAttachment(att, kind, normMime, originKey, originEpoch);
-        } else if (params.hasStageDirectory() || kind !== "video") {
-          rematerializeAttachment(att, kind, normMime, originKey, originEpoch);
         } else {
-          commitDirectAttachment(att, kind, normMime, originKey, originEpoch);
+          rematerializeAttachment(att, originKey, originEpoch, isCurrent);
         }
         continue;
       }
 
       if (isGatewayAttachmentURL(att.url)) {
-        if (kind === "video") {
-          const sameSession = Boolean(
-            targetSessionID && att.sourceSessionID && targetSessionID === att.sourceSessionID
-          );
-          const sameDir =
-            !att.sourceDirectory ||
-            !targetDir ||
-            normalizeFolderPath(att.sourceDirectory) === targetDir;
-          if (sameSession && sameDir) {
-            commitDirectAttachment(att, kind, normMime, originKey, originEpoch);
-          } else {
-            rematerializeAttachment(att, kind, normMime, originKey, originEpoch);
-          }
-        } else {
+        // Gateway blobs are deleted with the source session. A different
+        // conversation needs its own bytes even for a PDF or an image.
+        const sameSession = targetSessionID && targetSessionID === att.sourceSessionID;
+        const sameDir = !att.sourceDirectory || normalizeFolderPath(att.sourceDirectory) === targetDir;
+        if (sameSession && sameDir) {
           commitDirectAttachment(att, kind, normMime, originKey, originEpoch);
+        } else {
+          rematerializeAttachment(att, originKey, originEpoch, isCurrent);
         }
         continue;
       }
 
       if (isRemoteURL(att.url)) {
-        rematerializeAttachment(att, kind, normMime, originKey, originEpoch);
+        rematerializeAttachment(att, originKey, originEpoch, isCurrent);
         continue;
       }
 
@@ -280,6 +271,11 @@ export function createComposerPasteHandler(params: ComposerPasteCoordinatorParam
   return (ev: ClipboardEvent, onFallbackText?: (text: string) => void): boolean => {
     const originKey = params.currentKey();
     const originEpoch = getDraftEpoch(originKey);
+    // Epochs change on reset/send, not on session switches or worktree changes.
+    const originDir = params.directory?.();
+    const originSession = params.sessionID?.();
+    const isCurrent = () => originKey === params.currentKey() && originEpoch === getDraftEpoch(originKey) &&
+      originDir === params.directory?.() && (!originSession || !isSessionDeleted(originSession));
     const items = Array.from(ev.clipboardData?.items ?? []);
     const itemFiles: File[] = [];
     const isAcceptedClipboardFile = (f: File) =>
@@ -306,10 +302,10 @@ export function createComposerPasteHandler(params: ComposerPasteCoordinatorParam
     // First check whether this paste matches a Hoxi message or attachment copy.
     const matched = matchMessageClipboardOnPaste({
       plainText,
-      hasClipboardFiles: itemFiles.length > 0,
+      hasClipboardFiles: items.some((item) => item.kind === "file") || Boolean(ev.clipboardData?.files?.length),
     });
     if (matched) {
-      restoreCopiedAttachments(matched.attachments, originKey, originEpoch);
+      restoreCopiedAttachments(matched.attachments, originKey, originEpoch, isCurrent);
       if (matched.suppressDefaultText) {
         ev.preventDefault();
         if (matched.insertText) {
@@ -342,10 +338,11 @@ export function createComposerPasteHandler(params: ComposerPasteCoordinatorParam
       };
       void readNativeClipboardAttachments({
         filesOnly: true,
-        directory: params.directory?.() || undefined,
+        directory: originDir || undefined,
       })
         .then((nativeRes) => {
           releasePending();
+          if (!isCurrent()) return;
           const added = applyNativeClipboardResult(nativeRes, originKey, originEpoch);
           if (added > 0) return;
           if (itemFiles.length > 0) {
@@ -356,6 +353,7 @@ export function createComposerPasteHandler(params: ComposerPasteCoordinatorParam
         })
         .catch(() => {
           releasePending();
+          if (!isCurrent()) return;
           if (itemFiles.length > 0) {
             for (const f of itemFiles) params.addFile(f, originKey, originEpoch);
           } else {
@@ -399,10 +397,10 @@ export function createComposerPasteHandler(params: ComposerPasteCoordinatorParam
       ev.preventDefault();
       params.adjustPendingCount(1);
       void readNativeClipboardAttachments({
-        directory: params.directory?.() || undefined,
+        directory: originDir || undefined,
       })
         .then((nativeRes) => {
-          applyNativeClipboardResult(nativeRes, originKey, originEpoch);
+          if (isCurrent()) applyNativeClipboardResult(nativeRes, originKey, originEpoch);
         })
         .catch(() => {})
         .finally(() => {

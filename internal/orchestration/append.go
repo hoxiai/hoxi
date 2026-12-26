@@ -210,7 +210,7 @@ func (s *Service) AppendTasks(id string, req AppendTasksRequest) (Plan, error) {
 	}
 	cappedConcurrency := s.capConcurrency(probeReq, planIsolated)
 
-	s.mu.Lock()
+	s.lockPlanUpdates(id)
 	run = s.plans[id]
 	if run == nil {
 		s.mu.Unlock()
@@ -272,15 +272,9 @@ func (s *Service) AppendTasks(id string, req AppendTasksRequest) (Plan, error) {
 		return Plan{}, err
 	}
 
-	prevPlan := clonePlan(run.plan)
-	prevEpoch := run.epoch
-	prevCancel := run.cancel
-	prevWake := run.wakeCh
-	reopenFromFinalize := terminal(run.plan.Status)
-
-	now := time.Now().UnixMilli()
+	plan := clonePlan(run.plan)
 	for _, task := range finalNew {
-		run.plan.Tasks = append(run.plan.Tasks, TaskState{
+		plan.Tasks = append(plan.Tasks, TaskState{
 			ID:           task.ID,
 			Title:        task.Title,
 			Agent:        task.Agent,
@@ -292,61 +286,69 @@ func (s *Service) AppendTasks(id string, req AppendTasksRequest) (Plan, error) {
 			Status:       StatusQueued,
 		})
 	}
-	if req.Concurrency > run.plan.Concurrency && cappedConcurrency > run.plan.Concurrency {
-		run.plan.Concurrency = cappedConcurrency
+	if req.Concurrency > plan.Concurrency && cappedConcurrency > plan.Concurrency {
+		plan.Concurrency = cappedConcurrency
 	}
-	run.plan.UpdatedAt = now
+	return s.commitPlanChangeLocked(run, plan, terminal(plan.Status))
+}
 
-	var (
-		reopenCtx    context.Context
-		reopenCancel context.CancelFunc
-		reopenReq    PlanRequest
-		reopenEpoch  int64
-		wakeCh       chan struct{}
-	)
-	if reopenFromFinalize {
-		run.plan.Status = StatusRunning
-		run.plan.Error = ""
-		run.plan.FinalizeStatus = FinalizeNone
-		run.plan.FinalizeError = ""
-		run.plan.MergeError = ""
-		run.epoch++
-		run.plan.Epoch = run.epoch
-		reopenEpoch = run.epoch
-		reopenCtx, reopenCancel = context.WithCancel(context.Background())
-		run.cancel = reopenCancel
-		run.wakeCh = make(chan struct{}, 1)
-		reopenReq = planRequestFromPlan(run.plan)
-	} else {
-		wakeCh = ensureWakeChLocked(run)
+// commitPlanChangeLocked takes ownership of a detached candidate and releases
+// Service.mu on every return. No worker can observe a task before it is durable,
+// and a failed save never rolls back another writer's task/cancellation state.
+func (s *Service) commitPlanChangeLocked(run *planRun, plan Plan, reopen bool) (Plan, error) {
+	if s.closed || run.plan.RestartPending || (run.dispatchEpoch != 0 && run.dispatchEpoch == run.epoch) {
+		s.mu.Unlock()
+		return Plan{}, ErrPlanStopping
 	}
-	snap := snapshotLocked(run)
-	plan := clonePlan(run.plan)
+	if reopen {
+		plan.Status = StatusRunning
+		plan.Error = ""
+		plan.FinalizeStatus = FinalizeNone
+		plan.FinalizeError = ""
+		plan.FinalizedAt = 0
+		plan.MergeError = ""
+		plan.Epoch = run.epoch + 1
+	}
+	plan.UpdatedAt = time.Now().UnixMilli()
+	run.commitDone = make(chan struct{})
+	run.seq++
+	snap := planSnapshot{plan: plan, seq: run.seq}
+	s.bg.Add(1)
+	defer s.bg.Done()
 	s.mu.Unlock()
 
-	if err := s.persist(snap); err != nil {
-		if reopenCancel != nil {
-			reopenCancel()
-		}
-		s.mu.Lock()
-		if run.epoch == snap.plan.Epoch {
-			run.plan = prevPlan
-			run.epoch = prevEpoch
-			run.cancel = prevCancel
-			run.wakeCh = prevWake
-		}
+	err := s.persist(snap)
+	s.mu.Lock()
+	close(run.commitDone)
+	run.commitDone = nil
+	if err != nil {
 		s.mu.Unlock()
 		return Plan{}, fmt.Errorf("could not persist orchestration plan: %w", err)
 	}
-
-	if reopenFromFinalize {
+	// An already admitted save can finish during Close. Publish what is on
+	// disk, but don't create a new scheduler after shutdown has cancelled it.
+	run.plan = clonePlan(plan)
+	run.epoch = plan.Epoch
+	if s.closed {
+		s.mu.Unlock()
+		return plan, nil
+	}
+	if reopen {
+		prevCancel := run.cancel
+		ctx, cancel := context.WithCancel(context.Background())
+		run.cancel = cancel
+		run.wakeCh = make(chan struct{}, 1)
+		s.mu.Unlock()
 		if prevCancel != nil {
 			prevCancel()
 		}
-		s.notifyPlan(snap.plan)
-		s.spawn(func() { s.run(reopenCtx, id, reopenReq, reopenEpoch) })
+		request := planRequestFromPlan(plan)
+		s.notifyPlan(clonePlan(plan))
+		s.spawn(func() { s.run(ctx, plan.ID, request, plan.Epoch) })
 	} else {
-		s.notifyPlan(snap.plan)
+		wakeCh := ensureWakeChLocked(run)
+		s.mu.Unlock()
+		s.notifyPlan(clonePlan(plan))
 		signalWakeCh(wakeCh)
 	}
 	return plan, nil

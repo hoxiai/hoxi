@@ -2,6 +2,8 @@ import { hoxiAPI } from "../services/api";
 import {
   appendTaskToRunningSession,
   canAppendInTurn,
+  canSpawnQueuedSubtask,
+  enqueueSessionPrompt,
   findAppendableSessionConvoyPlan,
   forgetPromptQueueState,
   forgetSessionConvoyPlans,
@@ -9,8 +11,10 @@ import {
   recordSessionConvoyPlan,
   setWorkspace,
   spawnBackgroundSubtask,
+  spawnQueuedSubtask,
   workspace,
   type ConvoyPlan,
+  type ConvoyPlanRequest,
 } from "../store/workspace";
 import { assertDeepEqual, assertEqual, assertTrue, describe, it } from "./test-harness";
 
@@ -35,6 +39,68 @@ function makePlan(overrides: Partial<ConvoyPlan> = {}): ConvoyPlan {
 }
 
 describe("In-task non-interrupting task append & dynamic Convoy reuse", () => {
+  it("submits the last queue item once and restores only its original queue on late failure", async () => {
+    const sid = "ses_queue_origin";
+    const other = "ses_queue_other";
+    const originalFetch = globalThis.fetch;
+    const prev = { sessions: workspace.sessions, activeSessionID: workspace.activeSessionID };
+    setWorkspace({ activeSessionID: sid, sessions: [...prev.sessions, {
+      id: sid, title: "origin", directory: "/worktree", time: { created: 1, updated: 1 },
+    }] });
+    const requests: ConvoyPlanRequest[] = [];
+    let respond!: (response: Response) => void;
+    globalThis.fetch = async (_, init) => {
+      requests.push(JSON.parse(String(init?.body)));
+      return new Promise<Response>((resolve) => { respond = resolve; });
+    };
+    try {
+      const item = enqueueSessionPrompt(sid, "review", { subagent: "review" });
+      const submission = spawnQueuedSubtask(sid, item.id);
+      assertEqual(workspace.queuedPromptsBySession[sid]?.length, 0);
+      await spawnQueuedSubtask(sid, item.id);
+      assertEqual(requests.length, 1);
+      assertEqual(requests[0].parentSessionID, sid);
+      assertEqual(requests[0].directory, "/worktree");
+      assertEqual(requests[0].tasks[0].agent, "review");
+      const next = enqueueSessionPrompt(sid, "later");
+      setWorkspace("activeSessionID", other);
+      respond(Response.json({ error: "failed" }, { status: 400 }));
+      const failed = await submission.then(() => false, () => true);
+      assertTrue(failed);
+      assertDeepEqual(workspace.queuedPromptsBySession[sid].map((q) => q.id), [item.id, next.id]);
+      assertEqual(workspace.queuedPromptsBySession[other]?.length ?? 0, 0);
+      const retry = spawnQueuedSubtask(sid, item.id);
+      respond(Response.json(makePlan({ id: "plan_queue_origin", parentSessionID: sid })));
+      await retry;
+      assertDeepEqual(workspace.queuedPromptsBySession[sid].map((q) => q.id), [next.id]);
+    } finally {
+      globalThis.fetch = originalFetch;
+      forgetSessionConvoyPlans(sid);
+      forgetPromptQueueState([sid, other]);
+      setWorkspace("queuedPromptsBySession", sid, []);
+      setWorkspace(prev);
+    }
+  });
+
+  it("keeps prompts with non-transferable inputs in the queue", async () => {
+    const sid = "ses_queue_rich";
+    const items = [
+      enqueueSessionPrompt(sid, "see diagram", { attachments: [{ type: "file", mime: "image/png", url: "diagram.png" }] }),
+      enqueueSessionPrompt(sid, "use skill", { skillSelection: { key: "review", name: "review" } }),
+      enqueueSessionPrompt(sid, "follow instructions", { system: "turn only" }),
+    ];
+    try {
+      for (const item of items) {
+        assertEqual(canSpawnQueuedSubtask(item), false);
+        await spawnQueuedSubtask(sid, item.id);
+      }
+      assertDeepEqual(workspace.queuedPromptsBySession[sid].map((q) => q.id), items.map((q) => q.id));
+    } finally {
+      forgetPromptQueueState([sid]);
+      setWorkspace("queuedPromptsBySession", sid, []);
+    }
+  });
+
   it("classifies Convoy plan appendability accurately", () => {
     assertEqual(isConvoyPlanAppendable(makePlan({ status: "running" })), true);
     assertEqual(

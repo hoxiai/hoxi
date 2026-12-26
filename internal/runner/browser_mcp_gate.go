@@ -85,11 +85,12 @@ func (s *Service) resolveBrowserMCPEntry(rec SessionRecord, mode, messageID stri
 	if resolved, ok := s.effectiveSessionRecord(rec.ID); ok {
 		applyEffectiveSessionPolicy(&effRec, resolved)
 	}
-	// Omit the MCP server entirely only when all hoxi_browser actions (including
-	// read-only snapshot) are disabled by session policy; hoxi_browser:write keeps
-	// read-only observations available while blocking mutating actions.
-	if _, denied := sessionDeniedToolReason(effRec, BuiltInBrowserMCPToolName, map[string]interface{}{"action": "snapshot"}); denied {
-		return nil, noop
+	// Action-specific rules (including :snapshot and :write) are checked at
+	// invocation time. No individual action represents the entire server.
+	for _, rule := range effRec.DeniedTools {
+		if strings.EqualFold(strings.TrimSpace(rule), BuiltInBrowserMCPToolName) {
+			return nil, noop
+		}
 	}
 	entry, revoke := provider(effRec, effMode, messageID)
 	if len(entry) == 0 {
@@ -452,6 +453,14 @@ func (s *Service) GateBrowserMCPAction(
 	if reason, denied := sessionDeniedToolReason(effRec, BuiltInBrowserMCPToolName, args); denied {
 		return fmt.Errorf("%s", reason)
 	}
+	// Non-hook CLIs may produce no stdout tool event. Record the call before
+	// either the one-shot ticket or the direct approval path can allow execution.
+	messageID = strings.TrimSpace(messageID)
+	s.mu.Lock()
+	if ap := s.procs[sid]; ap != nil && messageID != "" && ap.cliMessageID == messageID {
+		ap.browserMCPSeen.Store(true)
+	}
+	s.mu.Unlock()
 	if digest, dOK := canonicalBrowserActionDigest(args); dOK && s.gate.consumeBrowserMCPTicket(sid, digest) {
 		return nil
 	}
@@ -462,7 +471,7 @@ func (s *Service) GateBrowserMCPAction(
 	cred := hookCredential{
 		runtime:   firstNonEmptyStr(strings.TrimSpace(runtimeName), strings.TrimSpace(effRec.Runtime)),
 		sessionID: sid,
-		messageID: strings.TrimSpace(messageID),
+		messageID: messageID,
 	}
 	encodedArgs, _ := json.Marshal(args)
 	if ok, doomReason := s.gateDoomLoopKeyed(req, cred, sid, BuiltInBrowserMCPToolName, encodedArgs, ""); !ok {

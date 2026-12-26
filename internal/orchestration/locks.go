@@ -9,6 +9,31 @@ import (
 	"sync"
 )
 
+// lockPlanUpdates returns with Service.mu held. Append and retry save a private
+// candidate outside that lock. Wait only for the affected plan, then re-read it
+// under the lock. An empty id is reserved for cross-plan lifecycle operations.
+func (s *Service) lockPlanUpdates(id string) {
+	for {
+		s.mu.Lock()
+		var pending chan struct{}
+		if id == "" {
+			for _, run := range s.plans {
+				if run != nil && run.commitDone != nil {
+					pending = run.commitDone
+					break
+				}
+			}
+		} else if run := s.plans[id]; run != nil {
+			pending = run.commitDone
+		}
+		if pending == nil {
+			return
+		}
+		s.mu.Unlock()
+		<-pending
+	}
+}
+
 // sharedDirLocks serializes conflicting keys (exact match or overlapping
 // parent/nested absolute directories) while honoring caller cancellation.
 type sharedDirLocks struct {

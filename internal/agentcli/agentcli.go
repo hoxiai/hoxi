@@ -434,8 +434,14 @@ func AgySupportsNoServerFlag(binPath string) bool {
 	cmd := subproc.CommandContext(ctx, binPath, "--help")
 	cmd.Env = WithUserBinPath(minimalAgyProbeEnv(os.Environ()))
 	cmd.WaitDelay = 500 * time.Millisecond
-	out, _ := cmd.CombinedOutput()
+	out, probeErr := cmd.CombinedOutput()
 	supported := agyHelpSupportsNoServer(string(out))
+	// A timeout, launch error or empty response tells us nothing about older
+	// binaries. Some CLIs print valid help on a non-zero exit, so still honor
+	// an advertised flag for this invocation without caching a failed probe.
+	if probeErr != nil || ctx.Err() != nil || len(bytes.TrimSpace(out)) == 0 {
+		return supported
+	}
 
 	agyNoServerMu.Lock()
 	if len(agyNoServerCache) >= 32 {

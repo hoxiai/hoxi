@@ -18,6 +18,7 @@ type activeProcess struct {
 	cliMessageID     string
 	cliRequestID     string
 	hookObserved     atomic.Bool
+	browserMCPSeen   atomic.Bool    // Prevent CLI prompt replay without claiming an agy hook ran.
 	agyHookDecisions map[int]string // stepIdx -> last parent PreToolUse decision (bounded; released with activeProcess)
 	sessionID        string
 	runtime          string

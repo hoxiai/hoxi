@@ -266,6 +266,118 @@ func TestAppendTasksReopensFinalizePendingWithoutDoubleFinalize(t *testing.T) {
 	}
 }
 
+type dispatchBarrierSessions struct {
+	*appendTestSessions
+	started chan struct{}
+	resume  chan struct{}
+}
+
+func (f *dispatchBarrierSessions) DispatchIfIdle(ctx context.Context, id, prompt string, req PlanRequest) (bool, error) {
+	close(f.started)
+	select {
+	case <-f.resume:
+		return f.appendTestSessions.DispatchIfIdle(ctx, id, prompt, req)
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+}
+
+func TestAppendTasksCannotReopenDuringParentDispatch(t *testing.T) {
+	fake := &dispatchBarrierSessions{newAppendTestSessions(false), make(chan struct{}), make(chan struct{})}
+	svc := NewService(fake)
+	defer svc.Close(time.Second)
+	plan, err := svc.Create(PlanRequest{Directory: t.TempDir(), ParentSessionID: "ses_parent", Tasks: []TaskSpec{{ID: "a", Prompt: "first"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-fake.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("wrap-up dispatch did not start")
+	}
+	if _, err := svc.AppendTasks(plan.ID, AppendTasksRequest{Tasks: []TaskSpec{{ID: "b", Prompt: "late"}}}); !errors.Is(err, ErrPlanStopping) {
+		t.Fatalf("expected conflict while dispatch was in flight, got %v", err)
+	}
+	close(fake.resume)
+	svc.WaitIdle()
+	final, _ := svc.Get(plan.ID)
+	if final.FinalizeStatus != FinalizeDispatched || len(fake.dispatchedList()) != 1 || len(final.Tasks) != 1 {
+		t.Fatalf("unexpected final plan: %+v", final)
+	}
+}
+
+func TestAppendTasksFailedSavePreservesConcurrentChanges(t *testing.T) {
+	for _, action := range []string{"complete", "cancel"} {
+		t.Run(action, func(t *testing.T) {
+			dir := t.TempDir()
+			// A file in place of a directory forces an atomic save failure after
+			// the store lock is released, even when tests run as root.
+			badDir := filepath.Join(dir, "not-a-directory")
+			if err := os.WriteFile(badDir, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			store := NewStore(badDir)
+			svc := NewService(newAppendTestSessions(true), WithStore(store))
+			defer svc.Close(time.Second)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			const id = "plan_failed_append"
+			run := &planRun{epoch: 1, cancel: cancel, plan: Plan{
+				ID: id, Directory: dir, Epoch: 1, Status: StatusRunning, Concurrency: 1,
+				Tasks: []TaskState{{ID: "a", Prompt: "original", Status: StatusRunning}},
+			}}
+			svc.plans[id] = run
+			store.mu.Lock()
+			appendDone := make(chan error, 1)
+			go func() {
+				_, err := svc.AppendTasks(id, AppendTasksRequest{Tasks: []TaskSpec{{ID: "b", Prompt: "new"}}})
+				appendDone <- err
+			}()
+			deadline := time.Now().Add(3 * time.Second)
+			for {
+				svc.mu.Lock()
+				saving := run.seq > 0
+				svc.mu.Unlock()
+				if saving {
+					break
+				}
+				if time.Now().After(deadline) {
+					store.mu.Unlock()
+					t.Fatal("append never reached persistence")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if pending, _ := svc.Get(id); len(pending.Tasks) != 1 {
+				t.Error("uncommitted task visible while save is blocked")
+			}
+			changed := make(chan struct{})
+			go func() {
+				defer close(changed)
+				if action == "cancel" {
+					_, _ = svc.Cancel(id)
+				} else {
+					svc.completeTask(id, 1, "a", "ses_a", "finished", nil)
+				}
+			}()
+			store.mu.Unlock()
+			if err := <-appendDone; err == nil || !strings.Contains(err.Error(), "persist") {
+				t.Fatalf("expected failed append, got %v", err)
+			}
+			<-changed
+			plan, _ := svc.Get(id)
+			if len(plan.Tasks) != 1 || plan.Tasks[0].ID != "a" {
+				t.Fatalf("failed append leaked into plan: %+v", plan)
+			}
+			if action == "cancel" && (plan.Status != StatusCancelled || ctx.Err() == nil) {
+				t.Fatalf("lost cancellation: %+v", plan)
+			}
+			if action == "complete" && (plan.Tasks[0].Status != StatusSucceeded || plan.Tasks[0].Summary != "finished") {
+				t.Fatalf("lost completion: %+v", plan)
+			}
+		})
+	}
+}
+
 func TestAppendTasksValidationAndConflicts(t *testing.T) {
 	dir := t.TempDir()
 	nestedDir := filepath.Join(dir, "nested-repo")

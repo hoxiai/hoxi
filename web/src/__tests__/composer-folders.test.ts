@@ -319,12 +319,12 @@ describe("composer folder references and drop coordination", () => {
       });
 
       const folderRefs = createFolderReferences(
-        () => "ses_drop",
+        () => "ses_native_folder_drop",
         () => workspace.rootDir,
         { onNotice: (msg) => attach.setNotice(msg) }
       );
       const attach = createImageAttachments(
-        () => "ses_drop",
+        () => "ses_native_folder_drop",
         () => workspace.rootDir,
         { folderRefs }
       );

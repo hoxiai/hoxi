@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hoxiai/hoxi/internal/testutil/execstub"
 )
 
 func TestPrepareSessionMCPMountsBuiltInBrowserForExternalCLIsOnly(t *testing.T) {
@@ -111,6 +113,81 @@ func TestPrepareSessionMCPMountsBuiltInBrowserForExternalCLIsOnly(t *testing.T) 
 	defer cleanup()
 	if len(mcpArgs) == 0 || !svc.hasActiveBrowserMCP(roRec.ID) {
 		t.Fatalf("expected hoxi_browser:write session to still mount browser MCP for read-only actions")
+	}
+
+	// A single disabled action must not hide unrelated actions from the CLI.
+	rec := SessionRecord{ID: "ses_no_snapshot", Runtime: string(RuntimeCodex), WorktreePath: ws, DeniedTools: []string{"hoxi_browser:snapshot"}}
+	if err := svc.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	entry, revoke := svc.resolveBrowserMCPEntry(rec, "build", "msg_snap")
+	defer revoke()
+	if len(entry) == 0 {
+		t.Fatal("snapshot-only denial suppressed the whole MCP server")
+	}
+	if err := svc.GateBrowserMCPAction(t.Context(), rec.ID, rec.Runtime, "build", "msg_snap", json.RawMessage(`{"action":"snapshot"}`)); err == nil {
+		t.Fatal("snapshot must still be denied")
+	}
+	if err := svc.GateBrowserMCPAction(t.Context(), rec.ID, rec.Runtime, "build", "msg_snap", json.RawMessage(`{"action":"screenshot"}`)); err != nil {
+		t.Fatalf("screenshot should remain available: %v", err)
+	}
+}
+
+func TestCodexBrowserMCPRetryResumesWithoutReplaying(t *testing.T) {
+	for _, sameTurn := range []bool{true, false} {
+		messageID := "msg_current"
+		if !sameTurn {
+			messageID = "msg_earlier"
+		}
+		t.Run(messageID, func(t *testing.T) {
+			t.Setenv("HOXI_HOME", t.TempDir())
+			ws := t.TempDir()
+			svc := NewService(ws, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+			defer svc.CloseAll()
+			svc.turnRetryDelays = []time.Duration{time.Millisecond}
+			rec := SessionRecord{ID: "ses_browser_retry", Runtime: string(RuntimeCodex), ProjectDir: ws, WorktreePath: ws, Mode: "build"}
+			if err := svc.store.Put(rec); err != nil {
+				t.Fatal(err)
+			}
+			// The first process exits after the MCP action, without any stdout tool event.
+			bin := execstub.Write(t, t.TempDir(), "codex", `
+if [ ! -f attempted ]; then
+  cat >/dev/null
+  : > attempted
+  echo '{"type":"thread.started","thread_id":"thread-browser"}'
+  while [ ! -f gate-done ]; do sleep 0.01; done
+  echo 'request failed: i/o timeout' >&2
+  exit 1
+fi
+echo "$@" > retry-args
+cat > retry-input
+echo '{"type":"turn.completed"}'
+`)
+			events, unsub := svc.Subscribe(rec.ID)
+			defer unsub()
+			user := MessageInfo{ID: "msg_user", SessionID: rec.ID, Role: "user"}
+			if err := svc.startTurnProcess(rec, bin, "build", "m", "", "original-prompt", user, nil, nil, "msg_current"); err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.GateBrowserMCPAction(t.Context(), rec.ID, rec.Runtime, "build", messageID, json.RawMessage(`{"action":"screenshot"}`)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(ws, "gate-done"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			waitForEvent(t, events, "session.idle")
+			args, err := os.ReadFile(filepath.Join(ws, "retry-args"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			input, err := os.ReadFile(filepath.Join(ws, "retry-input"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(args), "resume thread-browser") != sameTurn || strings.Contains(string(input), "original-prompt") == sameTurn {
+				t.Fatalf("wrong retry mode for %s: args=%q input=%q", messageID, args, input)
+			}
+		})
 	}
 }
 

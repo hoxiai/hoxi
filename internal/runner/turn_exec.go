@@ -242,7 +242,7 @@ func (s *Service) startTurnProcessWithMode(
 	go func() {
 		var terminalEvts []SSEEvent
 		replaySafe := emitUserTurn && !rec.Subagent
-		hasToolActivity := func() bool { return ap.hookObserved.Load() || tr.HasToolParts() }
+		hasToolActivity := func() bool { return ap.hookObserved.Load() || ap.browserMCPSeen.Load() || tr.HasToolParts() }
 		defer func() {
 			for _, id := range tr.ChildSessionIDs() {
 				s.setChildBusy(id, false)

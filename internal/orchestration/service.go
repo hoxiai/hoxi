@@ -69,6 +69,7 @@ type Service struct {
 	llm      llm.Client
 	mu       sync.Mutex
 	plans    map[string]*planRun
+	closed   bool
 	// sharedLocks serializes tasks of plans that share one working tree. Only
 	// isolated plans get per-task worktrees; without this, two convoys started
 	// on the same folder would edit the same files at the same time.
@@ -88,6 +89,10 @@ type planRun struct {
 	// seq advances on every persisted snapshot so out-of-order writes outside
 	// Service.mu cannot overwrite a newer state.
 	seq uint64
+	// Non-nil while admitting an append/retry. Readers see the last committed plan.
+	commitDone chan struct{}
+	// A wrap-up being submitted outside mu cannot be superseded by reopening.
+	dispatchEpoch int64
 	// merging guards manual and automatic worktree merges for this plan.
 	merging    bool
 	mergeToken uint64
@@ -290,7 +295,7 @@ func sortPlans(plans []Plan) {
 }
 
 func (s *Service) Cancel(id string) (Plan, error) {
-	s.mu.Lock()
+	s.lockPlanUpdates(id)
 	run := s.plans[id]
 	if run == nil {
 		s.mu.Unlock()
@@ -311,6 +316,7 @@ func (s *Service) Cancel(id string) (Plan, error) {
 		snap = snapshotLocked(run)
 	} else if run.plan.FinalizeStatus == FinalizePending {
 		run.plan.FinalizeStatus = FinalizeSkipped
+		run.plan.RestartPending = false
 		run.plan.UpdatedAt = time.Now().UnixMilli()
 		snap = snapshotLocked(run)
 	}
@@ -384,7 +390,7 @@ func (s *Service) Retry(id string) (Plan, error) {
 
 	cappedConcurrency := s.capConcurrency(probeReq, isolated)
 
-	s.mu.Lock()
+	s.lockPlanUpdates(id)
 	run = s.plans[id]
 	if run == nil {
 		s.mu.Unlock()
@@ -408,27 +414,10 @@ func (s *Service) Retry(id string) (Plan, error) {
 			return Plan{}, ErrPlanStopping
 		}
 	}
-	prevPlan := clonePlan(run.plan)
-	prevEpoch := run.epoch
-	prevCancel := run.cancel
-	request := PlanRequest{
-		Directory:       run.plan.Directory,
-		ParentSessionID: run.plan.ParentSessionID,
-		Title:           run.plan.Title,
-		Mode:            run.plan.Mode,
-		Model:           run.plan.Model,
-		Provider:        run.plan.Provider,
-		Concurrency:     cappedConcurrency,
-		AutoFinalize:    boolPtr(run.plan.AutoFinalize),
-		AutoMerge:       boolPtr(run.plan.AutoMerge),
-		Tasks:           make([]TaskSpec, 0, len(run.plan.Tasks)),
-	}
-	run.plan.Concurrency = cappedConcurrency
-	for i := range run.plan.Tasks {
-		task := &run.plan.Tasks[i]
-		request.Tasks = append(request.Tasks, TaskSpec{
-			ID: task.ID, Title: task.Title, Agent: task.Agent, WorkspaceDir: task.WorkspaceDir, Directory: task.Directory, TargetPaths: append([]string(nil), task.TargetPaths...), Prompt: task.Prompt, DependsOn: append([]string(nil), task.DependsOn...),
-		})
+	plan := clonePlan(run.plan)
+	plan.Concurrency = cappedConcurrency
+	for i := range plan.Tasks {
+		task := &plan.Tasks[i]
 		if task.Status == StatusSucceeded {
 			continue
 		}
@@ -440,41 +429,8 @@ func (s *Service) Retry(id string) (Plan, error) {
 		task.StartedAt = 0
 		task.EndedAt = 0
 	}
-	run.plan.Status = StatusRunning
-	run.plan.Error = ""
-	run.plan.MergedAt = 0
-	run.plan.MergeError = ""
-	run.plan.FinalizeStatus = FinalizeNone
-	run.plan.FinalizeError = ""
-	run.plan.FinalizedAt = 0
-	run.plan.UpdatedAt = time.Now().UnixMilli()
-	run.epoch++
-	run.plan.Epoch = run.epoch
-	epoch := run.epoch
-	ctx, cancel := context.WithCancel(context.Background())
-	run.cancel = cancel
-	run.wakeCh = make(chan struct{}, 1)
-	snap := snapshotLocked(run)
-	plan := clonePlan(run.plan)
-	s.mu.Unlock()
-
-	if err := s.persist(snap); err != nil {
-		cancel()
-		s.mu.Lock()
-		if run.epoch == epoch {
-			run.plan = prevPlan
-			run.epoch = prevEpoch
-			run.cancel = prevCancel
-		}
-		s.mu.Unlock()
-		return Plan{}, fmt.Errorf("could not persist orchestration plan: %w", err)
-	}
-	if prevCancel != nil {
-		prevCancel()
-	}
-	s.notifyPlan(snap.plan)
-	s.spawn(func() { s.run(ctx, id, request, epoch) })
-	return plan, nil
+	plan.MergedAt = 0
+	return s.commitPlanChangeLocked(run, plan, true)
 }
 
 func terminal(status string) bool {
@@ -496,9 +452,9 @@ func (s *Service) run(ctx context.Context, id string, request PlanRequest, epoch
 		if ctx.Err() != nil {
 			return
 		}
-		s.mu.Lock()
+		s.lockPlanUpdates(id)
 		run := s.plans[id]
-		if run == nil || run.epoch != epoch || run.plan.Status == StatusCancelled {
+		if run == nil || run.epoch != epoch || run.plan.Status == StatusCancelled || ctx.Err() != nil {
 			s.mu.Unlock()
 			return
 		}
@@ -639,7 +595,7 @@ func (s *Service) executeTask(ctx context.Context, planID string, index int, spe
 			return
 		}
 		sessionID = createdID
-		s.mu.Lock()
+		s.lockPlanUpdates(planID)
 		var snap planSnapshot
 		if run := s.plans[planID]; run != nil && run.epoch == epoch {
 			run.plan.Tasks[index].SessionID = sessionID
@@ -663,7 +619,7 @@ func (s *Service) executeTask(ctx context.Context, planID string, index int, spe
 			s.completeTask(planID, epoch, taskID, sessionID, "", fmt.Errorf("could not combine prerequisite changes: %w", err))
 			return
 		}
-		s.mu.Lock()
+		s.lockPlanUpdates(planID)
 		var mergedSnap planSnapshot
 		if run := s.plans[planID]; run != nil && run.epoch == epoch {
 			run.plan.Tasks[index].PrerequisitesMerged = true
@@ -684,7 +640,7 @@ func (s *Service) executeTask(ctx context.Context, planID string, index int, spe
 }
 
 func (s *Service) completeTask(planID string, epoch int64, taskID, sessionID, summary string, err error) {
-	s.mu.Lock()
+	s.lockPlanUpdates(planID)
 	run := s.plans[planID]
 	if run == nil || run.epoch != epoch {
 		s.mu.Unlock()

@@ -68,6 +68,10 @@ func (s *Service) restorePlan(plan Plan, now int64) *planRun {
 			plan.FinalizeError = interruptedError
 			plan.UpdatedAt = now
 			_ = s.store.SaveSeq(plan, 1)
+		} else if plan.RestartPending {
+			// A cancelled/skipped wrap-up has no scheduler left to resume.
+			plan.RestartPending = false
+			_ = s.store.SaveSeq(plan, 1)
 		}
 		return &planRun{plan: plan, epoch: epoch, seq: 1}
 	}
@@ -114,7 +118,7 @@ func (s *Service) PrepareForRestart() {
 	var snaps []planSnapshot
 	var cancels []context.CancelFunc
 
-	s.mu.Lock()
+	s.lockPlanUpdates("")
 	for _, run := range s.plans {
 		if run == nil {
 			continue
@@ -294,6 +298,7 @@ func (s *Service) Close(timeout time.Duration) {
 	}
 	var cancels []context.CancelFunc
 	s.mu.Lock()
+	s.closed = true
 	for _, run := range s.plans {
 		if run != nil && run.cancel != nil {
 			cancels = append(cancels, run.cancel)

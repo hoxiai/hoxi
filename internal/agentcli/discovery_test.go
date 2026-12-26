@@ -598,6 +598,24 @@ func TestStripInheritedAgySessionEnv(t *testing.T) {
 	}
 }
 
+func TestAgySupportsNoServerFlagRetriesFailedProbe(t *testing.T) {
+	dir := t.TempDir()
+	bin := execstub.Write(t, dir, "agy", `
+if [ ! -f "$0.ready" ]; then
+  : > "$0.ready"
+  echo 'temporary startup failure' >&2
+  exit 1
+fi
+echo '  --no-server  Run with an embedded language server' >&2
+`)
+	if AgySupportsNoServerFlag(bin) {
+		t.Fatal("a failed probe cannot establish --no-server support")
+	}
+	if !AgySupportsNoServerFlag(bin) {
+		t.Fatal("transient --help failure was cached as unsupported for the unchanged binary")
+	}
+}
+
 func TestAgySupportsNoServerFlag(t *testing.T) {
 	if !agyHelpSupportsNoServer("Usage of agy:\n  --no-server   Run with an embedded language server\n") {
 		t.Fatal("expected --no-server flag in help text to be detected")

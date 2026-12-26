@@ -4,6 +4,7 @@ import { t } from "../../i18n";
 import {
   createPromptHistory,
   errorMessageOf,
+  isSessionDeleted,
   stagePromptFile,
   uploadPromptAttachment,
 } from "../../store/workspace";
@@ -328,13 +329,15 @@ export function createImageAttachments(
   const [notice, setNotice] = createSignal<string | null>(null);
 
   const currentKey = () => composerDraftKey(sessionID?.(), directory?.());
+  const isValidTarget = (key: string, epoch: number) =>
+    epoch === getDraftEpoch(key) && (key.startsWith("__new__") || !isSessionDeleted(key));
 
   const commitAttachmentForTarget = (
     targetKey: string,
     targetEpoch: number,
     item: ImageItem
   ): boolean => {
-    if (targetEpoch !== getDraftEpoch(targetKey)) return false;
+    if (!isValidTarget(targetKey, targetEpoch)) return false;
     if (currentKey() !== targetKey) {
       const existing = sessionDrafts.get(targetKey) ?? {
         text: "",
@@ -433,6 +436,7 @@ export function createImageAttachments(
     targetKey = currentKey(),
     targetEpoch = getDraftEpoch(targetKey)
   ) => {
+    if (targetKey !== currentKey() || !isValidTarget(targetKey, targetEpoch)) return;
     if (images().length + pendingCount() >= MAX_ATTACHMENTS) {
       setNotice(t("timeline.attachmentLimitReached", { max: MAX_ATTACHMENTS }));
       return;
@@ -442,19 +446,24 @@ export function createImageAttachments(
       const targetDir = options?.resolveStageDirectory
         ? await options.resolveStageDirectory()
         : directory?.() || null;
-      if (!targetDir) {
-        setNotice("Workspace directory is not ready");
-        return;
-      }
-      // If resolveStageDirectory switched the active workspace on a new draft,
-      // re-anchor the target draft key so the staged item lands in the visible composer.
-      if (!sessionID?.()) {
+      if (!isValidTarget(targetKey, targetEpoch)) return;
+      // Only an explicit workspace resolver may move a new draft to its own
+      // resolved directory. Never adopt a different session or a reset draft.
+      if (targetKey !== currentKey()) {
+        if (!options?.resolveStageDirectory || !targetKey.startsWith("__new__") || !targetDir ||
+            sessionID?.() || composerDraftKey(null, targetDir) !== currentKey()) return;
         targetKey = currentKey();
         targetEpoch = getDraftEpoch(targetKey);
       }
+      if (!targetDir) {
+        setNotice(t("timeline.attachmentReadFailed", { name: file.name }));
+        return;
+      }
       const data = await stagePromptFile(targetDir, file);
       if (!data.ok || !data.path) {
-        setNotice(data.error || `Failed to stage ${file.name}`);
+        if (currentKey() === targetKey && isValidTarget(targetKey, targetEpoch)) {
+          setNotice(data.error || t("timeline.attachmentReadFailed", { name: file.name }));
+        }
         return;
       }
       const finalName = data.filename || file.name || "media.bin";
@@ -488,7 +497,9 @@ export function createImageAttachments(
         revokeBlobPreviewUrl(localPreviewUrl);
       }
     } catch (err) {
-      setNotice(errorMessageOf(err, "Stage failed"));
+      if (currentKey() === targetKey && isValidTarget(targetKey, targetEpoch)) {
+        setNotice(errorMessageOf(err, t("timeline.attachmentReadFailed", { name: file.name })));
+      }
     } finally {
       setPendingCount((n) => Math.max(0, n - 1));
     }

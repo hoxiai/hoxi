@@ -206,6 +206,42 @@ func TestCancelledPlanRestoresStoppingTasksAndAllowsRetry(t *testing.T) {
 	}
 }
 
+func TestSkippedFinalizeDoesNotStrandRetryAfterRestart(t *testing.T) {
+	for _, action := range []string{"cancel", "forget", "restore"} {
+		t.Run(action, func(t *testing.T) {
+			store := NewStore(t.TempDir())
+			plan := Plan{ID: "plan_skipped", Directory: t.TempDir(), ParentSessionID: "ses_parent",
+				Epoch: 1, Status: StatusFailed, AutoFinalize: true, FinalizeStatus: FinalizePending,
+				RestartPending: true, UpdatedAt: time.Now().UnixMilli(), Concurrency: 1,
+				Tasks: []TaskState{{ID: "a", Prompt: "retry", Status: StatusFailed}},
+			}
+			if action == "restore" {
+				plan.FinalizeStatus = FinalizeSkipped
+			}
+			if err := store.Save(plan); err != nil {
+				t.Fatal(err)
+			}
+			svc := NewService(newFakeSessions(false), WithStore(store))
+			defer svc.Close(0)
+			switch action {
+			case "cancel":
+				if _, err := svc.Cancel(plan.ID); err != nil {
+					t.Fatal(err)
+				}
+			case "forget":
+				svc.ForgetParentSession(plan.ParentSessionID)
+			}
+			if saved, err := store.Load(); err != nil || len(saved) != 1 || saved[0].RestartPending {
+				t.Fatalf("stale restart checkpoint: %+v, %v", saved, err)
+			}
+			if _, err := svc.Retry(plan.ID); err != nil {
+				t.Fatal(err)
+			}
+			svc.WaitIdle()
+		})
+	}
+}
+
 func TestConvoyRestartRecoveryBudgetAndExpiryFailClosed(t *testing.T) {
 	store := NewStore(filepath.Join(t.TempDir(), "plans"))
 	now := time.Now().UnixMilli()
