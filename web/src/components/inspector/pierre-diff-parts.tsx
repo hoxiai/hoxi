@@ -26,7 +26,6 @@ import {
   openExternalURL,
   openFileInInspector,
   revertWorktreeFileChanges,
-  synthesizeLocalCommitMessage,
   workspace,
 } from "../../store/workspace";
 import type { SnapshotFileDiff } from "../../services/sse-types";
@@ -174,13 +173,6 @@ function resolveCachedFileDiffMeta(
     fileDiffMetaCache.delete(oldest);
   }
   return meta;
-}
-
-export function synthesizeAICommitMessage(
-  sessionID: string | null | undefined,
-  diffs: SnapshotFileDiff[]
-): string {
-  return synthesizeLocalCommitMessage(sessionID, diffs);
 }
 
 /**

@@ -7,13 +7,11 @@ import {
   appSettings,
   clearDiffFileSelection,
   clearDiffReviewOpenRequest,
-  commitWorktreeChanges,
   createBranchPullRequest,
   diffReviewCriticalCount,
   diffReviewState,
   fetchWorktreeVerifyState,
   filterSelectedDiffs,
-  generateSmartCommitMessage,
   hasPartialDiffSelection,
   isDiffFileSelected,
   isDiffReviewStale,
@@ -28,6 +26,7 @@ import {
   scheduleRefreshWorktreeStatus,
   setWorkspace,
   syncSessionWorktree,
+  takeSessionCommitDraft,
   toggleDiffFileSelected,
   toggleDiffFilesBatch,
   updateAppSetting,
@@ -46,11 +45,11 @@ import PullRequestIssuesButton from "./PullRequestIssuesButton";
 import DiffEmptyState from "./pierre-diff-empty";
 import DiffFileTree from "./diff-file-tree";
 import MultiRepoDiffView from "./multi-repo-diff-view";
+import { createDiffCommitEditor } from "./diff-commit-editor";
 import {
   FileDiffBlock,
   openRemoteCompareURL,
   SelectedDiffDetail,
-  synthesizeAICommitMessage,
 } from "./pierre-diff-parts";
 
 export { FileDiffBlock };
@@ -60,11 +59,7 @@ export default function PierreDiffViewer() {
   const setDiffStyle = (mode: "unified" | "split") =>
     updateAppSetting("defaultDiffStyle", mode);
   const [refreshing, setRefreshing] = createSignal(false);
-  const [commitMsg, setCommitMsg] = createSignal("");
-  const [commitExpanded, setCommitExpanded] = createSignal(false);
-  const [committing, setCommitting] = createSignal(false);
   const [pushing, setPushing] = createSignal(false);
-  const [committedHash, setCommittedHash] = createSignal<string | null>(null);
   const [lastCompareURL, setLastCompareURL] = createSignal<string | null>(null);
   const [restoring, setRestoring] = createSignal(false);
   const [syncingBase, setSyncingBase] = createSignal(false);
@@ -104,10 +99,11 @@ export default function PierreDiffViewer() {
   const reviewEntry = createMemo(() => diffReviewState(sessionKey()));
   const selectedDiffs = createMemo(() => filterSelectedDiffs(sessionKey(), diffs()));
   const partialSelection = createMemo(() => hasPartialDiffSelection(sessionKey(), diffs()));
-  const reviewTargetDiffs = createMemo(() => (partialSelection() ? selectedDiffs() : diffs()));
+  const reviewTargetDiffs = selectedDiffs;
   const reviewStale = createMemo(() => isDiffReviewStale(sessionKey(), reviewTargetDiffs()));
   const hasReviewableChanges = createMemo(
-    () => diffs().length > 0 || Boolean(activeWt()?.dirty) || Boolean(activeWt()?.isolated && (activeWt()?.aheadCount ?? 0) > 0)
+    () => diffs().length > 0 || ((workspace.diffScope === "worktree" || activeWt()?.isolated) &&
+      (Boolean(activeWt()?.dirty) || Boolean(activeWt()?.isolated && (activeWt()?.aheadCount ?? 0) > 0)))
   );
 
   const onRestoreWorktree = async () => {
@@ -261,7 +257,7 @@ export default function PierreDiffViewer() {
       return;
     }
     clearDiffReviewOpenRequest();
-    if (req.autoRun && reviewable) {
+    if (req.autoRun && reviewable && !(partialSelection() && !selectedDiffs().length)) {
       untrack(() => {
         if (reviewEntry()?.loading) return;
         const resolved = resolveDiffReviewModel(workspace.activeSessionID);
@@ -300,37 +296,18 @@ export default function PierreDiffViewer() {
     }
   };
 
-  const onGenerateAICommit = async () => {
-    const target = selectedDiffs().length > 0 ? selectedDiffs() : diffs();
-    setCommitMsg(synthesizeAICommitMessage(workspace.activeSessionID, target));
-    const smart = await generateSmartCommitMessage(workspace.activeSessionID, target);
-    if (smart) setCommitMsg(smart);
-  };
-
-  const onCommitWorktree = async (push = false) => {
-    const msg = commitMsg().trim();
-    const targetSessionKey = sessionKey();
-    const wasPartial = partialSelection();
-    const chosen = selectedDiffs();
-    if (!msg || committing() || pushing() || (wasPartial && chosen.length === 0)) return;
-    setCommitting(true);
-    if (push) setPushing(true);
-    try {
-      const files = wasPartial ? chosen.map((d) => d.file) : undefined;
-      const res = await commitWorktreeChanges(msg, { push, files });
-      setCommitMsg("");
-      if (wasPartial) clearDiffFileSelection(targetSessionKey);
-      if (res.compareURL) setLastCompareURL(res.compareURL);
-      setCommittedHash(res.commit || "HEAD");
+  const editor = createDiffCommitEditor({
+    selected: selectedDiffs, partial: partialSelection, pushing, setPushing,
+    onSuccess: (url) => {
+      clearDiffFileSelection(sessionKey());
+      if (url) setLastCompareURL(url);
       setWorkspace("inspectedDiffFile", null);
-      setTimeout(() => setCommittedHash(null), 5000);
-    } catch (err) {
-      console.error("commitWorktree failed:", err);
-    } finally {
-      setCommitting(false);
-      setPushing(false);
-    }
-  };
+    },
+  });
+  const { committing, committedHash, expanded: commitExpanded } = editor;
+  createEffect(() => {
+    if (takeSessionCommitDraft() && !hasMultipleRepos()) editor.prepare();
+  });
 
   const onPushWorktree = async (): Promise<string> => {
     if (pushing() || committing()) return compareURL();
@@ -503,7 +480,7 @@ export default function PierreDiffViewer() {
             </button>
           </Show>
           <Show when={diffs().length > 0 && !hasMultipleRepos()}>
-            <button type="button" onClick={() => setCommitExpanded(!commitExpanded())}
+            <button type="button" onClick={() => editor.setExpanded(!commitExpanded())}
               aria-expanded={commitExpanded()} aria-controls="diff-commit-editor"
               title={t("inspector.diffs.commitBtn", { count: diffs().length })}
               aria-label={t("inspector.diffs.commitBtn", { count: diffs().length })}
@@ -583,7 +560,7 @@ export default function PierreDiffViewer() {
               ? selectedDiffs().map((d) => d.file)
               : undefined
           }
-          hasReviewableChanges={hasReviewableChanges()}
+          hasReviewableChanges={hasReviewableChanges() && !partialSelection()}
           onSelectFile={(file) => {
             if (
               workspace.diffScope === "session" &&
@@ -603,19 +580,33 @@ export default function PierreDiffViewer() {
       <div
         class="hoxi-drawer-grid shrink-0"
         data-open={diffs().length > 0 && !hasMultipleRepos() && commitExpanded() ? "true" : "false"}
+        inert={!(diffs().length > 0 && !hasMultipleRepos() && commitExpanded())}
         aria-hidden={!(diffs().length > 0 && !hasMultipleRepos() && commitExpanded())}
       >
         <div class="min-h-0 overflow-hidden">
           <div id="diff-commit-editor" class="mx-2.5 my-1 rounded-xl bg-[var(--bg-inset)] p-2 grid grid-cols-[1fr_auto] items-center gap-2">
+            <Show when={workspace.diffScope === "session"}>
+              <p class="col-span-2 text-[11px] text-[var(--text-secondary)]">{t("inspector.diffs.sessionCommitNotice")}</p>
+            </Show>
+            <Show when={editor.error()}>
+              <p role="alert" class="col-span-2 break-words text-[11px] text-[var(--danger-text)]">{editor.error()}</p>
+            </Show>
+            <Show when={editor.needsConfirmation() && selectedDiffs().length > 0}>
+              <button type="button" class="col-span-2 text-left text-[11px] text-[var(--warn-text)] underline cursor-pointer"
+                onClick={editor.confirmSelection} disabled={committing()}>
+                {t("inspector.diffs.confirmCommitScope", { count: selectedDiffs().length })}
+              </button>
+            </Show>
             <input
               type="text"
-              value={commitMsg()}
+              value={editor.message()}
+              disabled={committing()}
               tabIndex={diffs().length > 0 && !hasMultipleRepos() && commitExpanded() ? 0 : -1}
-              onInput={(ev) => setCommitMsg(ev.currentTarget.value)}
+              onInput={(ev) => editor.edit(ev.currentTarget.value)}
               onKeyDown={(ev) => {
                 if (ev.key === "Enter" && !ev.isComposing) {
                   ev.preventDefault();
-                  void onCommitWorktree(false);
+                  void editor.commit();
                 }
               }}
               placeholder={t("inspector.diffs.commitPlaceholder")}
@@ -624,7 +615,8 @@ export default function PierreDiffViewer() {
             />
             <button
               type="button"
-              onClick={onGenerateAICommit}
+              disabled={committing() || editor.generating() || editor.needsConfirmation() || !selectedDiffs().length}
+              onClick={() => void editor.generate()}
               class="hoxi-press shrink-0 rounded-md p-1.5 text-[var(--violet-text)] hover:bg-[var(--violet-surface)] cursor-pointer"
               title={t("inspector.diffs.generateCommitTooltip")}
               aria-label={t("inspector.diffs.generateCommitBtn")}
@@ -634,33 +626,23 @@ export default function PierreDiffViewer() {
             <div class="col-span-2 flex items-center justify-end gap-1.5">
               <button
                 type="button"
-                disabled={
-                  !commitMsg().trim() ||
-                  committing() ||
-                  pushing() ||
-                  (partialSelection() && selectedDiffs().length === 0)
-                }
-                onClick={() => void onCommitWorktree(false)}
+                disabled={editor.disabled()}
+                onClick={() => void editor.commit()}
                 class="hoxi-press inline-flex items-center gap-1 rounded-lg bg-[var(--bg-panel)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer"
               >
                 <GitCommitHorizontal size={12} />
                 <span>
                   {committing() && !pushing()
                     ? t("inspector.diffs.committing")
-                    : partialSelection()
+                    : partialSelection() || workspace.diffScope === "session"
                       ? t("inspector.diffs.commitSelectedBtn", { count: selectedDiffs().length })
                       : t("inspector.diffs.commitBtn", { count: diffs().length })}
                 </span>
               </button>
               <button
                 type="button"
-                disabled={
-                  !commitMsg().trim() ||
-                  committing() ||
-                  pushing() ||
-                  (partialSelection() && selectedDiffs().length === 0)
-                }
-                onClick={() => void onCommitWorktree(true)}
+                disabled={editor.disabled()}
+                onClick={() => void editor.commit(true)}
                 class="hoxi-press inline-flex items-center gap-1 rounded-lg bg-[var(--accent-primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-foreground)] hover:opacity-90 disabled:opacity-40 cursor-pointer"
               >
                 <ArrowUpFromLine size={11} />
@@ -736,7 +718,7 @@ export default function PierreDiffViewer() {
                 >
                   <MultiRepoDiffView
                     repos={repos()}
-                    diffs={previewDiffs()}
+                    diffs={diffs()}
                     onSelectFile={(file) => setWorkspace("inspectedDiffFile", file)}
                   />
                   <Show when={previewDiffs().length === 0}>

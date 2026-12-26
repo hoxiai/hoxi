@@ -1,6 +1,6 @@
 // web/src/store/git-commit.ts
 import { createSignal } from "solid-js";
-import { locale } from "../i18n";
+import { locale, t } from "../i18n";
 import { hoxiAPI, type CommitAndPushResponse } from "../services/api";
 import {
   createPullRequest,
@@ -15,7 +15,8 @@ import {
   workspace,
   type SelectedModel,
 } from "./workspace-state";
-import { activeDirectory, sessionDirectory } from "./session-query";
+import { activeDirectory, isSessionDeleted, isSessionTaskActive, sessionDirectory } from "./session-query";
+import { normalizeFolderPath } from "./workspace-folders";
 import { refreshWorktreeStatus } from "./session-diffs";
 import { loadSessionMessages, loadSessionMessagesOnly } from "./workspace-sessions";
 
@@ -301,6 +302,61 @@ function worktreeTarget(directory?: string): { sessionID: string | null; key: st
 
 let pendingCommitAttempt: { signature: string; clientRequestId: string } | null = null;
 
+// The inspector may mount lazily. Pass only a short-lived navigation intent,
+// never a prompt, a commit command, or the content of any files.
+const [commitDraftRequest, setCommitDraftRequest] = createSignal<{
+  sessionID: string; messageID: string; directory: string; expires: number;
+} | null>(null);
+
+export function requestSessionCommitDraft(sessionID: string, messageID: string): void {
+  const directory = sessionDirectory(sessionID);
+  if (!directory || workspace.activeSessionID !== sessionID) return;
+  setCommitDraftRequest({ sessionID, messageID, directory, expires: Date.now() + 5000 });
+}
+
+export function takeSessionCommitDraft(): boolean {
+  const request = commitDraftRequest();
+  if (!request) return false;
+  setCommitDraftRequest(null);
+  const sid = request.sessionID;
+  return request.expires > Date.now() && workspace.activeSessionID === sid &&
+    workspace.inspectorOpen && workspace.inspectorTab === "diffs" && workspace.diffScope === "session" &&
+    sessionDirectory(sid) === request.directory && !isSessionDeleted(sid) && !isSessionTaskActive(sid) &&
+    workspace.messagesBySession[sid]?.at(-1)?.info.id === request.messageID;
+}
+
+// A session is bound to its root. Preserve prefixed paths for the backend's
+// umbrella-repo resolver. Never reinterpret an unrelated external repository
+// as a folder of the same name under that root, or commit a historical preview.
+export function canCommitSessionFiles(sid: string | null, directory?: string, files?: readonly string[]): boolean {
+  const wt = sid && workspace.worktreeBySession[sid];
+  if (!sid || !wt || wt.sessionID !== sid || !wt.dirty || !directory || directory !== wt.directory ||
+      !files?.length || isSessionDeleted(sid) || isSessionTaskActive(sid)) return false;
+  const root = normalizeFolderPath(directory);
+  const selected = new Set(files);
+  let repoDir: string | undefined;
+  for (const file of files) {
+    if (!file || file.trim() !== file || /^[a-z]:/i.test(file) || /[\\\0\r\n]/.test(file) ||
+        file.split("/").some((p) => !p || p === "." || p === ".." || p.toLowerCase() === ".git")) return false;
+  }
+  // A secondary workspace folder can have the same display prefix as a
+  // local folder. Check both snapshots, even when session metadata is sparse.
+  for (const source of ["diffsBySession", "worktreeDiffsBySession"] as const) {
+    const seen = new Set<string>();
+    for (const d of workspace[source][sid] ?? []) {
+      if (!selected.has(d.file)) continue;
+      if (seen.has(d.file)) return false;
+      seen.add(d.file);
+      const dir = normalizeFolderPath(d.repoDir) || root;
+      if (dir !== root && (!d.repo || !d.file.startsWith(`${d.repo}/`) || normalizeFolderPath(`${root}/${d.repo}`) !== dir)) return false;
+      if (repoDir && repoDir !== dir) return false;
+      repoDir = dir;
+    }
+    if (source === "diffsBySession" && seen.size !== selected.size) return false;
+  }
+  return true;
+}
+
 /**
  * Commits the active session's worktree (or one repo of a multi-repo workspace
  * via `directory`), optionally pushing, then refreshes git status and the
@@ -311,6 +367,13 @@ export async function commitWorktreeChanges(
   options: { push?: boolean; directory?: string; files?: string[]; clientRequestId?: string } = {}
 ): Promise<CommitAndPushResponse> {
   const target = worktreeTarget(options.directory);
+  // An omitted list means an explicit whole-worktree commit on the server.
+  // Never widen a session selection, even for a single file or Select All.
+  if (workspace.diffScope === "session"
+    ? !canCommitSessionFiles(target.sessionID, target.directory, options.files)
+    : options.files && (!options.files.length || options.files.some((f) => !f || f.trim() !== f))) {
+    throw new Error(t("inspector.diffs.commitScopeInvalid"));
+  }
   const filesPart =
     options.files !== undefined
       ? `\0files:${JSON.stringify(
@@ -332,13 +395,17 @@ export async function commitWorktreeChanges(
       ...(options.files !== undefined ? { files: options.files } : {}),
       clientRequestId,
     });
-    pendingCommitAttempt = null;
-    await refreshWorktreeStatus(target.sessionID);
-    if (target.sessionID) await loadSessionMessagesOnly(target.sessionID);
+    if (pendingCommitAttempt?.clientRequestId === clientRequestId) pendingCommitAttempt = null;
+    // A failed read after Git has committed must not invite a duplicate write.
+    const sid = target.sessionID;
+    if (!sid || !isSessionDeleted(sid)) await refreshWorktreeStatus(sid);
+    if (sid && !isSessionDeleted(sid)) {
+      await loadSessionMessagesOnly(sid).catch(() => console.warn("post-commit transcript refresh failed"));
+    }
     return res;
   } catch (err) {
     if (err instanceof Error && err.name === "RequestOutcomeUnknownError") {
-      pendingCommitAttempt = null;
+      if (pendingCommitAttempt?.clientRequestId === clientRequestId) pendingCommitAttempt = null;
       await refreshWorktreeStatus(target.sessionID).catch(() => {});
     }
     throw err;

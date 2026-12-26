@@ -13,9 +13,7 @@ import type { WorktreeRepoStatus } from "../../services/api-types";
 import type { SnapshotFileDiff } from "../../services/sse-types";
 import {
   activeDirectory,
-  commitWorktreeChanges,
   filterSelectedDiffs,
-  generateSmartCommitMessage,
   hasPartialDiffSelection,
   isDiffFileSelected,
   pushWorktreeChanges,
@@ -27,7 +25,8 @@ import { DiffChanges } from "../icons";
 import { t } from "../../i18n";
 import DiffFileTree, { stripRepoPrefixFromFile } from "./diff-file-tree";
 import PullRequestBadge from "./PullRequestBadge";
-import { openRemoteCompareURL, synthesizeAICommitMessage } from "./pierre-diff-parts";
+import { openRemoteCompareURL } from "./pierre-diff-parts";
+import { createDiffCommitEditor } from "./diff-commit-editor";
 import AICommitFallbackToast from "./ai-commit-fallback-toast";
 
 export interface RepoDiffBucket {
@@ -54,11 +53,7 @@ function RepoDiffCard(props: {
   onSelectFile: (file: string) => void;
 }) {
   const [collapsed, setCollapsed] = createSignal(false);
-  const [commitOpen, setCommitOpen] = createSignal(false);
-  const [commitMsg, setCommitMsg] = createSignal("");
-  const [committing, setCommitting] = createSignal(false);
   const [pushing, setPushing] = createSignal(false);
-  const [committedHash, setCommittedHash] = createSignal<string | null>(null);
   const [lastCompareURL, setLastCompareURL] = createSignal<string | null>(null);
 
   const sessionKey = () => workspace.activeSessionID || "__root__";
@@ -72,42 +67,16 @@ function RepoDiffCard(props: {
     hasPartialDiffSelection(sessionKey(), props.bucket.diffs)
   );
 
-  const onGenerateAICommit = async () => {
-    const repoDiffs = selectedRepoDiffs().length > 0 ? selectedRepoDiffs() : props.bucket.diffs;
-    setCommitMsg(synthesizeAICommitMessage(workspace.activeSessionID, repoDiffs));
-    const smart = await generateSmartCommitMessage(workspace.activeSessionID, repoDiffs);
-    if (smart) setCommitMsg(smart);
-  };
-
-  const onCommitRepo = async (push = false) => {
-    const msg = commitMsg().trim();
-    const targetSessionKey = sessionKey();
-    const allRepoFiles = props.bucket.diffs.map((d) => d.file);
-    const wasPartial = partialRepoSelection();
-    const chosenDiffs = selectedRepoDiffs();
-    if (!msg || committing() || pushing() || (wasPartial && chosenDiffs.length === 0)) return;
-    setCommitting(true);
-    if (push) setPushing(true);
-    try {
-      const files = wasPartial
-        ? chosenDiffs.map((d) => stripRepoPrefixFromFile(d.file, d.repo || props.bucket.repo))
-        : undefined;
-      const res = await commitWorktreeChanges(msg, { push, directory: repoDir(), files });
-      setCommitMsg("");
-      setCommitOpen(false);
-      if (wasPartial) {
-        toggleDiffFilesBatch(targetSessionKey, allRepoFiles, true);
-      }
-      if (res.compareURL) setLastCompareURL(res.compareURL);
-      setCommittedHash(res.commit || "HEAD");
-      setTimeout(() => setCommittedHash(null), 5000);
-    } catch (err) {
-      console.error("commitWorktree (repo) failed:", err);
-    } finally {
-      setCommitting(false);
-      setPushing(false);
-    }
-  };
+  const editor = createDiffCommitEditor({
+    selected: selectedRepoDiffs, partial: partialRepoSelection, directory: repoDir, pushing, setPushing,
+    repository: () => props.bucket,
+    relativePath: (d) => stripRepoPrefixFromFile(d.file, d.repo || props.bucket.repo),
+    onSuccess: (url) => {
+      toggleDiffFilesBatch(sessionKey(), props.bucket.diffs.map((d) => d.file), true);
+      if (url) setLastCompareURL(url);
+    },
+  });
+  const { committing, committedHash, expanded: commitOpen } = editor;
 
   const onPushRepo = async (): Promise<string> => {
     if (pushing() || committing()) return compareURL();
@@ -231,7 +200,7 @@ function RepoDiffCard(props: {
           <Show when={props.bucket.diffs.length > 0}>
             <button
               type="button"
-              onClick={() => setCommitOpen((v) => !v)}
+              onClick={() => editor.setExpanded((v) => !v)}
               title={t("inspector.diffs.commitBtn", {
                 count: props.bucket.diffs.length,
               })}
@@ -256,19 +225,33 @@ function RepoDiffCard(props: {
       <div
         class="hoxi-drawer-grid"
         data-open={props.bucket.diffs.length > 0 && commitOpen() ? "true" : "false"}
+        inert={!(props.bucket.diffs.length > 0 && commitOpen())}
         aria-hidden={!(props.bucket.diffs.length > 0 && commitOpen())}
       >
         <div class="min-h-0 overflow-hidden">
           <div class="grid grid-cols-[1fr_auto] items-center gap-2 mx-2 my-1 px-2.5 py-2 rounded-lg bg-[var(--bg-panel)]/75">
+            <Show when={workspace.diffScope === "session"}>
+              <p class="col-span-2 text-[11px] text-[var(--text-secondary)]">{t("inspector.diffs.sessionCommitNotice")}</p>
+            </Show>
+            <Show when={editor.error()}>
+              <p role="alert" class="col-span-2 break-words text-[11px] text-[var(--danger-text)]">{editor.error()}</p>
+            </Show>
+            <Show when={editor.needsConfirmation() && selectedRepoDiffs().length > 0}>
+              <button type="button" class="col-span-2 text-left text-[11px] text-[var(--warn-text)] underline cursor-pointer"
+                onClick={editor.confirmSelection} disabled={committing()}>
+                {t("inspector.diffs.confirmCommitScope", { count: selectedRepoDiffs().length })}
+              </button>
+            </Show>
             <input
               type="text"
-              value={commitMsg()}
+              value={editor.message()}
+              disabled={committing()}
               tabIndex={props.bucket.diffs.length > 0 && commitOpen() ? 0 : -1}
-              onInput={(ev) => setCommitMsg(ev.currentTarget.value)}
+              onInput={(ev) => editor.edit(ev.currentTarget.value)}
               onKeyDown={(ev) => {
                 if (ev.key === "Enter" && !ev.isComposing) {
                   ev.preventDefault();
-                  void onCommitRepo(false);
+                  void editor.commit();
                 }
               }}
               placeholder={t("inspector.diffs.commitPlaceholder")}
@@ -276,7 +259,8 @@ function RepoDiffCard(props: {
             />
             <button
               type="button"
-              onClick={() => void onGenerateAICommit()}
+              disabled={committing() || editor.generating() || editor.needsConfirmation() || !selectedRepoDiffs().length}
+              onClick={() => void editor.generate()}
               class="hoxi-press shrink-0 rounded-md p-1.5 text-[var(--violet-text)] hover:bg-[var(--violet-surface)] cursor-pointer"
               title={t("inspector.diffs.generateCommitTooltip")}
             >
@@ -285,20 +269,15 @@ function RepoDiffCard(props: {
             <div class="col-span-2 flex items-center justify-end gap-1.5">
               <button
                 type="button"
-                disabled={
-                  !commitMsg().trim() ||
-                  committing() ||
-                  pushing() ||
-                  (partialRepoSelection() && selectedRepoDiffs().length === 0)
-                }
-                onClick={() => void onCommitRepo(false)}
+                disabled={editor.disabled()}
+                onClick={() => void editor.commit()}
                 class="hoxi-press inline-flex items-center gap-1 rounded-md bg-[var(--bg-inset)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer"
               >
                 <GitCommitHorizontal size={11} />
                 <span>
                   {committing() && !pushing()
                     ? t("inspector.diffs.committing")
-                    : partialRepoSelection()
+                    : partialRepoSelection() || workspace.diffScope === "session"
                       ? t("inspector.diffs.commitSelectedBtn", {
                           count: selectedRepoDiffs().length,
                         })
@@ -309,13 +288,8 @@ function RepoDiffCard(props: {
               </button>
               <button
                 type="button"
-                disabled={
-                  !commitMsg().trim() ||
-                  committing() ||
-                  pushing() ||
-                  (partialRepoSelection() && selectedRepoDiffs().length === 0)
-                }
-                onClick={() => void onCommitRepo(true)}
+                disabled={editor.disabled()}
+                onClick={() => void editor.commit(true)}
                 class="hoxi-press inline-flex items-center gap-1 rounded-md bg-[var(--accent-primary)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-foreground)] hover:opacity-90 disabled:opacity-40 cursor-pointer"
               >
                 <ArrowUpFromLine size={10} />
@@ -543,10 +517,10 @@ export default function MultiRepoDiffView(props: {
         />
       </div>
 
-      {/* Active / Dirty / Unsynced Repositories */}
-      <For each={grouped().active}>
-        {(bucket) => (
-          <RepoDiffCard bucket={bucket} onSelectFile={props.onSelectFile} />
+      {/* Keep drafts mounted across status refreshes, never across sessions. */}
+      <For each={grouped().active.map((repo) => `${workspace.activeSessionID}\0${repo.key}`)}>
+        {(_, index) => (
+          <RepoDiffCard bucket={grouped().active[index()]} onSelectFile={props.onSelectFile} />
         )}
       </For>
 

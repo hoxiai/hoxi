@@ -21,6 +21,7 @@ import "../src/__tests__/history-paging.test";
 import "../src/__tests__/task-history.test";
 import "../src/__tests__/context-mention-loading.test";
 import "../src/__tests__/task-progress.test";
+import "../src/__tests__/turn-guidance.test";
 import "../src/__tests__/todo-steps.test";
 import "../src/__tests__/changed-files-scratch.test";
 import "../src/__tests__/diff-line-counts.test";

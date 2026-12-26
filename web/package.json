@@ -14,6 +14,7 @@
     "test:image-preview-theme": "node scripts/run-browser-test.mjs src/__tests__/image-preview-theme.browser.tsx --production",
     "test:video-preview": "node scripts/run-browser-test.mjs src/__tests__/video-preview.browser.tsx --production",
     "test:commit-transition": "node scripts/run-browser-test.mjs src/__tests__/commit-transition.browser.tsx",
+    "test:turn-guidance": "node scripts/run-browser-test.mjs src/__tests__/turn-guidance.browser.tsx",
     "test:session-page": "node scripts/run-browser-test.mjs src/__tests__/session-page.browser.tsx",
     "test:delegations": "node scripts/run-browser-test.mjs src/__tests__/delegations.browser.tsx --production",
     "test:session-forward": "node scripts/run-browser-test.mjs src/__tests__/session-forward.browser.tsx --production",

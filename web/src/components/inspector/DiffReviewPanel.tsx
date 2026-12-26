@@ -106,9 +106,14 @@ export default function DiffReviewPanel(props: {
   const selectedSet = createMemo(() => new Set(reviewState()?.selectedIDs ?? []));
   const selectedFindings = createMemo(() => getSelectedDiffReviewFindings(props.sessionKey));
   const activeSessionBusy = createMemo(() => Boolean(props.sessionID && isSessionBusy(props.sessionID)));
+  const canRun = () => !reviewState()?.loading && Boolean(selectedModelKey()) &&
+    (props.diffs.length > 0 || Boolean(props.hasReviewableChanges));
+  const canSendFix = () => selectedFindings().length > 0 && !sendingFix() && !activeSessionBusy() &&
+    !stale() && !reviewState()?.loading && !reviewState()?.error && reviewState()?.scope === props.scope &&
+    (props.diffs.length > 0 || Boolean(props.hasReviewableChanges));
 
   const onRunReview = async () => {
-    if (reviewState()?.loading) return;
+    if (!canRun()) return;
     setNotice(null);
     const chosen = parseModelChoiceKey(selectedModelKey()) ?? modelResolution().model;
     await runIndependentDiffReview({
@@ -132,7 +137,7 @@ export default function DiffReviewPanel(props: {
   const onSendFix = async () => {
     const sid = props.sessionID || workspace.activeSessionID;
     const picked = selectedFindings();
-    if (!sid || picked.length === 0 || sendingFix() || activeSessionBusy()) return;
+    if (!sid || !canSendFix()) return;
     const prompt = buildDiffReviewFixPrompt(picked, reviewState()?.reviewModelKey);
     if (!prompt) return;
     setSendingFix(true);
@@ -293,11 +298,7 @@ export default function DiffReviewPanel(props: {
 
         <button
           type="button"
-          disabled={
-            Boolean(reviewState()?.loading) ||
-            !selectedModelKey() ||
-            (props.diffs.length === 0 && !props.hasReviewableChanges)
-          }
+          disabled={!canRun()}
           onClick={() => void onRunReview()}
           class="hoxi-press shrink-0 inline-flex items-center gap-1 rounded-lg bg-[var(--accent-primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-foreground)] hover:opacity-90 disabled:opacity-40 cursor-pointer"
         >
@@ -437,9 +438,7 @@ export default function DiffReviewPanel(props: {
                 </button>
                 <button
                   type="button"
-                  disabled={
-                    selectedFindings().length === 0 || sendingFix() || activeSessionBusy()
-                  }
+                  disabled={!canSendFix()}
                   onClick={() => void onSendFix()}
                   class="hoxi-press inline-flex items-center gap-1 rounded-lg bg-[var(--accent-primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-foreground)] hover:opacity-90 disabled:opacity-40 cursor-pointer"
                 >

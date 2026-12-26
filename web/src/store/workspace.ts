@@ -97,6 +97,7 @@ export * from "./delegation-nav";
 export * from "./session-forward";
 export * from "./session-forward-policy";
 export * from "./task-progress";
+export * from "./turn-guidance";
 export * from "./task-overview";
 export * from "./task-history";
 export * from "./command-sandbox";

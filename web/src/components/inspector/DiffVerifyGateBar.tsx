@@ -89,7 +89,7 @@ export default function DiffVerifyGateBar(props: {
   const onSendVerifyFailureToAI = () => {
     const st = verifyState();
     const sid = props.sessionID;
-    if (!st || !sid || isSessionBusy(sid)) return;
+    if (!st || !sid || isSessionBusy(sid) || stale() || isTesting() || st.lastTestStatus !== "failed") return;
     void submitSessionPrompt(
       buildWorktreeVerifyFailurePrompt({
         kind: "test",
@@ -104,7 +104,10 @@ export default function DiffVerifyGateBar(props: {
   const isTesting = () =>
     verifyState()?.activeKind === "test" && verifyState()?.runStatus === "running";
   const lastStatus = () => verifyState()?.lastTestStatus || "";
-  const stale = () => Boolean(verifyState()?.testStale);
+  const stale = () => {
+    const st = verifyState();
+    return Boolean(st?.testStale || (st?.lastTestCommand && st.testCommand !== st.lastTestCommand));
+  };
 
   return (
     <Show when={props.visible && verifyState()?.testCommand}>
@@ -122,7 +125,7 @@ export default function DiffVerifyGateBar(props: {
                 class={
                   lastStatus() === "succeeded" && !stale()
                     ? "shrink-0 text-[var(--ok-text)]"
-                    : lastStatus() === "failed"
+                    : lastStatus() === "failed" && !stale()
                       ? "shrink-0 text-[var(--danger-text)]"
                       : stale()
                         ? "shrink-0 text-[var(--warn-text)]"
@@ -136,7 +139,7 @@ export default function DiffVerifyGateBar(props: {
                   ? "text-[var(--accent-primary)]"
                   : lastStatus() === "succeeded" && !stale()
                     ? "text-[var(--ok-text)]"
-                    : lastStatus() === "failed"
+                    : lastStatus() === "failed" && !stale()
                       ? "text-[var(--danger-text)]"
                       : stale()
                         ? "text-[var(--warn-text)]"
@@ -148,7 +151,7 @@ export default function DiffVerifyGateBar(props: {
                 ? t("inspector.diffs.verifyGateRunning")
                 : lastStatus() === "succeeded" && !stale()
                   ? t("inspector.diffs.verifyGatePassed")
-                  : lastStatus() === "succeeded" && stale()
+                  : stale()
                     ? t("inspector.diffs.verifyGatePassedStale")
                     : lastStatus() === "failed"
                       ? t("inspector.diffs.verifyGateFailed", {
@@ -158,7 +161,7 @@ export default function DiffVerifyGateBar(props: {
             </span>
           </div>
           <div class="flex items-center gap-1 shrink-0">
-            <Show when={lastStatus() === "failed" && props.sessionID}>
+            <Show when={lastStatus() === "failed" && !stale() && !isTesting() && props.sessionID}>
               <button
                 type="button"
                 disabled={isSessionBusy(props.sessionID ?? null)}

@@ -53,6 +53,27 @@ export function isSessionIDArchived(sessionID?: string | null): boolean {
 }
 
 const deletedSessionIDs = new Set<string>();
+// Only the latest settled message can offer a next step. Keep one entry per
+// session across timeline remounts, without persisting message content.
+type GuideState = "dismissed" | "expanded" | "collapsed";
+const [guideStates, setGuideStates] = createSignal<ReadonlyMap<string, { messageID: string; state: GuideState }>>(new Map());
+
+export function turnGuideState(sessionID: string, messageID: string): GuideState {
+  const entry = guideStates().get(sessionID);
+  return entry?.messageID === messageID ? entry.state : "collapsed";
+}
+
+export function setTurnGuideState(sessionID: string, messageID: string, state: GuideState): void {
+  if (!sessionID || !messageID || isSessionDeleted(sessionID)) return;
+  setGuideStates((prev) => {
+    const next = new Map(prev);
+    next.delete(sessionID);
+    next.set(sessionID, { messageID, state });
+    if (next.size > 128) next.delete(next.keys().next().value!);
+    return next;
+  });
+}
+
 const MAX_DISMISSED_SHARED_BRANCH_NOTICES = 128;
 const dismissedSharedBranchKeys = new Set<string>();
 const [sharedBranchNoticeRev, setSharedBranchNoticeRev] = createSignal(0);
@@ -300,6 +321,11 @@ export function clearSessionLiveStreamedMessages(sessionID?: string | null): voi
 
 export function markSessionDeleted(id: string): void {
   deletedSessionIDs.add(id);
+  if (guideStates().has(id)) {
+    const next = new Map(guideStates());
+    next.delete(id);
+    setGuideStates(next);
+  }
   clearSessionLiveStreamedMessages(id);
   const prefix = `${id}\0`;
   let removed = false;

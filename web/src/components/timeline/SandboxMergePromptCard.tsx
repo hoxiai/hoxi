@@ -46,6 +46,7 @@ import { t } from "../../i18n";
 import { Presence } from "../motion/Presence";
 
 export default function SandboxMergePromptCard(props: {
+  exiting?: boolean;
   sessionID: string;
   messageID: string;
   changedFiles: SnapshotFileDiff[];
@@ -108,7 +109,7 @@ export default function SandboxMergePromptCard(props: {
 
   const isIdleAndSettled = createMemo(() => {
     const sid = props.sessionID;
-    if (!sid || isSessionBusy(sid)) return false;
+    if (props.exiting || !sid || isSessionBusy(sid)) return false;
     if (workspace.interruptedBySession[sid]) return false;
     if (workspace.pendingPermissions.some((p) => p.sessionID === sid)) return false;
     if (workspace.pendingQuestions.some((q) => q.sessionID === sid)) return false;
@@ -219,7 +220,7 @@ export default function SandboxMergePromptCard(props: {
   };
 
   const visible = createMemo(() => {
-    if (workspace.dismissedSandboxMergePrompts[dismissKey()]) return false;
+    if (props.exiting || workspace.dismissedSandboxMergePrompts[dismissKey()]) return false;
     if (notice()) return true;
     return isIdleAndSettled() && isolated() && hasUnmergedWork();
   });

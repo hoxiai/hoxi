@@ -25,6 +25,7 @@ import {
   workspace,
 } from "../../store/workspace";
 import { Icon } from "../icons";
+import { Presence } from "../motion/Presence";
 import { t } from "../../i18n";
 import { formatExactDateTime, formatSimpleDateTime } from "../../i18n/format";
 import { ActionIconButton } from "./tool-card-helpers";
@@ -35,6 +36,7 @@ import {
 import { formatElapsedSeconds } from "./duration-label";
 import ChangedFilesSummary from "./ChangedFilesSummary";
 import SandboxMergePromptCard from "./SandboxMergePromptCard";
+import TurnGuidance from "./TurnGuidance";
 import TurnTelemetryPopover from "./TurnTelemetryPopover";
 
 function summaryTokenCount(info: MessageInfo): number {
@@ -385,13 +387,21 @@ export function AssistantTurnFooter(props: {
               }
             />
 
-            <Show when={isLatestExchange() && !interruptMode()}>
-              <SandboxMergePromptCard
-                sessionID={props.info.sessionID}
-                messageID={props.info.id}
-                changedFiles={summary().changedFiles}
-              />
+            <Show when={isLatestExchange() && isLatestTurn() && !interruptMode() && !props.isSessionBusy && !showTruncatedControls()}>
+              <TurnGuidance info={props.info} files={summary().changedFiles} />
             </Show>
+            {/* Staging a prompt changes latestUserIndex immediately. Let the
+                outgoing sandbox card collapse, but disable actions at once. */}
+            <Presence when={isLatestExchange() && !interruptMode()} exitMs={180}>
+              {(phase) => (
+                <SandboxMergePromptCard
+                  exiting={phase() === "exit"}
+                  sessionID={props.info.sessionID}
+                  messageID={props.info.id}
+                  changedFiles={summary().changedFiles}
+                />
+              )}
+            </Presence>
 
             <div class="flex items-center gap-2 flex-wrap text-[12px] text-[var(--text-faint)]">
               <Show when={showTruncatedControls()}>
