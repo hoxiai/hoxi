@@ -60,6 +60,7 @@ export default function ChangedFilesSummary(props: {
   files: SnapshotFileDiff[];
   variant?: "card" | "pill";
   align?: "center" | "start";
+  resultSessionID?: string;
   resetKey?: string | null;
   onUndo?: () => void;
   onSurgicalUndo?: () => void;
@@ -99,7 +100,8 @@ export default function ChangedFilesSummary(props: {
   };
   const renderRow = (diff: SnapshotFileDiff) => (
     <Show when={preview()} fallback={<ChangedFileRow diff={diff} compact={isPill()} onSelect={select} />}>
-      <ResultFileRow diff={diff} compact={isPill()} menuOwnerID={popoverID} onSelect={select} />
+      <ResultFileRow diff={diff} compact={isPill()} menuOwnerID={popoverID} onSelect={select}
+        resultSessionID={props.resultSessionID} />
     </Show>
   );
   const visibleFiles = createMemo(() =>

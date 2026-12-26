@@ -1,12 +1,14 @@
 // Read only already resident evidence. No transcript classification, background
 // review, polling or prompt generation. An absent gate is not a successful test.
 import type { MessageInfo, SnapshotFileDiff } from "../services/sse-types";
+import { sessionDockRequests } from "./approval-mode";
 import {
   computeDiffReviewFingerprint, diffReviewState, hasPartialDiffSelection,
   worktreeVerifyState, type DiffReviewSessionState,
 } from "./diff-review";
 import { canCommitSessionFiles } from "./git-commit";
 import { surfaceMode } from "./layout";
+import { hasEditingQueuedPrompt } from "./prompt-queue";
 import { sessionGoal } from "./session-goal-state";
 import {
   activeSession, isSessionArchived, isSessionAwaitingReply, isSessionDeleted,
@@ -38,19 +40,37 @@ function reviewGuide(entry: DiffReviewSessionState | undefined, diffs: SnapshotF
   return null;
 }
 
-export function nextTurnGuide(info: MessageInfo, changed: readonly SnapshotFileDiff[], currentCycle?: MessageTurn[]): TurnGuide | null {
+function settledSession(info: MessageInfo) {
   const sid = info.sessionID;
   if (sid !== workspace.activeSessionID || info.role !== "assistant" || !info.time?.completed ||
       info.error || info.imported || (info.finish && info.finish !== "stop") ||
       workspace.messagesBySession[sid]?.at(-1)?.info.id !== info.id ||
-      !workspace.connected || isSessionDeleted(sid) || turnGuideState(sid, info.id) === "dismissed" ||
-      isSessionTaskActive(sid) || workspace.queuedPromptsBySession[sid]?.length ||
+      !workspace.connected || isSessionDeleted(sid) || hasEditingQueuedPrompt(sid) ||
+      isSessionTaskActive(sid) || sessionDockRequests(sid).waiting || workspace.queuedPromptsBySession[sid]?.length ||
       workspace.interruptedBySession[sid] || sessionGoal(sid)?.status === "active" ||
       workspace.activeMode === "plan" || info.agent === "plan" || info.mode === "plan") return null;
 
   const session = activeSession();
-  if (!session || session.parentID || session.scheduleID || session.revert || isSessionArchived(session) ||
-      isSessionAwaitingReply(sid, session.awaitingReply)) return null;
+  if (!session || session.parentID || session.scheduleID || session.revert || isSessionArchived(session)) return null;
+  return session;
+}
+
+// Result actions belong to the latest completed Work response, including a
+// request for feedback. They are not available while editing a queued prompt.
+export function currentResultSessionID(info: MessageInfo): string | undefined {
+  if (surfaceMode() !== "work") return;
+  const session = settledSession(info);
+  if (!session?.directory || session.surface === "code") return;
+  const wt = workspace.worktreeBySession[session.id];
+  if (wt && (wt.sessionID !== session.id || normalizeFolderPath(wt.directory) !== normalizeFolderPath(session.directory))) return;
+  return session.id;
+}
+
+export function nextTurnGuide(info: MessageInfo, changed: readonly SnapshotFileDiff[], currentCycle?: MessageTurn[]): TurnGuide | null {
+  const sid = info.sessionID;
+  if (turnGuideState(sid, info.id) === "dismissed") return null;
+  const session = settledSession(info);
+  if (!session || isSessionAwaitingReply(sid, session.awaitingReply)) return null;
 
   // A checklist is a record, not proof that the underlying task is incomplete.
   const cycle = currentCycle ?? collectCurrentTaskTurns(sid);

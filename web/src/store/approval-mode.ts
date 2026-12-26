@@ -653,6 +653,23 @@ export function collectActionableAttentionItems(
   return items;
 }
 
+// The composer dock and live indicators must agree, including requests from
+// child sessions. A missing ID is a draft, not a request for all sessions.
+export function sessionDockRequests(sessionID?: string | null) {
+  const permissions: PermissionRequest[] = [];
+  const questions: QuestionRequest[] = [];
+  if (sessionID?.trim()) {
+    for (const item of collectActionableAttentionItems({ sessionID })) {
+      if (item.kind === "permission") permissions.push(item.request);
+      else questions.push(item.request);
+    }
+  }
+  const waiting = questions.length && permissions.length ? t("tasks.waitBoth")
+    : questions.length ? t("tasks.waitQuestion")
+    : permissions.length ? t("timeline.waitingApprovalBadge") : "";
+  return { permissions, questions, waiting };
+}
+
 export function resolvePermissionDirectory(req: PermissionRequest): string | undefined {
   const explicit = approvalRequestDirectory(req);
   if (explicit) return explicit;

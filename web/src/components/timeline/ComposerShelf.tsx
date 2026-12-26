@@ -24,7 +24,6 @@ import {
   formatConvoyElapsed,
   formatConvoyTaskTitle,
   getSessionSpawnedConvoyPlans,
-  isActionableApprovalSession,
   isConvoyPlanSettled,
   isConvoyPlanTerminal,
   isSessionBusy,
@@ -37,14 +36,13 @@ import {
   recordSessionConvoyPlan,
   removeReviewComment,
   resolveEffectiveSandboxMode,
-  resolveRootSessionID,
   selectSession,
+  sessionDockRequests,
   setWorkspace,
   sortConvoyTasksForMonitor,
   submitSessionPrompt,
   subscribeConvoyPlanPolling,
   summarizeConvoyPlanCounts,
-  switchActiveSessionSandboxMode,
   workspace,
   type ConvoyPlan,
   type ConvoyTaskState,
@@ -54,6 +52,7 @@ import ApprovalDockStack from "../approval/ApprovalDockStack";
 import QuestionDock from "../approval/QuestionDock";
 import { FileIcon } from "../icons";
 import ChangedFilesSummary from "./ChangedFilesSummary";
+import type { createComposerSandbox } from "./composer-hooks";
 import { ConvoyAppendBar } from "./ConvoyAppendBar";
 import { ConvoyFinalizeBadge, ConvoyStatusIcon, convoyStatusLabel, PlanProgressBar } from "./inline-subtask-rows";
 import PendingRequestRecoveryBanner from "./PendingRequestRecoveryBanner";
@@ -65,11 +64,10 @@ import { collectCycleChangedFiles } from "./tool-card-state";
 import { filterVisibleTurnsByRevert } from "./turn-window";
 import { t } from "../../i18n";
 
-export default function ComposerShelf() {
+export default function ComposerShelf(props: { sandbox?: ReturnType<typeof createComposerSandbox> }) {
   const [reviewsExpanded, setReviewsExpanded] = createSignal(false);
   const [subtasksExpanded, setSubtasksExpanded] = createSignal(false);
   const [mergingPlanID, setMergingPlanID] = createSignal<string | null>(null);
-  const [switchingToWorktree, setSwitchingToWorktree] = createSignal(false);
   const [shelfNowMs, setShelfNowMs] = createSignal(Date.now());
   let reviewContainerRef: HTMLDivElement | undefined;
   let subtasksContainerRef: HTMLDivElement | undefined;
@@ -79,7 +77,7 @@ export default function ComposerShelf() {
   const concurrentLocalPeers = createMemo(() => {
     if (isWorkSurface()) return [];
     const sid = sessionID();
-    if (resolveEffectiveSandboxMode(sid) !== "local") return [];
+    if ((props.sandbox?.mode() ?? resolveEffectiveSandboxMode(sid)) !== "local") return [];
     return concurrentLocalPeerSessions(sid);
   });
   const concurrentPeerIDs = createMemo(() => concurrentLocalPeers().map((p) => p.id));
@@ -160,30 +158,9 @@ export default function ComposerShelf() {
     return collectCycleChangedFiles(turns, id);
   });
 
-  const pendingPermissions = createMemo(() => {
-    const id = sessionID();
-    if (!id) return [];
-    return workspace.pendingPermissions.filter(
-      (p) =>
-        isActionableApprovalSession(p.sessionID) &&
-        (p.sessionID === id ||
-          p.subagentSessionID === id ||
-          p.metadata?.subagentSessionID === id ||
-          resolveRootSessionID(p.sessionID) === id)
-    );
-  });
-
-  const pendingQuestions = createMemo(() => {
-    const id = sessionID();
-    if (!id) return [];
-    return workspace.pendingQuestions.filter(
-      (q) =>
-        isActionableApprovalSession(q.sessionID) &&
-        (q.sessionID === id ||
-          q.subagentSessionID === id ||
-          resolveRootSessionID(q.sessionID) === id)
-    );
-  });
+  const requests = createMemo(() => sessionDockRequests(sessionID()));
+  const pendingPermissions = () => requests().permissions;
+  const pendingQuestions = () => requests().questions;
 
   const reviewComments = createMemo(() => {
     const id = sessionID();
@@ -274,11 +251,19 @@ export default function ComposerShelf() {
       {/* Context chips share one shelf with the compact task entry on the right. */}
       <div class="flex items-center gap-2">
         <div class="mb-2 flex min-w-0 flex-1 items-center justify-center gap-2 flex-wrap empty:hidden">
-          <AwaitingReplyBanner />
+          <Show when={!requests().waiting}><AwaitingReplyBanner /></Show>
           <RevertBanner />
           <PlanFollowupBar />
           <ChangedFilesSummary files={changedFiles()} variant="pill" resetKey={sessionID()} />
 
+          <Show when={props.sandbox?.isolatedDraft()}>
+            <div class="inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-xl bg-[var(--accent-surface)] px-3 py-1 text-[12px] text-[var(--accent-primary)]">
+              <GitBranch size={12} />
+              {t("tasks.draftIsolated")}
+              <button type="button" disabled={props.sandbox?.disabled()} onClick={() => void props.sandbox?.toggle("local", true)}
+                class="cursor-pointer underline disabled:opacity-50">{t("tasks.draftUseShared")}</button>
+            </div>
+          </Show>
           <Show when={showSharedBranchPill()}>
             <div
               title={t("timeline.sharedBranchActiveTooltip", {
@@ -287,26 +272,21 @@ export default function ComposerShelf() {
                   .slice(0, 4)
                   .join(", "),
               })}
-              class="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/85 px-2.5 py-1 text-[12px] text-[var(--text-secondary)]"
+              class="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/85 px-2.5 py-1 text-[12px] text-[var(--text-secondary)]"
             >
               <GitBranch size={12} class="shrink-0 text-[var(--accent-primary)]" />
               <span class="truncate max-w-[340px]">
                 {t("timeline.sharedBranchActivePill", { count: concurrentLocalPeers().length })}
               </span>
-              <Show when={!isSessionBusy(sessionID())}>
+              <Show when={props.sandbox && !isSessionBusy(sessionID()) && !requests().waiting}>
                 <button
                   type="button"
-                  disabled={switchingToWorktree()}
-                  onClick={() => {
-                    if (switchingToWorktree()) return;
-                    setSwitchingToWorktree(true);
-                    void switchActiveSessionSandboxMode("worktree")
-                      .catch((err) => console.error("switch to worktree failed:", err))
-                      .finally(() => setSwitchingToWorktree(false));
-                  }}
+                  disabled={props.sandbox?.disabled()}
+                  title={t("tasks.isolationHint")}
+                  onClick={() => void props.sandbox?.toggle("worktree", true)}
                   class="rounded bg-[var(--accent-surface)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent-primary)] hover:opacity-90 cursor-pointer shrink-0"
                 >
-                  {t("timeline.sharedBranchIsolateBtn")}
+                  {sessionID() ? t("timeline.sharedBranchIsolateBtn") : t("tasks.draftIsolate")}
                 </button>
               </Show>
               <button

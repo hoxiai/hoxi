@@ -1,9 +1,11 @@
 import { reconcile, unwrap } from "solid-js/store";
+import { repeatedToolFailure } from "../components/timeline/context-activity-parts";
+import { t } from "../i18n";
 import { hoxiAPI } from "../services/api";
-import type { MessageInfo, MessagePart, SnapshotFileDiff } from "../services/sse-types";
+import type { MessageInfo, MessagePart, SnapshotFileDiff, ToolPart } from "../services/sse-types";
 import {
   canCommitSessionFiles, commitWorktreeChanges, setTurnGuideState, forgetSessionDiffReview, forgetWorktreeVerifyState,
-  turnGuideState, nextTurnGuide, removeSessionFromStore, requestSessionCommitDraft,
+  turnGuideState, nextTurnGuide, removeSessionFromStore, requestSessionCommitDraft, currentResultSessionID, sessionDockRequests,
   runIndependentDiffReview, setSurfaceMode, setWorkspace, setWorktreeVerifyState, surfaceMode,
   takeSessionCommitDraft, toggleDiffFileSelected, workspace,
 } from "../store/workspace";
@@ -45,6 +47,61 @@ async function fixture(test: (sid: string, info: MessageInfo) => void | Promise<
 }
 
 describe("local next-step guidance", () => {
+  it("reflects pending child input in the parent, never in unrelated, archived or new chats", () => fixture((sid, info) => {
+    const child = `${sid}_child`;
+    setWorkspace("sessions", 1, { id: child, parentID: sid, title: "Child", directory, time: { created: 1, updated: 3 } });
+    setWorkspace("pendingQuestions", [{ id: "que_child", sessionID: child, questions: [] }]);
+    assertEqual(sessionDockRequests(sid).waiting, t("tasks.waitQuestion"));
+    assertEqual(sessionDockRequests(null).waiting, "");
+    assertEqual(sessionDockRequests("  ").waiting, "");
+    assertEqual(sessionDockRequests("other").waiting, "");
+    assertEqual(nextTurnGuide(info, [diff]), null);
+    setWorkspace("pendingPermissions", [{ id: "per_child", sessionID: sid, permission: "edit", metadata: { subagentSessionID: child }, patterns: [], always: [] }]);
+    assertEqual(sessionDockRequests(sid).waiting, t("tasks.waitBoth"));
+    assertEqual(sessionDockRequests(child).permissions.length, 1);
+    setWorkspace("pendingQuestions", []);
+    assertEqual(sessionDockRequests(sid).waiting, t("timeline.waitingApprovalBadge"));
+    setWorkspace("archivedSessionIDs", [sid]);
+    assertEqual(sessionDockRequests(sid).waiting, "");
+  }));
+
+  it("allows result shortcuts only in the current settled Work directory", () => fixture((sid, info) => {
+    assertEqual(currentResultSessionID(info), undefined);
+    setSurfaceMode("work", { persist: false });
+    setWorkspace("sessions", 0, "surface", "work");
+    assertEqual(currentResultSessionID(info), sid);
+    assertEqual(currentResultSessionID({ ...info, id: "old" }), undefined);
+    setWorkspace("statusBySession", sid, { type: "busy" });
+    assertEqual(currentResultSessionID(info), undefined);
+    setWorkspace("statusBySession", sid, { type: "idle" });
+    setWorkspace("worktreeBySession", sid, "directory", "/other");
+    assertEqual(currentResultSessionID(info), undefined);
+  }));
+
+  it("requires three distinct, consecutive and non-overlapping failures; clears on progress", () => fixture((sid, info) => {
+    const step = (n: number, command = "build", exit = 1): ToolPart => ({
+      id: `part${n}`, callID: `call${n}`, tool: "bash", type: "tool", sessionID: sid, messageID: info.id,
+      state: { status: "completed", title: "", input: { command }, output: "", metadata: { exit }, time: { start: n * 2, end: n * 2 + 1 } },
+    });
+    const failure = (parts: ToolPart[]) => repeatedToolFailure([{ info, parts }], sid)?.id;
+    const first = step(1), second = step(2), third = step(3);
+    assertEqual(failure([first, second]), undefined);
+    assertEqual(failure([first, second, third]), third.id);
+    assertEqual(failure([first, second, third, step(4, "build", 0)]), undefined);
+    assertEqual(failure([first, second, step(3, "test")]), undefined);
+    assertEqual(failure([first, second, step(3, "build", 2)]), undefined);
+    assertEqual(failure([first, second, { ...third, callID: second.callID }]), undefined);
+    assertEqual(failure([first, second, { ...third, sessionID: "other" }]), undefined);
+    assertEqual(failure([first, second, { ...third, state: { status: "running", input: {}, time: { start: 6 } } }]), undefined);
+    assertEqual(failure([first, second, { ...third, state: { ...third.state, metadata: { exit: 1, stoppedByUser: true } } }]), undefined);
+    assertEqual(failure([first, third, second]), undefined);
+    const errors = [1, 2, 3].map((n): ToolPart => ({ ...step(n), tool: "write", state: {
+      status: "error", input: {}, error: "read-only", time: { start: n * 2, end: n * 2 + 1 },
+    } }));
+    assertEqual(failure(errors), third.id);
+    assertEqual(repeatedToolFailure([{ info, parts: errors }, { info: { ...info, role: "user" }, parts: [] }], sid), undefined);
+  }));
+
   it("requires current, settled change evidence, not a previous turn or a dirty tree alone", () => fixture((sid, info) => {
     const read = () => nextTurnGuide(info, [diff]);
     assertEqual(read()?.kind, "prepare");

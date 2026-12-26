@@ -1,12 +1,18 @@
 // web/src/components/timeline/composer-hooks.ts
-import { type Accessor, createSignal } from "solid-js";
+import { type Accessor, createComputed, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { t } from "../../i18n";
 import {
+  appSettings,
   createPromptHistory,
   errorMessageOf,
   isSessionDeleted,
+  isSessionTaskActive,
+  resolveEffectiveSandboxMode,
   stagePromptFile,
+  surfaceMode,
+  switchActiveSessionSandboxMode,
   uploadPromptAttachment,
+  workspace,
 } from "../../store/workspace";
 import type { PromptAttachment } from "../../services/api";
 import {
@@ -101,6 +107,53 @@ export {
   type ParsedFolderPrompt,
   type SessionComposerDraft,
 };
+
+// Unlike the sandbox settings menu, the overlap hint applies to this draft
+// only. Keep the choice even if the peer finishes before the user sends.
+export function createComposerSandbox(sending: Accessor<boolean>) {
+  const [switching, setSwitching] = createSignal(false);
+  const [selected, setSelected] = createSignal(false);
+  const sessionID = () => workspace.activeSessionID;
+  const isolatedDraft = () => !sessionID() && selected();
+  let generation = 0;
+  let stagedID: string | undefined;
+  const resetDraft = () => { generation++; stagedID = undefined; setSelected(false); };
+  createComputed(on([() => workspace.rootDir, () => workspace.activeProjectID,
+    () => workspace.newThreadRequest, surfaceMode, () => appSettings.defaultSandboxMode], resetDraft));
+  // Activation precedes transport admission. If the new session is cleaned
+  // up after a failed first send, its restored draft still needs isolation.
+  createComputed(on(sessionID, (id) => { if (id && id !== stagedID) resetDraft(); }));
+  onCleanup(() => { generation++; });
+  const mode = createMemo(() => isolatedDraft() ? "worktree" : resolveEffectiveSandboxMode(sessionID()));
+  const disabled = () => switching() || sending() || isSessionTaskActive(sessionID());
+  const toggle = async (next: "local" | "worktree", onlyHere = false) => {
+    if (disabled() || mode() === next) return;
+    if (!sessionID() && (onlyHere || isolatedDraft())) {
+      if (next === "local") resetDraft();
+      else if (workspace.rootDir && surfaceMode() === "code") setSelected(true);
+      return;
+    }
+    setSwitching(true);
+    try {
+      await switchActiveSessionSandboxMode(next);
+    } catch (err) {
+      console.error("switch session sandbox failed:", err);
+    } finally {
+      setSwitching(false);
+    }
+  };
+  const captureIsolation = () => {
+    if (!isolatedDraft()) return;
+    const current = generation;
+    const ownsDraft = () => generation === current && !sessionID();
+    return {
+      ownsDraft,
+      stage: (id: string) => { if (ownsDraft()) stagedID = id; },
+      accepted: () => { if (generation === current) resetDraft(); },
+    };
+  };
+  return { mode, switching, disabled, toggle, captureIsolation, isolatedDraft };
+}
 
 export const MAX_ATTACHMENTS = 6;
 export const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;

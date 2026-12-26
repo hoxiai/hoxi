@@ -14,6 +14,7 @@ import {
 import type { MessagePart } from "../../services/sse-types";
 import {
   appSettings,
+  sessionDockRequests,
   workspace,
 } from "../../store/workspace";
 import {
@@ -322,22 +323,15 @@ export default function ContextActivityGroupView(props: {
     </For>
   </>;
 
-  const hasPendingApproval = createMemo(() => {
-    const sid = sessionID();
-    if (!sid || !isRunning()) return false;
-    return workspace.pendingPermissions.some(
-      (req) =>
-        req.sessionID === sid ||
-        req.subagentSessionID === sid ||
-        req.metadata?.subagentSessionID === sid
-    );
-  });
+  const waitingForUser = createMemo(() =>
+    isRunning() && isActiveGroup() ? sessionDockRequests(sessionID()).waiting : ""
+  );
 
   const isInterStepGap = createMemo(
     () =>
       isRunning() &&
       stepSummary().runningTools.length === 0 &&
-      !hasPendingApproval() &&
+      !waitingForUser() &&
       stats().toolCount > 0
   );
   const [awaitingNextStep, setAwaitingNextStep] = createSignal(false);
@@ -457,11 +451,11 @@ export default function ContextActivityGroupView(props: {
           >
             <div class="flex items-center gap-2 min-w-0 flex-1">
               <span class="-my-1 text-[var(--accent-primary)] inline-flex items-center shrink-0">
-                <HoxiActivityLogo active={!hasPendingApproval()} />
+                <HoxiActivityLogo active={!waitingForUser()} />
               </span>
 
               <Show
-                when={!open()}
+                when={!open() && !waitingForUser()}
                 fallback={
                   <span class="inline-flex items-center gap-1.5 font-medium text-[var(--accent-primary)] shrink-0">
                     <TextShimmer
@@ -470,9 +464,9 @@ export default function ContextActivityGroupView(props: {
                           ? tI18n("timeline.executedStepsSummary", {
                               count: stats().toolCount,
                             })
-                          : tI18n("timeline.thinking")
+                          : waitingForUser() ? "" : tI18n("timeline.thinking")
                       }
-                      active={!stepSummary().hasRunningPart && !hasPendingApproval()}
+                      active={!stepSummary().hasRunningPart && !waitingForUser()}
                     />
                     <Show when={awaitingNextStep()}>
                       <span class="inline-flex items-center gap-1.5 text-[var(--text-muted)] font-normal min-w-0 truncate max-w-[420px] hoxi-step-enter">
@@ -496,7 +490,7 @@ export default function ContextActivityGroupView(props: {
                 <Show when={activeStepDisplay().action}>
                   {(action) => (
                     <span class="font-medium text-[var(--accent-primary)] shrink-0">
-                      <TextShimmer text={action()} active={!hasPendingApproval()} />
+                      <TextShimmer text={action()} active={true} />
                     </span>
                   )}
                 </Show>
@@ -528,9 +522,9 @@ export default function ContextActivityGroupView(props: {
             </div>
 
             <div class="flex items-center gap-2 shrink-0">
-              <Show when={hasPendingApproval()}>
+              <Show when={waitingForUser()}>
                 <span class="rounded bg-[var(--warn-surface)] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[var(--warn-text)]">
-                  {tI18n("timeline.waitingApprovalBadge")}
+                  {waitingForUser()}
                 </span>
               </Show>
 

@@ -11,6 +11,7 @@ import {
   canForwardReply,
   canRevertSession,
   copyMessageToClipboard,
+  currentResultSessionID,
   isUserAbortError,
   openDelegationModal,
   openForwardModal,
@@ -349,6 +350,9 @@ export function AssistantTurnFooter(props: {
   const showTruncatedControls = createMemo(
     () => !interruptMode() && isTruncatedTurn()
   );
+  const canGuide = createMemo(() => isLatestExchange() && isLatestTurn() && !interruptMode() &&
+    !props.isSessionBusy && !showTruncatedControls());
+  const resultSessionID = createMemo(() => canGuide() ? currentResultSessionID(props.info) : undefined);
   const canSurgicalUndo = createMemo(() => {
     if (props.isSessionBusy) return false;
     const sess = workspace.sessions.find((s) => s.id === props.info.sessionID);
@@ -375,6 +379,7 @@ export function AssistantTurnFooter(props: {
           <div class="mt-4 space-y-2 select-none">
             <ChangedFilesSummary
               files={summary().changedFiles}
+              resultSessionID={resultSessionID()}
               onSurgicalUndo={
                 canSurgicalUndo()
                   ? () => void openTurnUndoPreview(props.info.sessionID, props.info.id)
@@ -387,7 +392,7 @@ export function AssistantTurnFooter(props: {
               }
             />
 
-            <Show when={isLatestExchange() && isLatestTurn() && !interruptMode() && !props.isSessionBusy && !showTruncatedControls()}>
+            <Show when={canGuide()}>
               <TurnGuidance info={props.info} files={summary().changedFiles} />
             </Show>
             {/* Staging a prompt changes latestUserIndex immediately. Let the

@@ -5,6 +5,7 @@ import {
   isSessionBusy,
   isSubagentToolInterrupted,
   isTodoReadOrWriteTool,
+  type MessageTurn,
   splitInlineThinking,
   type InlineThinkingSplit,
 } from "../../store/workspace";
@@ -190,6 +191,43 @@ export function isRenderableAssistantPart(part: MessagePart): boolean {
 }
 
 export const isExplorationPart = isWorkPart;
+
+// Look only at the current tail. Count separate, sequential calls, never a
+// parallel batch, partial output, a user stop, or a previous task's errors.
+export function repeatedToolFailure(turns: readonly MessageTurn[], sid: string): ToolPart | undefined {
+  const calls = new Set<string>();
+  let latest: ToolPart | undefined;
+  let nextStart = Infinity;
+  let budget = 24;
+  for (let i = turns.length - 1; i >= 0 && budget > 0; i--) {
+    const turn = turns[i];
+    if (turn.info.role !== "assistant" || turn.info.sessionID !== sid || turn.info.error) return;
+    for (let j = turn.parts.length - 1; j >= 0 && budget-- > 0; j--) {
+      const part = turn.parts[j];
+      if (part.type === "text" || part.type === "file") return;
+      if (part.type !== "tool") continue;
+      const state = part.state;
+      if (part.sessionID !== sid || !part.callID || calls.has(part.callID) || state.metadata?.stoppedByUser ||
+          (state.status !== "error" && state.status !== "completed") || !state.time?.start ||
+          !state.time.end || state.time.end > nextStart || state.time.start > state.time.end) return;
+      latest ??= part;
+      const prev = latest.state;
+      if (part.tool !== latest.tool || state.status !== prev.status) return;
+      if (state.status === "error") {
+        if (prev.status !== "error" || !state.error?.trim() || state.error !== prev.error) return;
+      } else {
+        const exit = extractExitCode(state);
+        if (!isShellTool(part.tool) || !exit || exit === 130 || exit !== extractExitCode(prev) ||
+            typeof state.input?.command !== "string" || !state.input.command.trim() ||
+            state.input.command !== prev.input.command || state.input.workdir !== prev.input.workdir ||
+            state.input.cwd !== prev.input.cwd || state.input.directory !== prev.input.directory) return;
+      }
+      calls.add(part.callID);
+      if (calls.size === 3) return latest;
+      nextStart = state.time.start;
+    }
+  }
+}
 
 export function isAttentionToolPart(part: MessagePart): part is ToolPart {
   if (part.type !== "tool" || isTodoToolPart(part)) return false;

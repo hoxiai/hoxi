@@ -32,6 +32,7 @@ import {
   recordDomSelectionClipboardCopy,
   scheduleModalOpen,
   sessionDirectory,
+  sessionDockRequests,
   shareImageModalOpen,
   sideChatOpen,
   stopSessionTask,
@@ -75,6 +76,7 @@ import { createReadingPositionTracker } from "./reading-position";
 import { createSessionScroll } from "./session-scroll";
 import { createTailHeightHold } from "./tail-hold";
 import { resolveActiveExecutionCycle } from "./context-activity-turns";
+import { repeatedToolFailure } from "./context-activity-parts";
 import { createMessageNavigation } from "./message-navigation";
 import SelectionQuoteBar from "./SelectionQuoteBar";
 import { extractSelectedAttachmentsFromDOM } from "./selection-attachments";
@@ -180,17 +182,7 @@ export default function MessageStream(props: { hidden?: boolean }) {
     });
   };
 
-  const pendingForSession = createMemo(() => {
-    const id = workspace.activeSessionID;
-    return id
-      ? workspace.pendingPermissions.filter(
-          (p) =>
-            p.sessionID === id ||
-            p.subagentSessionID === id ||
-            p.metadata?.subagentSessionID === id
-        )
-      : [];
-  });
+  const waitingForUser = createMemo(() => sessionDockRequests(workspace.activeSessionID).waiting);
 
   const isLoadingSession = createMemo(() => {
     if (workspace.bootstrappingSessions) return true;
@@ -207,6 +199,15 @@ export default function MessageStream(props: { hidden?: boolean }) {
     const status = activeStatus();
     return status.type === "busy" ? status.compactionRequest ?? 0 : 0;
   });
+  const repeatedFailure = createMemo(() => {
+    const sid = workspace.activeSessionID;
+    if (!sid || !workspace.connected || activeSessionRevert() || activeStatus().type !== "busy" || waitingForUser() || compactionRequest() ||
+        workspace.interruptedBySession[sid] || workspace.stalledSinceBySession[sid] || searchOpen()) return;
+    return repeatedToolFailure(activeCycle()?.cycleTurns ?? [], sid);
+  });
+  const [locatedFailure, setLocatedFailure] = createSignal<ToolPart>();
+  createEffect(on(repeatedFailure, () => setLocatedFailure(undefined)));
+  const highlightedTurnID = () => locatedFailure()?.messageID ?? activeMatchTurnID();
 
   // Keep the bottom live execution status bar continuously visible ("不断档") while busy
   const showThinkingPlaceholder = createMemo(() => {
@@ -482,7 +483,7 @@ export default function MessageStream(props: { hidden?: boolean }) {
     });
   });
 
-  const isEmpty = () => turns().length === 0 && pendingForSession().length === 0;
+  const isEmpty = () => turns().length === 0 && !waitingForUser();
 
   return (
     <div class="relative flex flex-1 min-h-0 flex-col" style={{ display: props.hidden ? "none" : undefined }}>
@@ -654,9 +655,9 @@ export default function MessageStream(props: { hidden?: boolean }) {
                         allTurns={turns()}
                         windowStartIndex={turnWindow.mergeStartIndex()}
                         isSessionBusy={isSessionBusy()}
-                        activeMatchTurnID={activeMatchTurnID()}
+                        activeMatchTurnID={highlightedTurnID()}
                         navigationRevision={navigationRevision()}
-                        isHighlighted={activeMatchTurnID() === turn.info.id}
+                        isHighlighted={highlightedTurnID() === turn.info.id}
                         cycleStartedAt={cycleStartedAt()}
                         latestUserIndex={latestUserIndex()}
                       />
@@ -683,13 +684,27 @@ export default function MessageStream(props: { hidden?: boolean }) {
                 sessionID={workspace.activeSessionID}
                 isSessionBusy={isSessionBusy()}
                 showThinking={showThinkingPlaceholder()}
-                awaitingApproval={pendingForSession().length > 0}
                 completedSteps={executionCycleMeta().count}
                 steps={executionCycleMeta().steps}
                 startedAt={cycleStartedAt()}
                 activeStepLabel={executionCycleMeta().activeStepLabel}
                 lastTurnRole={turns()[turns().length - 1]?.info.role}
               />
+              <Show when={repeatedFailure()}>
+                {(failure) => (
+                  <button type="button" data-component="repeated-tool-failure"
+                    class="mt-2 flex flex-wrap items-center gap-x-3 self-start rounded-lg bg-[var(--warn-surface)] px-3 py-2 text-left text-xs text-[var(--warn-text)] cursor-pointer"
+                    onClick={() => {
+                      const step = repeatedFailure();
+                      if (!step || step.sessionID !== workspace.activeSessionID) return;
+                      setLocatedFailure(step);
+                      scrollToTurn(step.messageID, step.id);
+                    }}>
+                    <span>{failure().state.status === "error" ? t("tasks.repeatedError") : t("tasks.repeatedExit")}</span>
+                    <span class="underline">{t("tasks.inspectLastStep")}</span>
+                  </button>
+                )}
+              </Show>
             </div>
             <div aria-hidden="true" style={{ height: `${tailHold.spacer()}px` }} />
 

@@ -179,7 +179,8 @@ export async function newIsolatedSession(
     const serverProvisioned = Boolean(session.managed || (isRunner && (session.runtime || isRunnerSessionID(session.id))));
     if (serverProvisioned) {
       const wtDir = session.directory || directory;
-      if (!wtDir || (shouldIsolate && normalizeFolderPath(wtDir) === normalizeFolderPath(directory))) {
+      if (!wtDir || (shouldIsolate && (session.sandboxMode === "local" ||
+          normalizeFolderPath(wtDir) === normalizeFolderPath(directory)))) {
         throw new Error(t("timeline.worktreeIsolationUnavailable"));
       }
       setWorkspace("worktreeBySession", session.id, {
@@ -197,7 +198,7 @@ export async function newIsolatedSession(
     }
   } catch (error) {
     endLocalSessionCreation(session?.id);
-    if (normalizeFolderPath(workspace.rootDir) === normalizeFolderPath(directory)) {
+    if (normalizeFolderPath(workspace.rootDir) === normalizeFolderPath(directory) && (options?.shouldActivate?.() ?? true)) {
       reportSetupError(error);
       if (session && workspace.activeSessionID === session.id) {
         setWorkspace("activeSessionID", previousSessionID);

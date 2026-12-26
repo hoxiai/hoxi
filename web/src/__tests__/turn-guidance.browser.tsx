@@ -1,17 +1,225 @@
 import { batch, Show } from "solid-js";
 import { render } from "solid-js/web";
 import { AssistantTurnFooter } from "../components/timeline/AssistantTurnFooter";
+import Composer from "../components/timeline/Composer";
+import MessageStream from "../components/timeline/MessageStream";
+import { configureFileNavigation } from "../components/inspector/file-navigation";
+import { surfaceExtension } from "../components/layout/surface-extension";
 import PierreDiffViewer from "../components/inspector/PierreDiffViewer";
 import { t } from "../i18n";
 import { hoxiAPI } from "../services/api";
+import { appSettings, setAppSettings } from "../store/settings";
 import {
   forgetSessionDiffReview, runIndependentDiffReview,
-  setWorkspace, setWorktreeVerifyState, toggleDiffFilesBatch, workspace, type MessageTurn,
+  setSurfaceMode, setWorkspace, setWorktreeVerifyState, startNewThreadDraft, toggleDiffFilesBatch, workspace, type MessageTurn,
 } from "../store/workspace";
 import { assertDeepEqual, assertEqual, assertTrue } from "./test-harness";
 import "../styles.css";
 
 const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+async function checkDraftIsolation(results: string[]) {
+  const dir = "/overlap";
+  const isolated = `${dir}/.hoxi/worktrees/ses_one_off`;
+  const peer = { id: "ses_peer", directory: dir, title: "Peer", time: { created: 1, updated: 2 } };
+  const model = { providerID: "stub", modelID: "gpt-5" };
+  setAppSettings("defaultSandboxMode", "local");
+  setWorkspace({ activeSessionID: null, rootDir: dir, sessions: [peer], inspectorOpen: false,
+    defaultAI: { agent: "build", model, effort: "" } });
+  setWorkspace("statusBySession", peer.id, { type: "busy" });
+  const creates: (string | undefined)[] = [];
+  const sends: (string | undefined)[] = [];
+  let release!: () => void;
+  const delayed = new Promise<void>((resolve) => { release = resolve; });
+  hoxiAPI.createSession = async (_, directory, options) => {
+    creates.push(options?.sandboxMode);
+    if (creates.length === 1) return { ...peer, id: "ses_local_fallback", directory: `${dir}/other`,
+      managed: true, runtime: "native", sandboxMode: "local" };
+    if (creates.length === 4) await delayed;
+    const id = creates.length === 2 ? "ses_rejected" : creates.length === 4 ? "ses_delayed" : "ses_one_off";
+    return { ...peer, id, directory: options?.sandboxMode === "worktree" ? isolated : directory,
+      managed: true, runtime: "native", sandboxMode: options?.sandboxMode };
+  };
+  hoxiAPI.getWorktreeStatus = async (id) => ({ sessionID: id, directory: isolated, isolated: true,
+    dirty: false, changedFiles: 0, uncommittedLines: 0, additions: 0, deletions: 0 });
+  hoxiAPI.getSessionDiff = async () => [];
+  const deleted: string[] = [];
+  hoxiAPI.deleteSession = async (id) => { deleted.push(id); };
+  hoxiAPI.sendPromptAsync = async (id, _text, options) => {
+    sends.push(options?.directory);
+    if (id === "ses_rejected") throw new Error("HTTP 400: rejected");
+  };
+  hoxiAPI.summarizeSessionTitle = async () => ({ ok: false, title: "" });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const dispose = render(() => <Composer />, host);
+  const byText = (label: string) => Array.from(host.querySelectorAll("button")).find((el) => el.textContent?.trim() === label);
+  const send = () => Array.from(host.querySelectorAll("button")).find((el) => el.title.startsWith(`${t("timeline.send")} (`))!.click();
+  try {
+    await frame();
+    byText(t("tasks.draftIsolate"))!.click();
+    assertEqual(appSettings.defaultSandboxMode, "local");
+    assertEqual(creates.length, 0);
+    byText(t("tasks.draftUseShared"))!.click();
+    byText(t("tasks.draftIsolate"))!.click();
+    startNewThreadDraft();
+    assertTrue(!!byText(t("tasks.draftIsolate")), "new drafts must not inherit an earlier choice");
+    byText(t("tasks.draftIsolate"))!.click();
+    setWorkspace("rootDir", "/different");
+    assertTrue(!byText(t("tasks.draftUseShared")) && !byText(t("tasks.draftIsolate")));
+    setWorkspace("rootDir", dir);
+    byText(t("tasks.draftIsolate"))!.click();
+    setWorkspace("statusBySession", peer.id, { type: "idle" });
+    assertTrue(!!byText(t("tasks.draftUseShared")));
+    assertEqual(sends.length, 0);
+    results.push("one-off isolation is reversible, draft-scoped and never changes settings or creates a session on click");
+    const field = host.querySelector("textarea")!;
+    field.value = "Update tests";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    send(); await frame();
+    assertDeepEqual(creates, ["worktree"]);
+    assertDeepEqual(deleted, ["ses_local_fallback"]);
+    assertEqual(sends.length, 0);
+    assertEqual(field.value, "Update tests");
+    assertTrue(!!byText(t("tasks.draftUseShared")));
+    send(); await frame();
+    assertDeepEqual(creates, ["worktree", "worktree"]);
+    assertDeepEqual(deleted, ["ses_local_fallback", "ses_rejected"]);
+    assertDeepEqual(sends, [isolated]);
+    assertEqual(workspace.activeSessionID, null);
+    assertTrue(!!byText(t("tasks.draftUseShared")), "transport rejection silently reverted to local mode");
+    assertEqual(field.value, "Update tests");
+    send(); await frame();
+    assertDeepEqual(sends, [isolated, isolated]);
+    assertEqual(workspace.activeSessionID, "ses_one_off");
+    assertEqual(appSettings.defaultSandboxMode, "local");
+    results.push("setup and transport failures preserve the draft without a local fallback, and retry sends only to the worktree");
+    startNewThreadDraft();
+    setWorkspace("statusBySession", peer.id, { type: "busy" });
+    byText(t("tasks.draftIsolate"))!.click();
+    field.value = "Isolate this one";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    send(); await frame();
+    assertEqual(creates.length, 4);
+    startNewThreadDraft();
+    field.value = "Keep the new draft";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    release(); await frame();
+    assertEqual(workspace.activeSessionID, null);
+    assertEqual(field.value, "Keep the new draft");
+    assertDeepEqual(sends, [isolated, isolated, isolated]);
+    assertTrue(!byText(t("tasks.draftUseShared")));
+    results.push("late worktree provisioning cannot activate over or erase a newer draft in the same directory");
+  } finally { dispose(); host.remove(); }
+}
+
+async function checkLiveGuidance(results: string[]) {
+  const sid = "ses_wait";
+  const child = "ses_wait_child";
+  const time = { created: 1, updated: 1 };
+  const session = { id: sid, directory: "/probe", title: "Wait", time };
+  setWorkspace({ activeSessionID: sid, rootDir: session.directory, sessions: [session, { ...session, id: child, parentID: sid }],
+    inspectorOpen: false, bootstrappingSessions: false });
+  setWorkspace("messagesBySession", sid, [{ info: { id: "msg_wait", sessionID: sid, role: "user", time: { created: Date.now() } },
+    parts: [{ id: "prt_wait", messageID: "msg_wait", sessionID: sid, type: "text", text: "Check" }] }]);
+  setWorkspace("statusBySession", sid, { type: "busy" });
+  setWorkspace("stalledSinceBySession", sid, Date.now() - 120000);
+  const host = document.createElement("div");
+  host.style.cssText = "display:flex; flex-direction:column; height:600px";
+  document.body.append(host);
+  const dispose = render(() => <MessageStream />, host);
+  const stalled = () => host.querySelector('[data-component="execution-stalled"]');
+  const issue = () => host.querySelector<HTMLButtonElement>('[data-component="repeated-tool-failure"]');
+  try {
+    await frame();
+    assertTrue(!!stalled());
+    setWorkspace("pendingQuestions", [{ id: "que_wait", sessionID: child, questions: [] }]);
+    assertTrue(!stalled() && host.textContent!.includes(t("tasks.waitQuestion")));
+    setWorkspace("pendingPermissions", [{ id: "per_wait", sessionID: child, metadata: {}, permission: "edit", patterns: [], always: [] }]);
+    assertTrue(!stalled() && host.textContent!.includes(t("tasks.waitBoth")));
+    setWorkspace("pendingQuestions", []);
+    assertTrue(!stalled() && host.textContent!.includes(t("timeline.waitingApprovalBadge")));
+    setWorkspace("pendingPermissions", []);
+    assertTrue(!!stalled());
+    results.push("child questions and approvals replace thinking and suppress the watchdog warning only while pending");
+    setWorkspace("stalledSinceBySession", sid, 0);
+    const parts = [1, 2, 3].map((n) => ({ type: "tool" as const, tool: "bash", id: `prt_step${n}`, callID: `call${n}`,
+      sessionID: sid, messageID: "msg_steps", state: { status: "completed" as const, input: { command: "run checks" },
+        output: "error", title: "run checks", metadata: { exit: 2 }, time: { start: 2 * n, end: 2 * n + 1 } } }));
+    setWorkspace("messagesBySession", sid, 1, { info: { role: "assistant", id: "msg_steps", sessionID: sid, time: { created: 2 } }, parts });
+    await frame();
+    assertTrue(!!issue(), "repeated shell result missing");
+    setWorkspace("pendingQuestions", [{ id: "que_wait", sessionID: child, questions: [] }]);
+    assertTrue(!issue() && host.textContent!.includes(t("tasks.waitQuestion")));
+    setWorkspace("pendingQuestions", []);
+    issue()!.click(); await frame();
+    assertTrue(!!host.querySelector('[data-activity-group] button[aria-expanded="true"]'));
+    setWorkspace("messagesBySession", sid, 1, "parts", [...parts, { ...parts[0], id: "prt_success", callID: "next",
+      state: { ...parts[0].state, metadata: { exit: 0 }, time: { start: 8, end: 9 } } }]);
+    assertTrue(!issue());
+    results.push("repeated nonzero exits link to the current step and clear on progress");
+  } finally { dispose(); host.remove(); }
+}
+
+async function checkWorkResults(results: string[]) {
+  const sid = "ses_result";
+  const directory = "/workspace/reports";
+  const path = "out/weekly.md";
+  configureFileNavigation({ ...surfaceExtension, enabled: true, preferFilePreview: true });
+  setSurfaceMode("work", { persist: false });
+  setWorkspace({ rootDir: directory, activeSessionID: sid, activeMode: "build", inspectorOpen: false,
+    sessions: [{ id: sid, title: "Report", surface: "work", directory, time: { created: 1, updated: 2 } }] });
+  const turns: MessageTurn[] = [
+    { info: { id: "msg_work_user", role: "user", sessionID: sid, time: { created: 1 } }, parts: [] },
+    { info: { id: "msg_work", role: "assistant", sessionID: sid, time: { created: 2, completed: 3 }, finish: "stop" },
+      parts: [path, "out/missing.md", "../outside.md"].map((filePath, i) => ({
+        type: "tool", tool: "write", id: `prt_written${i}`, messageID: "msg_work", sessionID: sid, callID: `write${i}`,
+        state: { status: "completed", input: { filePath, content: "private report" }, title: "", output: "", metadata: {}, time: { start: 2, end: 3 } },
+      })) },
+  ];
+  setWorkspace("messagesBySession", sid, turns);
+  const reads: string[] = [];
+  const revealed: Parameters<typeof hoxiAPI.openExternalFile>[] = [];
+  const fills: unknown[] = [];
+  const onFill = (e: Event) => { fills.push((e as CustomEvent).detail); };
+  window.addEventListener("hoxi:composer-fill", onFill);
+  hoxiAPI.readFileContent = async (file, dir, id) => {
+    reads.push(file);
+    if (file !== path || dir !== directory || id !== sid) throw new Error("unavailable");
+    return { type: "text", content: "", size: 123 };
+  };
+  hoxiAPI.openExternalFile = async (...args) => {
+    revealed.push(args);
+    return { ok: true, path: args[0], action: args[1]?.action ?? "open" };
+  };
+  const host = document.createElement("div");
+  document.body.append(host);
+  const dispose = render(() => <AssistantTurnFooter info={turns[1].info} parts={turns[1].parts} turns={turns}
+    turnIndex={1} latestUserIndex={0} />, host);
+  const references = () => Array.from(host.querySelectorAll("button")).filter((el) => el.textContent === t("tasks.referenceResult"));
+  try {
+    for (let i = 0; i < 30 && !references().length; i++) await frame();
+    assertEqual(references().length, 1, "only the confirmed session file should be available");
+    assertTrue(!reads.includes("../outside.md"));
+    assertEqual(revealed.length, 0);
+    const before = reads.length;
+    references()[0].click();
+    assertDeepEqual(fills, [{ contexts: [{ version: 1, items: [{ kind: "quote", title: "weekly.md", content: path }] }], appendContexts: true }]);
+    host.querySelector<HTMLButtonElement>(`button[title="${t("inspector.files.revealInFinder")}"]`)!.click();
+    assertEqual(revealed[0][0], `${directory}/${path}`);
+    assertEqual(revealed[0][1]?.sessionID, sid);
+    assertEqual(revealed[0][1]?.directory, directory);
+    assertEqual(revealed[0][1]?.action, "reveal");
+    assertEqual(reads.length, before);
+    assertTrue(!host.querySelector("[data-turn-guide]"));
+    setWorkspace("activeSessionID", "ses_other");
+    assertEqual(references().length, 0);
+    results.push("verified Work results reveal the exact file or append only its relative path, never its content or a send request");
+  } finally {
+    dispose(); host.remove(); window.removeEventListener("hoxi:composer-fill", onFill);
+    setSurfaceMode("code", { persist: false }); configureFileNavigation(surfaceExtension);
+  }
+}
 
 export async function runBrowserTest(): Promise<string[]> {
   const results: string[] = [];
@@ -243,5 +451,10 @@ export async function runBrowserTest(): Promise<string[]> {
     dispose();
     host.remove();
   }
+  await checkLiveGuidance(results);
+  await checkWorkResults(results);
+  assertEqual(forbidden, 0);
+  await checkDraftIsolation(results);
+  assertEqual(forbidden, 0);
   return results;
 }

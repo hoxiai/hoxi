@@ -1,11 +1,12 @@
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
-import { Ellipsis } from "lucide-solid";
+import { Ellipsis, FolderOpen } from "lucide-solid";
 import { t } from "../../i18n";
 import type { SnapshotFileDiff } from "../../services/sse-types";
 import { loadResultFileSummary } from "../../store/markdown-images";
 import {
   activeDirectory, attachmentContextMenu, closeAttachmentContextMenu, isAnyPortalMode,
-  openAttachmentContextMenu, resultFileActionPath, resultFilePath, workspace,
+  openAttachmentContextMenu, openExternalFile, resultFileActionPath, resultFilePath,
+  showAttachmentActionFeedback, workspace, type ContextEnvelope,
 } from "../../store/workspace";
 import { FileIcon } from "../icons";
 import { baseName, formatByteSize } from "../inspector/file-tree-helpers";
@@ -14,17 +15,57 @@ export default function ResultFileRow(props: {
   diff: SnapshotFileDiff;
   compact?: boolean;
   menuOwnerID?: string;
+  resultSessionID?: string;
   onSelect: (diff: SnapshotFileDiff) => void;
 }) {
   let row!: HTMLDivElement;
   const [visible, setVisible] = createSignal(false);
   const [src, setSrc] = createSignal<string>();
   const [size, setSize] = createSignal<number>();
+  const [revealing, setRevealing] = createSignal(false);
   const name = () => baseName(props.diff.file);
   const deleted = () => props.diff.status === "deleted";
   const path = createMemo(() => resultFilePath(props.diff.file, activeDirectory() || ""));
   const relative = () => !/^(?:[~/]|[a-z]:)|(?:^|\/)\.\.(?:\/|$)/i.test(path());
   const open = () => props.onSelect(props.diff);
+
+  // Reuse the visible row's successful, exact file summary. A tool path alone
+  // is not evidence that a file is available in this session.
+  const target = createMemo(() => {
+    const sessionID = props.resultSessionID;
+    const directory = activeDirectory();
+    const file = path();
+    if (!sessionID || sessionID !== workspace.activeSessionID || !directory || props.compact ||
+        deleted() || !relative() || !file || !size() || /[\x00-\x1f:]/.test(file) ||
+        file.split("/").some((part) => !part || part.startsWith(".")) || isAnyPortalMode()) return;
+    return { sessionID, directory, file };
+  });
+  const reference = () => {
+    const current = target();
+    if (!current || disposed || isAnyPortalMode()) return;
+    const envelope: ContextEnvelope = { version: 1, items: [
+      { kind: "quote", title: name(), content: current.file },
+    ] };
+    window.dispatchEvent(new CustomEvent("hoxi:composer-fill", {
+      detail: { contexts: [envelope], appendContexts: true },
+    }));
+  };
+  let disposed = false;
+  onCleanup(() => { disposed = true; });
+  const reveal = async () => {
+    const current = target();
+    if (!current || disposed || revealing() || isAnyPortalMode()) return;
+    setRevealing(true);
+    try {
+      await openExternalFile(resultFileActionPath(current.file, current.directory), {
+        action: "reveal", directory: current.directory, sessionID: current.sessionID,
+      });
+    } catch {
+      if (!disposed && current === target()) showAttachmentActionFeedback(t("share.revealFailed"), "error");
+    } finally {
+      if (!disposed) setRevealing(false);
+    }
+  };
 
   onMount(() => {
     if (typeof IntersectionObserver === "undefined") return;
@@ -95,6 +136,18 @@ export default function ResultFileRow(props: {
           </span>
         </span>
       </button>
+      <Show when={target()}>
+        <button type="button" onClick={reference} title={t("tasks.referenceResultHint")}
+          aria-label={t("tasks.referenceResultName", { name: path() })}
+          class="shrink-0 cursor-pointer rounded-lg px-2 py-1 text-xs text-[var(--accent-primary)] hover:bg-[var(--accent-surface)]">
+          {t("tasks.referenceResult")}
+        </button>
+        <button type="button" onClick={() => void reveal()} disabled={revealing()}
+          aria-label={`${t("inspector.files.revealInFinder")} · ${path()}`} title={t("inspector.files.revealInFinder")}
+          class="shrink-0 cursor-pointer rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-inset)] hover:text-[var(--text-primary)] disabled:opacity-50">
+          <FolderOpen size={15} />
+        </button>
+      </Show>
       <Show when={!deleted() && activeDirectory() && !isAnyPortalMode()}>
         <button type="button" aria-haspopup="menu" aria-label={t("timeline.fileActions", { name: name() })}
           onClick={menu} class="shrink-0 rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-inset)] hover:text-[var(--text-primary)] cursor-pointer">

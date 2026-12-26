@@ -6,11 +6,11 @@ import {
   forkFromMessage, getComposerSkill, getComposerSkillNotice, getComposerSubagent,
   hasAsyncContextMentions, hasEditingQueuedPrompt, isPureLocalSlashCommand, isSessionBusy,
   isSessionDeleted, listSessionDelegatableSubagents, loadSkillDetail, loadSkillsCatalog,
-  openSettingsModal, removeReviewComment, resolveEffectiveSandboxMode, REVIEW_BLOCK_HEADER, selectComposerSkill,
+  openSettingsModal, removeReviewComment, REVIEW_BLOCK_HEADER, selectComposerSkill,
   selectComposerSubagent, sessionAIConfig, sessionDirectory, sessionNeedsModelSelection,
   sessionRuntimeForID, setComposerSkillNotice, setWorkspace, spawnBackgroundSubtask,
   stopSessionTask, submitSessionPrompt,
-  switchActiveSessionEngine, switchActiveSessionSandboxMode, switchWorkspace, workspace,
+  switchActiveSessionEngine, switchWorkspace, workspace,
 } from "../../store/workspace";
 import ComposerShelf from "./ComposerShelf";
 import SessionGoalBar from "./SessionGoalBar";
@@ -26,7 +26,7 @@ const CodeSearchModal = lazy(() => import("../codeindex/CodeSearchModal"));
 const ConvoyModal = lazy(() => import("../orchestration/ConvoyModal"));
 import { isWorkSurface } from "../layout/surface-extension";
 import {
-  bindDelegationResult, createComposerAutocomplete, createContextAttachments, createFolderReferences,
+  bindDelegationResult, createComposerAutocomplete, createComposerSandbox, createContextAttachments, createFolderReferences,
   createImageAttachments, createPasteCollapse, createPromptHistory, createSessionDraftSync,
   inspectPromptContextMentions, resolveContextMentionsForSend,
 } from "./composer-hooks";
@@ -44,7 +44,7 @@ export default function Composer() {
   const [spawningSubtask, setSpawningSubtask] = createSignal(false);
   const [stopping, setStopping] = createSignal(false);
   const [forking, setForking] = createSignal(false);
-  const [switchingSandbox, setSwitchingSandbox] = createSignal(false);
+  const sandbox = createComposerSandbox(sending);
   const [enhancing, setEnhancing] = createSignal(false);
   const [enhanceError, setEnhanceError] = createSignal<string | null>(null);
   const [enhanceState, setEnhanceState] = createSignal<{ original: string; enhanced: string } | null>(null);
@@ -136,22 +136,6 @@ export default function Composer() {
     void loadSkillsCatalog({ sessionID: sid, directory: dir, runtime: rt });
     if (inspectKey) {
       void loadSkillDetail(inspectKey, { sessionID: sid, directory: dir, runtime: rt });
-    }
-  };
-  const effectiveSandboxMode = createMemo<"local" | "worktree">(() =>
-    resolveEffectiveSandboxMode(sessionID())
-  );
-
-  const onToggleSandbox = async (mode: "local" | "worktree") => {
-    if (switchingSandbox() || busy()) return;
-    if (effectiveSandboxMode() === mode) return;
-    setSwitchingSandbox(true);
-    try {
-      await switchActiveSessionSandboxMode(mode);
-    } catch (err) {
-      console.error("switch session sandbox failed:", err);
-    } finally {
-      setSwitchingSandbox(false);
     }
   };
 
@@ -303,7 +287,7 @@ export default function Composer() {
     (text().trim().length > 0 || Boolean(selectedSkill()) || reviewComments().length > 0 ||
       imgAttach.images().length > 0 || folderRefs.folders().length > 0 ||
       pasteCollapse.pastes().length > 0 || contextAttach.contexts().length > 0) &&
-    imgAttach.pendingCount() === 0 && !sending() && !switchingSandbox() && !choosingFolder();
+    imgAttach.pendingCount() === 0 && !sending() && !sandbox.switching() && !choosingFolder();
 
   const formatPayloadWithReviews = (raw: string, comments: Array<{ id: string; file: string; line?: number; body: string }>): { prompt: string; reviewIDs: string[] } => {
     const reviewIDs = comments.map((comment) => comment.id);
@@ -355,11 +339,12 @@ export default function Composer() {
     const attachments = imgAttach.toPromptAttachments();
     const currentSkill = selectedSkill() ? { ...selectedSkill()! } : undefined;
     const currentSubagent = selectedSubagent() || undefined;
-    if ((!withPastes.trim() && !hasReviews && attachments.length === 0 && !currentSkill) || sending() || switchingSandbox()) return;
+    if ((!withPastes.trim() && !hasReviews && attachments.length === 0 && !currentSkill) || sending() || sandbox.switching()) return;
     setEnhanceState(null);
     setEnhanceError(null);
     const draftSessionID = sessionID();
     const draftDirectory = workspace.rootDir;
+    const isolatedDraft = sandbox.captureIsolation();
     let targetSessionID = draftSessionID;
     const draft = {
       text: text(), images: imgAttach.images(), pastes: pasteCollapse.pastes(),
@@ -379,7 +364,8 @@ export default function Composer() {
     let cleared = false;
     const clearComposerInput = (resolvedID?: string) => {
       if (resolvedID) targetSessionID = resolvedID;
-      if (cleared) return;
+      if (cleared || (isolatedDraft && !isolatedDraft.ownsDraft())) return;
+      if (resolvedID) isolatedDraft?.stage(resolvedID);
       cleared = true;
       const isCurrent =
         draftSync.isCurrentTarget(draftSessionID, draftDirectory) ||
@@ -410,10 +396,12 @@ export default function Composer() {
       const comments = (draftSessionID ? workspace.reviewCommentsBySession[draftSessionID] ?? [] : []).map((c) => ({ ...c }));
       const raw = needsAsync ? await resolveContextMentionsForSend(withPastes, draftSessionID)
         : expandContextMentions(withPastes, draftSessionID);
+      if (isolatedDraft && !isolatedDraft.ownsDraft()) return;
       const payload = formatPayloadWithReviews(raw, comments);
       const shouldSteerNow = sendMode === "steer" && canSteer();
       const sendOpts = {
         directory: draftDirectory,
+        isolatedDraft: isolatedDraft?.ownsDraft,
         attachments,
         skillSelection: currentSkill,
         ...(currentSubagent ? { subagent: currentSubagent } : {}),
@@ -431,10 +419,12 @@ export default function Composer() {
             return submit();
           }));
       clearComposerInput(id);
+      if (id) isolatedDraft?.accepted();
       for (const commentID of payload.reviewIDs) removeReviewComment(id, commentID);
     } catch (err) {
       console.error("send prompt failed:", err);
       const restoreID = targetSessionID && !isSessionDeleted(targetSessionID) ? targetSessionID : draftSessionID;
+      if (!restoreID && isolatedDraft && !isolatedDraft.ownsDraft()) return;
       if (restoreID && isSessionDeleted(restoreID)) return;
       if (
         queuedEditBridge.rollbackStashedOnError(
@@ -624,7 +614,7 @@ export default function Composer() {
 
         {/* Docked Questions, Approvals, Plan Follow-ups + Contextual Shelf */}
         <SessionGoalBar />
-        <ComposerShelf />
+        <ComposerShelf sandbox={sandbox} />
 
         {/* Main Glass Composer Box */}
         <div
@@ -736,12 +726,12 @@ export default function Composer() {
             workspaceReady={Boolean(workspace.rootDir || (isWorkSurface() && defaultWorkspaceDir()))}
             hasRootDir={Boolean(workspace.rootDir)}
             skillActive={Boolean(selectedSkill())}
-            sandboxMode={effectiveSandboxMode()}
+            sandboxMode={sandbox.mode()}
             runtime={sessionRuntimeForID(sessionID())}
             canEnhance={Boolean(text().trim())}
             enhancing={enhancing()}
             choosingFolder={choosingFolder()}
-            switchingSandbox={switchingSandbox()}
+            switchingSandbox={sandbox.switching()}
             busy={busy()}
             sessionID={sessionID()}
             directory={sessionDirectory(sessionID()) || workspace.rootDir}
@@ -758,7 +748,7 @@ export default function Composer() {
             onOpenSkills={() => openSkillsBrowser(selectedSkill()?.key)}
             onOpenCodeSearch={() => setCodeSearchOpen(true)}
             onOpenConvoy={() => setConvoyOpen(true)}
-            onSwitchSandbox={(m) => void onToggleSandbox(m)}
+            onSwitchSandbox={(m) => void sandbox.toggle(m)}
             onToggleEngine={() => void switchActiveSessionEngine(sessionRuntimeForID(sessionID()) === "native" ? "opencode" : "native")}
             onEnhance={() => void onEnhance()}
             onChooseFolder={() => void chooseFolder()}

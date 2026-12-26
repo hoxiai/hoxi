@@ -10,7 +10,7 @@ export default function ExecutionWaitingIndicator(props: {
   steps: ToolPart[];
   startedAt?: number;
   activeStepLabel?: string;
-  awaitingApproval?: boolean;
+  waitingForUser?: string;
 }) {
   const mountedAt = Date.now();
   const resolveStart = () =>
@@ -28,11 +28,9 @@ export default function ExecutionWaitingIndicator(props: {
     onCleanup(stop);
   });
 
-  const headerText = () => props.awaitingApproval
-    ? t("timeline.waitingApprovalBadge")
-    : props.completedSteps > 0 || Boolean(props.activeStepLabel)
+  const headerText = () => props.waitingForUser || (props.completedSteps > 0 || Boolean(props.activeStepLabel)
       ? t("timeline.executing")
-      : t("timeline.thinking");
+      : t("timeline.thinking"));
 
   return (
     <div
@@ -41,10 +39,10 @@ export default function ExecutionWaitingIndicator(props: {
     >
       <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[13px] text-[var(--accent-primary)]">
         <div class="flex min-w-0 flex-1 basis-48 items-center gap-2">
-          <HoxiActivityLogo active={!props.awaitingApproval} />
+          <HoxiActivityLogo active={!props.waitingForUser} />
           <Show
-            when={props.activeStepLabel && !props.awaitingApproval}
-            fallback={<TextShimmer text={headerText()} active={!props.awaitingApproval} class="shrink-0 font-medium" />}
+            when={props.activeStepLabel && !props.waitingForUser}
+            fallback={<TextShimmer text={headerText()} active={!props.waitingForUser} class="shrink-0 font-medium" />}
           >
             <span class="min-w-0 truncate text-[12px] text-[var(--text-secondary)]" title={props.activeStepLabel}>
               {props.activeStepLabel}

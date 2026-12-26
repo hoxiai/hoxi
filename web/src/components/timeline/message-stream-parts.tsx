@@ -37,6 +37,7 @@ import {
   parseHoxiContextPrompt,
   savedFileToast,
   sessionDirectory,
+  sessionDockRequests,
   showAttachmentActionFeedback,
   workspace,
 } from "../../store/workspace";
@@ -574,11 +575,13 @@ export function LiveExecutionControlBar(props: {
   activeStepLabel?: string;
   lastTurnRole?: string;
 }) {
+  const waitingForUser = createMemo(() => sessionDockRequests(props.sessionID).waiting ||
+    (props.awaitingApproval ? t("timeline.waitingApprovalBadge") : ""));
   return (
     <>
       <Show when={props.showThinking}>
         <ExecutionWaitingIndicator
-          awaitingApproval={props.awaitingApproval}
+          waitingForUser={waitingForUser()}
           completedSteps={props.completedSteps ?? 0}
           steps={props.steps ?? []}
           startedAt={props.startedAt}
@@ -586,8 +589,8 @@ export function LiveExecutionControlBar(props: {
         />
       </Show>
 
-      <Show when={props.isSessionBusy && props.sessionID}>
-        {(id) => <StalledNotice stalledSince={workspace.stalledSinceBySession[id()]} />}
+      <Show when={props.isSessionBusy && !waitingForUser() && props.sessionID ? workspace.stalledSinceBySession[props.sessionID] : undefined}>
+        {(since) => <StalledNotice stalledSince={since()} />}
       </Show>
     </>
   );

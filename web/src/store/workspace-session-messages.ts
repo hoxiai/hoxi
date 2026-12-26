@@ -74,6 +74,8 @@ export async function dispatchSessionPrompt(
     effort?: ReasoningEffort;
     fastMode?: boolean;
     directory?: string;
+    /** One-off isolation; the originating draft also owns activation after provisioning. */
+    isolatedDraft?: () => boolean;
     attachments?: Array<{ type: "file"; mime: string; filename?: string; url: string }>;
     skillSelection?: import("../services/api").SkillSelection;
     imageOptions?: import("../services/api").PromptImageOptions;
@@ -96,6 +98,7 @@ export async function dispatchSessionPrompt(
 ): Promise<string> {
   let id = targetSessionID ?? workspace.activeSessionID;
   const isBrandNewSession = !id;
+  if (options?.isolatedDraft && (id || !options.isolatedDraft())) throw new Error(t("timeline.sessionUnavailable"));
   const requestedDir = normalizeFolderPath(options?.directory) || workspace.rootDir;
   if (id && isSessionDeleted(id)) throw new Error(t("timeline.sessionUnavailable"));
   if (id && hasPendingPrompt(id) && await recoverPendingPrompt(id)) {
@@ -351,8 +354,9 @@ export async function dispatchSessionPrompt(
     );
     id = await newIsolatedSession(isPlaceholderSessionTitle(fallbackTitle) ? undefined : fallbackTitle, {
       directory: requestedDir,
+      ...(options?.isolatedDraft ? { isolated: true, shouldActivate: options.isolatedDraft } : {}),
       onSessionCreated: (createdID) => {
-        if (isSessionDeleted(createdID)) return;
+        if (isSessionDeleted(createdID) || (options?.isolatedDraft && !options.isolatedDraft())) return;
         transferDraftComposerSkill(createdID, requestedDir);
         transferDraftComposerSubagent(createdID, requestedDir);
         stageOptimisticTurn(createdID);
@@ -363,16 +367,17 @@ export async function dispatchSessionPrompt(
   if (isSessionDeleted(id)) throw new Error(t("timeline.sessionUnavailable"));
   stageOptimisticTurn(id);
   initializeSessionAI(id, config);
-  if (isBrandNewSession && workspace.defaultAI.fastMode) setFastMode(false, null);
-  if (isBrandNewSession && workspace.defaultAI.orchestratorOverride) clearSessionOrchestratorOverride(null);
+  if (isBrandNewSession && (!options?.isolatedDraft || workspace.activeSessionID === id)) {
+    if (workspace.defaultAI.fastMode) setFastMode(false, null);
+    if (workspace.defaultAI.orchestratorOverride) clearSessionOrchestratorOverride(null);
+  }
   const fastMode =
     !explicitlySelectedImageModel &&
     appSettings.approvalMode !== "unattended" &&
     sessionGoal(id)?.status !== "active" &&
     resolveEffectiveFastMode(effectiveModel, requestedFastMode);
   const targetDir = sessionDirectory(id) || requestedDir || undefined;
-  // Caller-supplied instructions ride along as a system prefix so the visible
-  // user message stays exactly what the user (or the triggering action) said.
+  // Keep caller instructions in the system prefix, not the visible user message.
   const system = [explicitSystem?.trim(), buildCombinedSystemPrompt(
     buildWorkspaceFoldersSystemPrompt(workspaceFoldersForDir(targetDir || ""))
   )].filter(Boolean).join("\n\n") || undefined;
