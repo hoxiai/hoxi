@@ -45,7 +45,10 @@ Chrome Link uses your existing browser and is not subject to this startup check.
 AI browser activity does not open the inspector. Open it from the tool card
 when you want a preview. On supported macOS and Windows desktops, a floating
 control bar shows the conversation, browser, host and short tab ID when known.
-Use its counter to switch between browsers. The active page in a managed window
+Use its counter to switch between browsers, or collapse it into a compact status
+pill that keeps the activity indicator and **Stop** control accessible while
+moving out of the way (it automatically expands again if a page dialog needs
+input). The active page in a managed window
 gets a brief blue DevTools outline. In daily Chrome, reload Chrome Link 0.3.2
 and pin its toolbar icon to see the per-tab **AI** badge. Background and
 Temporary mode show neither a desktop window nor a floating bar.

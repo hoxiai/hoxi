@@ -96,6 +96,14 @@ func (m *Manager) Capabilities() Capabilities {
 	return m.driver.Capabilities()
 }
 
+// PrimaryWorkArea returns the primary display's usable bounds in top-left logical coordinates.
+func (m *Manager) PrimaryWorkArea() Rect {
+	if m == nil || m.driver == nil {
+		return Rect{X: 0, Y: 0, Width: 1440, Height: 900}
+	}
+	return m.driver.PrimaryWorkArea()
+}
+
 // SetMessageHandler registers the fallback callback invoked when an overlay
 // WebView sends a message that does not have a dedicated keyed handler.
 func (m *Manager) SetMessageHandler(fn MessageHandler) {

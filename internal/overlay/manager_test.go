@@ -110,6 +110,9 @@ func TestManagerLifecyclePersistenceAndEvents(t *testing.T) {
 	stateFile := filepath.Join(dir, "overlay-state.json")
 	drv := newFakeDriver()
 	mgr := newManagerWithDriver(drv, stateFile)
+	if got := mgr.PrimaryWorkArea(); got != drv.workArea {
+		t.Fatalf("unexpected PrimaryWorkArea: got %+v want %+v", got, drv.workArea)
+	}
 
 	events, unsub := mgr.Subscribe()
 	defer unsub()
