@@ -1,6 +1,7 @@
 // web/src/i18n/locales/zh-CN/timeline.ts
 import type { TimelineI18n } from "../../types";
 import { timelineAttachments } from "./timeline-attachments";
+import { timelineSubtasks } from "./timeline-subtasks";
 
 export const timeline: TimelineI18n = {
   autoFailoverReasonRegion: "服务地区限制",
@@ -508,13 +509,7 @@ export const timeline: TimelineI18n = {
   inlineSubtasksEditBtn: "微调拆解",
   inlineSubtasksDoneEditBtn: "完成编辑",
   inlineSubtasksAutoReport: "全部完成后自动合并并汇回主对话收口",
-  inlineSubtasksFinalizingBadge: "正在汇回主对话收口…",
-  inlineSubtasksFinalizedBadge: "已自动汇回主对话",
-  inlineSubtasksFinalizeFailed: "自动收口失败：{error}",
-  inlineSubtasksMergeConflictNotice: "自动合并遇到冲突，已交由主对话语义处理",
-  inlineSubtasksMergeBtn: "合并改动到当前会话",
-  inlineSubtasksMergedBadge: "改动已合并",
-  inlineSubtasksSummarizeBtn: "汇入当前对话总结",
+  ...timelineSubtasks,
   inlineSubtasksDependsOn: "依赖：{ids}",
   inlineSubtasksDependsShort: "依赖 {ids}",
   inlineSubtasksIndependent: "可并行",
@@ -533,9 +528,6 @@ export const timeline: TimelineI18n = {
   inlineSubtasksLoadHistoryBtn: "加载完整历史",
   inlineSubtasksRestoreFailed: "无法核对已绑定计划的状态",
   inlineSubtasksRestoreRetryBtn: "重试核对",
-  spawnedSubtasksShelfPill: "{running} 执行中 · 共 {total} 个",
-  spawnedSubtasksShelfFinalizing: "主任务收口中…",
-  spawnedSubtasksShelfDone: "子任务已完成（{succeeded}/{total}）",
   sandboxMergePromptTitle: "沙盒任务已完成 — 是否合并回 {branch}？",
   sandboxMergePromptMetaDirty: "分支 {sandbox} · {count} 个文件改动待合入",
   sandboxMergePromptMetaAhead: "分支 {sandbox} · 领先 {branch} {count} 个提交",

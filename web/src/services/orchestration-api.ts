@@ -11,6 +11,8 @@ export type ConvoyTaskStatus =
 
 export type ConvoyFinalizeStatus = "" | "pending" | "dispatched" | "skipped" | "failed";
 
+export type ConvoyFinalizeTurnStatus = "" | "running" | "completed" | "failed";
+
 export interface ConvoyTaskSpec {
   id: string;
   title?: string;
@@ -40,6 +42,7 @@ export interface ConvoyPlan {
   parentSessionID?: string;
   title: string;
   directory: string;
+  baseCommits?: Record<string, string>;
   mode?: string;
   provider?: string;
   model?: string;
@@ -51,6 +54,10 @@ export interface ConvoyPlan {
   epoch?: number;
   status: ConvoyTaskStatus;
   finalizeStatus?: ConvoyFinalizeStatus;
+  finalizeMessageID?: string;
+  finalizeTurnStatus?: ConvoyFinalizeTurnStatus;
+  finalizeTurnError?: string;
+  finalizeCompletedAt?: number;
   finalizedEpoch?: number;
   finalizedAt?: number;
   finalizeError?: string;

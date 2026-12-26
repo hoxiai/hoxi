@@ -8,6 +8,8 @@ import {
   archiveSession,
   autoStartLiveTurnConvoyPlans,
   bindInlineConvoyPlan,
+  buildConvoyCompletionSummaryPrompt,
+  buildConvoyConflictResolutionPrompt,
   clearBoundInlineConvoyPlan,
   clearInlineSubtaskCardDraft,
   clearSessionInterrupted,
@@ -27,7 +29,9 @@ import {
   indexSession,
   indexedSession,
   initialSessionAI,
+  isConvoyPlanSettled,
   isLiveStreamedAssistantMessage,
+  isMoreAdvancedConvoyPlan,
   isSessionIDArchived,
   isSessionModelInheritedFromDefault,
   markLiveStreamedAssistantMessage,
@@ -43,6 +47,7 @@ import {
   setWorkspace,
   updateInlineSubtaskCardDraft,
   updateSessionAI,
+  type ConvoyPlan,
   workspace,
 } from "../store/workspace";
 import { assertDeepEqual, assertEqual, assertTrue, describe, it } from "./test-harness";
@@ -619,5 +624,56 @@ describe("orchestration reload, cross-device sync, stale archive, and turn-scope
       globalThis.fetch = origFetch;
       setWorkspace(reconcile(saved));
     }
+  });
+
+  it("tracks finalizeTurnStatus settlement, ordering, and anti-clobber conflict prompts", () => {
+    assertEqual(
+      isConvoyPlanSettled({ status: "failed", finalizeStatus: "dispatched", finalizeTurnStatus: "running" }),
+      false,
+      "plan with running parent wrap-up turn is not yet settled"
+    );
+    assertEqual(
+      isConvoyPlanSettled({ status: "failed", finalizeStatus: "dispatched", finalizeTurnStatus: "completed" }),
+      true,
+      "plan settles once parent wrap-up turn completes"
+    );
+    assertEqual(
+      isConvoyPlanSettled({ status: "failed", finalizeStatus: "dispatched", finalizeTurnStatus: "failed" }),
+      true,
+      "plan settles once parent wrap-up turn fails"
+    );
+
+    const basePlan: ConvoyPlan = {
+      id: "plan_turn_order",
+      parentSessionID: "ses_turn_order",
+      title: "Declutter",
+      directory: "/tmp/haodiaoyu",
+      concurrency: 2,
+      isolated: true,
+      status: "failed",
+      finalizeStatus: "dispatched",
+      finalizeTurnStatus: "running",
+      finalizedAt: 1000,
+      createdAt: 500,
+      updatedAt: 1000,
+      tasks: [
+        { id: "a", prompt: "edit footer", status: "succeeded", sessionID: "ses_a" },
+        { id: "b", prompt: "verify", status: "failed", error: "could not combine prerequisite changes: merge conflict" },
+      ],
+    };
+    const completedPlan: ConvoyPlan = {
+      ...basePlan,
+      finalizeTurnStatus: "completed",
+      finalizeCompletedAt: 1200,
+    };
+    assertEqual(isMoreAdvancedConvoyPlan(completedPlan, basePlan), true, "completed wrap-up turn advances over running");
+    assertEqual(isMoreAdvancedConvoyPlan(basePlan, completedPlan), false, "running wrap-up turn must not regress completed");
+
+    const summaryPrompt = buildConvoyCompletionSummaryPrompt(basePlan);
+    assertTrue(summaryPrompt.includes("git -C <worktree> diff"), "unmerged isolated summary prompt warns to diff-merge");
+    assertTrue(summaryPrompt.includes("Never blindly copy"), "unmerged isolated summary prompt forbids blind file copy");
+
+    const conflictPrompt = buildConvoyConflictResolutionPrompt(basePlan, "merge conflict: FishingFooter.vue");
+    assertTrue(conflictPrompt.includes("Never blindly overwrite"), "conflict prompt forbids overwriting newer workspace commits");
   });
 });

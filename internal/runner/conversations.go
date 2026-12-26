@@ -677,6 +677,10 @@ func (s *Service) CreateConversation(ctx context.Context, body CreateSessionRequ
 	if err != nil {
 		return SessionInfo{}, http.StatusBadRequest, err
 	}
+	baseCommit, err := normalizeBaseCommitRef(body.BaseCommit)
+	if err != nil {
+		return SessionInfo{}, http.StatusBadRequest, err
+	}
 	readOnlyPaths, writablePaths, err := normalizeCreatePathScope(projDir, body.ReadOnlyPaths, body.DeniedPaths, body.WritablePaths)
 	if err != nil {
 		return SessionInfo{}, http.StatusBadRequest, err
@@ -701,6 +705,7 @@ func (s *Service) CreateConversation(ctx context.Context, body CreateSessionRequ
 		Runtime:        "opencode",
 		ProjectDir:     projDir,
 		SandboxMode:    sandboxMode,
+		BaseCommit:     baseCommit,
 		CommandSandbox: commandSandbox,
 		ReadOnlyPaths:  readOnlyPaths,
 		WritablePaths:  writablePaths,

@@ -26,6 +26,7 @@ type CreateSessionRequest struct {
 	Mode           string   `json:"mode"`
 	Agent          string   `json:"agent,omitempty"`
 	SandboxMode    string   `json:"sandboxMode"`
+	BaseCommit     string   `json:"baseCommit,omitempty"`
 	CommandSandbox bool     `json:"commandSandbox"`
 	ReadOnlyPaths  []string `json:"readOnlyPaths,omitempty"`
 	DeniedPaths    []string `json:"deniedPaths,omitempty"`
@@ -74,6 +75,10 @@ func (s *Service) CreateSession(body CreateSessionRequest, directory string) (Se
 		return SessionInfo{}, http.StatusBadRequest, err
 	}
 	sandboxMode, commandSandbox, err := s.unattendedSessionShape(body.SandboxMode, body.CommandSandbox)
+	if err != nil {
+		return SessionInfo{}, http.StatusBadRequest, err
+	}
+	baseCommit, err := normalizeBaseCommitRef(body.BaseCommit)
 	if err != nil {
 		return SessionInfo{}, http.StatusBadRequest, err
 	}
@@ -165,6 +170,7 @@ func (s *Service) CreateSession(body CreateSessionRequest, directory string) (Se
 		Runtime:        rt,
 		ProjectDir:     projDir,
 		SandboxMode:    sandboxMode,
+		BaseCommit:     baseCommit,
 		CommandSandbox: commandSandbox,
 		ReadOnlyPaths:  readOnlyPaths,
 		WritablePaths:  writablePaths,

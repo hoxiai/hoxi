@@ -14,6 +14,7 @@ import {
   type ConvoyAppendTasksRequest,
   type ConvoyDraftRequest,
   type ConvoyFinalizeStatus,
+  type ConvoyFinalizeTurnStatus,
   type ConvoyPlan,
   type ConvoyPlanRequest,
   type ConvoyTaskSpec,
@@ -36,8 +37,8 @@ import { isSessionDeleted, sessionDirectory } from "./session-query";
 import { workspace, type QueuedPromptItem } from "./workspace-state";
 
 export type {
-  ConvoyAppendTasksRequest, ConvoyDraftRequest, ConvoyFinalizeStatus, ConvoyPlan, ConvoyPlanRequest,
-  ConvoyTaskSpec, ConvoyTaskState, ConvoyTaskStatus,
+  ConvoyAppendTasksRequest, ConvoyDraftRequest, ConvoyFinalizeStatus, ConvoyFinalizeTurnStatus,
+  ConvoyPlan, ConvoyPlanRequest, ConvoyTaskSpec, ConvoyTaskState, ConvoyTaskStatus,
 };
 
 const [spawnedPlansBySession, setSpawnedPlansBySession] = createSignal<
@@ -70,6 +71,12 @@ function bumpConvoyPlanCacheVersion(planID: string): number {
   return next;
 }
 
+function finalizeTurnRank(status?: ConvoyFinalizeTurnStatus): number {
+  if (status === "completed" || status === "failed") return 2;
+  if (status === "running") return 1;
+  return 0;
+}
+
 export function isMoreAdvancedConvoyPlan(candidate: ConvoyPlan, existing: ConvoyPlan): boolean {
   if (candidate.updatedAt !== existing.updatedAt) {
     return candidate.updatedAt > existing.updatedAt;
@@ -80,8 +87,14 @@ export function isMoreAdvancedConvoyPlan(candidate: ConvoyPlan, existing: Convoy
   if ((candidate.mergedAt ?? 0) !== (existing.mergedAt ?? 0)) {
     return (candidate.mergedAt ?? 0) > (existing.mergedAt ?? 0);
   }
+  if ((candidate.finalizeCompletedAt ?? 0) !== (existing.finalizeCompletedAt ?? 0)) {
+    return (candidate.finalizeCompletedAt ?? 0) > (existing.finalizeCompletedAt ?? 0);
+  }
   if ((candidate.finalizedAt ?? 0) !== (existing.finalizedAt ?? 0)) {
     return (candidate.finalizedAt ?? 0) > (existing.finalizedAt ?? 0);
+  }
+  if (finalizeTurnRank(candidate.finalizeTurnStatus) !== finalizeTurnRank(existing.finalizeTurnStatus)) {
+    return finalizeTurnRank(candidate.finalizeTurnStatus) > finalizeTurnRank(existing.finalizeTurnStatus);
   }
   if (isConvoyPlanSettled(candidate) !== isConvoyPlanSettled(existing)) {
     return isConvoyPlanSettled(candidate);
@@ -238,9 +251,11 @@ function runVersionedConvoyPlanFetch(
   return promise;
 }
 
-export function isConvoyPlanSettled(plan: Pick<ConvoyPlan, "status" | "finalizeStatus">): boolean {
+export function isConvoyPlanSettled(
+  plan: Pick<ConvoyPlan, "status" | "finalizeStatus" | "finalizeTurnStatus">
+): boolean {
   const terminal = plan.status === "succeeded" || plan.status === "failed" || plan.status === "cancelled";
-  return terminal && plan.finalizeStatus !== "pending";
+  return terminal && plan.finalizeStatus !== "pending" && plan.finalizeTurnStatus !== "running";
 }
 
 export function handleOrchestrationUpdatedEvent(payload?: { planID?: string; parentSessionID?: string }): void {

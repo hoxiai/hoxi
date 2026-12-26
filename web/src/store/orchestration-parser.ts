@@ -318,6 +318,12 @@ export function buildConvoyCompletionSummaryPrompt(plan: ConvoyPlan): string {
     const detail = task.summary?.trim() || task.error?.trim() || "(no summary)";
     lines.push(`- **${task.id}** [${statusTag}]${task.sessionID ? ` (session \`${task.sessionID}\`)` : ""}: ${detail}`);
   }
+  if (!plan.mergedAt && plan.isolated) {
+    lines.push(
+      "",
+      "IMPORTANT: If you integrate changes from unmerged subtask worktrees, inspect each worktree's diff against its base commit (`git -C <worktree> diff`) and perform a 3-way semantic merge. Never blindly copy whole files over this workspace because HEAD may have advanced."
+    );
+  }
   lines.push(
     "",
     "Please review the completed subtask outcomes, verify the integrated state if needed, and summarize the final result."
@@ -351,7 +357,8 @@ export function buildConvoyConflictResolutionPrompt(
   }
   lines.push(
     "",
-    "Please inspect the diffs across those subtask worktrees/branches, semantically combine all of their changes into the current workspace without losing any subtask's work, and run the relevant tests to verify."
+    "IMPORTANT: Inspect each worktree's diff relative to its base commit (`git -C <worktree> diff`) and compare with the current workspace HEAD. Never blindly overwrite workspace files with raw copies (`cp` / `shutil.copy`), because newer commits may already exist in this workspace.",
+    "Please semantically combine all subtask diffs into the current workspace without losing any subtask's work or newer workspace commits, and run the relevant tests to verify."
   );
   return lines.join("\n");
 }

@@ -55,6 +55,8 @@ type SessionRequest struct {
 	Agent           string
 	Provider        string
 	Model           string
+	// BaseCommit optionally pins the isolated worktree's initial commit SHA.
+	BaseCommit string
 	// Isolated asks for a dedicated git worktree instead of Directory itself.
 	Isolated bool
 }
@@ -111,6 +113,7 @@ func clonePlan(plan Plan) Plan {
 		tasks[i] = task
 	}
 	plan.Tasks = tasks
+	plan.BaseCommits = cloneBaseCommits(plan.BaseCommits)
 	return plan
 }
 
@@ -181,6 +184,10 @@ func (s *Service) Create(request PlanRequest) (Plan, error) {
 	isolated := s.canIsolatePlan(request)
 	request.Concurrency = s.capConcurrency(request, isolated)
 	autoFinalize, autoMerge := resolveAutoFinalize(request, isolated)
+	var baseCommits map[string]string
+	if isolated {
+		baseCommits = s.resolveBaseCommits(request.TargetWorkspaceDirs(), nil)
+	}
 	plan := Plan{
 		Isolated:        isolated,
 		AutoFinalize:    autoFinalize,
@@ -190,6 +197,7 @@ func (s *Service) Create(request PlanRequest) (Plan, error) {
 		ParentSessionID: request.ParentSessionID,
 		Title:           request.Title,
 		Directory:       directory,
+		BaseCommits:     baseCommits,
 		Mode:            request.Mode,
 		Provider:        request.Provider,
 		Model:           request.Model,
@@ -302,6 +310,7 @@ func (s *Service) Cancel(id string) (Plan, error) {
 		return Plan{}, ErrPlanNotFound
 	}
 	var snap planSnapshot
+	var cancel context.CancelFunc
 	if !terminal(run.plan.Status) {
 		run.plan.Status = StatusCancelled
 		if run.plan.FinalizeStatus == FinalizePending {
@@ -314,14 +323,16 @@ func (s *Service) Cancel(id string) (Plan, error) {
 		}
 		run.plan.UpdatedAt = time.Now().UnixMilli()
 		snap = snapshotLocked(run)
+		cancel = run.cancel
+		run.cancel = nil
 	} else if run.plan.FinalizeStatus == FinalizePending {
 		run.plan.FinalizeStatus = FinalizeSkipped
 		run.plan.RestartPending = false
 		run.plan.UpdatedAt = time.Now().UnixMilli()
 		snap = snapshotLocked(run)
+		cancel = run.cancel
+		run.cancel = nil
 	}
-	cancel := run.cancel
-	run.cancel = nil
 	plan := clonePlan(run.plan)
 	// Collect live sessions before cancelling: a cancelled task marks itself
 	// cancelled at once and would otherwise drop out of the abort list.
@@ -386,9 +397,29 @@ func (s *Service) Retry(id string) (Plan, error) {
 		AutoMerge:       boolPtr(run.plan.AutoMerge),
 	}
 	isolated := run.plan.Isolated
+	retryProbePlan := clonePlan(run.plan)
 	s.mu.Unlock()
 
 	cappedConcurrency := s.capConcurrency(probeReq, isolated)
+	var retryBaseCommits map[string]string
+	if isolated {
+		succeededRoots := make(map[string]bool)
+		allRoots := make([]string, 0, len(retryProbePlan.Tasks)+1)
+		for _, task := range retryProbePlan.Tasks {
+			root := taskStateWorkspaceDir(retryProbePlan.Directory, task)
+			allRoots = append(allRoots, root)
+			if task.Status == StatusSucceeded {
+				succeededRoots[root] = true
+			}
+		}
+		preserved := make(map[string]string)
+		for root := range succeededRoots {
+			if commit := retryProbePlan.baseCommitForDir(root); commit != "" {
+				preserved[root] = commit
+			}
+		}
+		retryBaseCommits = s.resolveBaseCommits(allRoots, preserved)
+	}
 
 	s.lockPlanUpdates(id)
 	run = s.plans[id]
@@ -416,6 +447,9 @@ func (s *Service) Retry(id string) (Plan, error) {
 	}
 	plan := clonePlan(run.plan)
 	plan.Concurrency = cappedConcurrency
+	if plan.Isolated && len(retryBaseCommits) > 0 {
+		plan.BaseCommits = cloneBaseCommits(retryBaseCommits)
+	}
 	for i := range plan.Tasks {
 		task := &plan.Tasks[i]
 		if task.Status == StatusSucceeded {
@@ -540,6 +574,7 @@ func (s *Service) run(ctx context.Context, id string, request PlanRequest, epoch
 
 func (s *Service) executeTask(ctx context.Context, planID string, index int, spec TaskSpec, request PlanRequest, epoch int64) {
 	taskID := spec.ID
+	taskRoot := spec.EffectiveWorkspaceDir(request.Directory)
 	s.mu.Lock()
 	run := s.plans[planID]
 	if run == nil || run.epoch != epoch {
@@ -547,12 +582,11 @@ func (s *Service) executeTask(ctx context.Context, planID string, index int, spe
 		return
 	}
 	isolated := run.plan.Isolated
+	baseCommit := run.plan.baseCommitForDir(taskRoot)
 	existingSessionID := strings.TrimSpace(run.plan.Tasks[index].SessionID)
 	alreadyMerged := run.plan.Tasks[index].PrerequisitesMerged
 	sameRootDeps, crossRootDeps, prerequisites := partitionTaskPrerequisites(run.plan, index)
 	s.mu.Unlock()
-
-	taskRoot := spec.EffectiveWorkspaceDir(request.Directory)
 	if !isolated {
 		// Shared-directory plans run one task per directory, not just one per
 		// plan: a second convoy on the same folder must not edit files
@@ -588,6 +622,7 @@ func (s *Service) executeTask(ctx context.Context, planID string, index int, spe
 			Agent:           taskAgent,
 			Provider:        taskReq.Provider,
 			Model:           taskReq.Model,
+			BaseCommit:      baseCommit,
 			Isolated:        isolated,
 		})
 		if err != nil {
@@ -616,6 +651,9 @@ func (s *Service) executeTask(ctx context.Context, planID string, index int, spe
 	}
 	if isolated && len(prerequisites) > 0 && !alreadyMerged {
 		if err := s.sessions.Merge(sessionID, prerequisites); err != nil {
+			if !isResume && strings.TrimSpace(sessionID) != "" {
+				s.cleanupCleanTaskWorktree(sessionID)
+			}
 			s.completeTask(planID, epoch, taskID, sessionID, "", fmt.Errorf("could not combine prerequisite changes: %w", err))
 			return
 		}
@@ -713,6 +751,10 @@ func (s *Service) finishLocked(planID string, epoch int64) (planSnapshot, bool) 
 		}
 	} else if s.canAutoFinalizeLocked(run, epoch) {
 		run.plan.FinalizeStatus = FinalizePending
+		run.plan.FinalizeMessageID = ""
+		run.plan.FinalizeTurnStatus = FinalizeTurnNone
+		run.plan.FinalizeTurnError = ""
+		run.plan.FinalizeCompletedAt = 0
 		run.plan.FinalizeError = ""
 		run.plan.MergeError = ""
 		shouldFinalize = true

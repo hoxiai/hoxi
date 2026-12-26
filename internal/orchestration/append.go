@@ -135,6 +135,7 @@ func (s *Service) AppendTasks(id string, req AppendTasksRequest) (Plan, error) {
 	planDir := run.plan.Directory
 	parentID := run.plan.ParentSessionID
 	planIsolated := run.plan.Isolated
+	existingBaseCommits := cloneBaseCommits(run.plan.BaseCommits)
 	probeReq := planRequestFromPlan(run.plan)
 	if req.Concurrency > probeReq.Concurrency {
 		probeReq.Concurrency = req.Concurrency
@@ -201,12 +202,14 @@ func (s *Service) AppendTasks(id string, req AppendTasksRequest) (Plan, error) {
 		return Plan{}, buildScopeError(scopeIssues, firstScopeErr)
 	}
 
+	var appendBaseCommits map[string]string
 	if planIsolated {
 		isoProbe := probeReq
 		isoProbe.Tasks = normalized
 		if !s.canIsolatePlan(isoProbe) {
 			return Plan{}, ErrPlanIsolationIncompatible
 		}
+		appendBaseCommits = s.resolveBaseCommits(isoProbe.TargetWorkspaceDirs(), existingBaseCommits)
 	}
 	cappedConcurrency := s.capConcurrency(probeReq, planIsolated)
 
@@ -273,6 +276,16 @@ func (s *Service) AppendTasks(id string, req AppendTasksRequest) (Plan, error) {
 	}
 
 	plan := clonePlan(run.plan)
+	if plan.Isolated && len(appendBaseCommits) > 0 {
+		for root, commit := range appendBaseCommits {
+			if existingBaseCommit(plan.BaseCommits, root) == "" {
+				if plan.BaseCommits == nil {
+					plan.BaseCommits = make(map[string]string)
+				}
+				plan.BaseCommits[root] = commit
+			}
+		}
+	}
 	for _, task := range finalNew {
 		plan.Tasks = append(plan.Tasks, TaskState{
 			ID:           task.ID,
@@ -304,6 +317,10 @@ func (s *Service) commitPlanChangeLocked(run *planRun, plan Plan, reopen bool) (
 		plan.Status = StatusRunning
 		plan.Error = ""
 		plan.FinalizeStatus = FinalizeNone
+		plan.FinalizeMessageID = ""
+		plan.FinalizeTurnStatus = FinalizeTurnNone
+		plan.FinalizeTurnError = ""
+		plan.FinalizeCompletedAt = 0
 		plan.FinalizeError = ""
 		plan.FinalizedAt = 0
 		plan.MergeError = ""

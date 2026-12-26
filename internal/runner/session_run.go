@@ -90,23 +90,106 @@ func (s *Service) WaitSessionIdle(ctx context.Context, sessionID string) error {
 // active user turn. Returns (false, nil) when the session is busy so the caller
 // can wait for idle and retry.
 func (s *Service) StartPromptIfIdle(ctx context.Context, sessionID string, req PromptRequest) (bool, error) {
+	dispatched, _, err := s.StartPromptIfIdleWithReceipt(ctx, sessionID, req)
+	return dispatched, err
+}
+
+// StartPromptIfIdleWithReceipt behaves like StartPromptIfIdle and also returns
+// the dispatched turn's PromptReceipt (including its user MessageID).
+func (s *Service) StartPromptIfIdleWithReceipt(ctx context.Context, sessionID string, req PromptRequest) (bool, PromptReceipt, error) {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
-		return false, ErrSessionNotFound
+		return false, PromptReceipt{}, ErrSessionNotFound
 	}
 	unlock := s.turnMu.lock(sessionID)
 	defer unlock()
 	if _, ok := s.store.Meta(sessionID); !ok {
-		return false, ErrSessionNotFound
+		return false, PromptReceipt{}, ErrSessionNotFound
 	}
 	if s.isSessionBusy(sessionID) {
-		return false, nil
+		return false, PromptReceipt{}, nil
 	}
-	_, _, err := s.startPromptLocked(ctx, sessionID, "", req)
+	_, receipt, err := s.startPromptLocked(ctx, sessionID, "", req)
 	if err != nil {
-		return false, err
+		return false, PromptReceipt{}, err
 	}
-	return true, nil
+	return true, receipt, nil
+}
+
+// WaitTurnOutcome blocks until the turn identified by userMsgID finishes (or
+// ctx is cancelled) and returns that turn's assistant outcome without aborting
+// the session when ctx cancels.
+func (s *Service) WaitTurnOutcome(ctx context.Context, sessionID, userMsgID string) (string, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	userMsgID = strings.TrimSpace(userMsgID)
+	if sessionID == "" {
+		return "", ErrSessionNotFound
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if userMsgID != "" {
+		found, hasLater := s.hasSubsequentUserTurn(sessionID, userMsgID)
+		if !found {
+			return "", ErrSessionNotFound
+		}
+		if hasLater {
+			return s.turnOutcome(sessionID, userMsgID)
+		}
+	}
+	s.mu.Lock()
+	ap := s.procs[sessionID]
+	s.mu.Unlock()
+	if ap != nil {
+		select {
+		case <-ap.done:
+			if ap.wasRestarting() {
+				if ctx.Err() != nil {
+					return "", ctx.Err()
+				}
+				return "", context.Canceled
+			}
+			if ap.wasSteered() {
+				if err := s.WaitSessionIdle(ctx, sessionID); err != nil {
+					return "", err
+				}
+				return s.lastTurnOutcome(sessionID)
+			}
+			if ap.wasAborted() && ap.stall.abortError() == nil {
+				out, err := s.turnOutcome(sessionID, userMsgID)
+				if err != nil {
+					return out, err
+				}
+				return out, ErrTurnAborted
+			}
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		return s.turnOutcome(sessionID, userMsgID)
+	}
+	if err := s.WaitSessionIdle(ctx, sessionID); err != nil {
+		return "", err
+	}
+	return s.turnOutcome(sessionID, userMsgID)
+}
+
+func (s *Service) hasSubsequentUserTurn(sessionID, userMsgID string) (found bool, hasLater bool) {
+	found = s.store.VisitTurns(sessionID, func(rec SessionRecord) {
+		seenTarget := false
+		for _, turn := range rec.Turns {
+			if turn.Info.Role != "user" {
+				continue
+			}
+			if seenTarget {
+				hasLater = true
+				return
+			}
+			if turn.Info.ID == userMsgID {
+				seenTarget = true
+			}
+		}
+	})
+	return found, hasLater
 }
 
 // RunPromptAndWait submits one turn to a Hoxi conversation and blocks until the

@@ -25,6 +25,7 @@ import {
   toggleSubtaskRowExpanded,
   type BuildConvoyTaskSpecsResult,
   type ConvoyFinalizeStatus,
+  type ConvoyFinalizeTurnStatus,
   type ConvoyMonitorGroups,
   type ConvoyPlan,
   type ConvoyPlanCounts,
@@ -673,30 +674,57 @@ export function LiveSubtaskMonitorList(props: {
   );
 }
 
-export function ConvoyFinalizeBadge(props: { status?: ConvoyFinalizeStatus; compact?: boolean }) {
+export function ConvoyFinalizeBadge(props: {
+  status?: ConvoyFinalizeStatus;
+  turnStatus?: ConvoyFinalizeTurnStatus;
+  hasIssues?: boolean;
+  compact?: boolean;
+}) {
+  const pad = () => (props.compact ? "px-1.5 py-0.5 text-[10.5px]" : "px-2.5 py-1 text-[11px]");
+  const iconSize = () => (props.compact ? 10 : 11);
+  const badge = createMemo(() => {
+    if (props.status === "pending") {
+      return { tone: "accent" as const, icon: "spin" as const, label: t("timeline.inlineSubtasksFinalizingBadge") };
+    }
+    if (props.status !== "dispatched") return null;
+    if (props.turnStatus === "running") {
+      return {
+        tone: "accent" as const,
+        icon: "spin" as const,
+        label: props.hasIssues ? t("timeline.inlineSubtasksHandlingIssuesBadge") : t("timeline.inlineSubtasksHandlingBadge"),
+      };
+    }
+    if (props.turnStatus === "failed") {
+      return { tone: "danger" as const, icon: "error" as const, label: t("timeline.inlineSubtasksHandleFailedBadge") };
+    }
+    if (props.turnStatus === "completed") {
+      return {
+        tone: "ok" as const,
+        icon: "check" as const,
+        label: props.hasIssues ? t("timeline.inlineSubtasksHandledIssuesBadge") : t("timeline.inlineSubtasksHandledBadge"),
+      };
+    }
+    return { tone: "ok" as const, icon: "check" as const, label: t("timeline.inlineSubtasksFinalizedBadge") };
+  });
   return (
-    <>
-      <Show when={props.status === "pending"}>
+    <Show when={badge()}>
+      {(b) => (
         <span
-          class={`inline-flex items-center gap-1 rounded-lg bg-[var(--accent-surface)]/70 font-medium text-[var(--accent-primary)] ${
-            props.compact ? "px-1.5 py-0.5 text-[10.5px]" : "px-2.5 py-1 text-[11px]"
+          class={`inline-flex items-center gap-1 rounded-lg font-medium ${pad()} ${
+            b().tone === "danger"
+              ? "bg-[var(--danger-surface)]/75 text-[var(--danger-text)]"
+              : b().tone === "accent"
+                ? "bg-[var(--accent-surface)]/70 text-[var(--accent-primary)]"
+                : "bg-[var(--ok-surface)]/70 text-[var(--ok-text)]"
           }`}
         >
-          <LoaderCircle size={props.compact ? 10 : 11} class="animate-spin" />
-          <span>{t("timeline.inlineSubtasksFinalizingBadge")}</span>
+          <Show when={b().icon === "spin"}><LoaderCircle size={iconSize()} class="animate-spin" /></Show>
+          <Show when={b().icon === "check"}><CheckCircle2 size={iconSize()} /></Show>
+          <Show when={b().icon === "error"}><XCircle size={iconSize()} /></Show>
+          <span>{b().label}</span>
         </span>
-      </Show>
-      <Show when={props.status === "dispatched"}>
-        <span
-          class={`inline-flex items-center gap-1 rounded-lg bg-[var(--ok-surface)]/70 font-medium text-[var(--ok-text)] ${
-            props.compact ? "px-1.5 py-0.5 text-[10.5px]" : "px-2.5 py-1 text-[11px]"
-          }`}
-        >
-          <CheckCircle2 size={props.compact ? 10 : 11} />
-          <span>{t("timeline.inlineSubtasksFinalizedBadge")}</span>
-        </span>
-      </Show>
-    </>
+      )}
+    </Show>
   );
 }
 
@@ -706,23 +734,29 @@ export function ConvoyNoticeBanner(props: {
   canResolveConflict: boolean;
   onResolveConflict: (err: string) => void;
 }) {
+  const conflictError = createMemo(() => {
+    const p = props.plan;
+    if (!props.canResolveConflict) return "";
+    if (p?.finalizeStatus === "dispatched" && p.finalizeTurnStatus !== "failed") return "";
+    const taskConflict = p?.tasks.find((item) => item.status === "failed" && item.error && isSandboxMergeConflictError(item.error))?.error ?? "";
+    const raw = props.error || p?.mergeError || taskConflict;
+    return raw && isSandboxMergeConflictError(raw) ? raw : "";
+  });
+
   const message = createMemo(() => {
     if (props.error) return props.error;
     const p = props.plan;
     if (!p) return null;
     if (p.finalizeError) return t("timeline.inlineSubtasksFinalizeFailed", { error: p.finalizeError });
+    if (p.finalizeTurnStatus === "failed" && p.finalizeTurnError) {
+      return t("timeline.inlineSubtasksHandleFailedNotice", { error: p.finalizeTurnError });
+    }
     if (!p.mergedAt && p.mergeError) {
-      return p.finalizeStatus === "dispatched"
+      return p.finalizeStatus === "dispatched" && p.finalizeTurnStatus !== "failed"
         ? t("timeline.inlineSubtasksMergeConflictNotice")
         : p.mergeError;
     }
-    return null;
-  });
-
-  const conflictError = createMemo(() => {
-    const raw = props.error || props.plan?.mergeError || "";
-    if (!raw || !props.canResolveConflict || props.plan?.finalizeStatus === "dispatched") return "";
-    return isSandboxMergeConflictError(raw) ? raw : "";
+    return conflictError() || null;
   });
 
   return (

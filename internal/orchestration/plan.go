@@ -59,31 +59,36 @@ type TaskState struct {
 }
 
 type Plan struct {
-	ID                string      `json:"id"`
-	ParentSessionID   string      `json:"parentSessionID,omitempty"`
-	Title             string      `json:"title"`
-	Directory         string      `json:"directory"`
-	Mode              string      `json:"mode,omitempty"`
-	Provider          string      `json:"provider,omitempty"`
-	Model             string      `json:"model,omitempty"`
-	Concurrency       int         `json:"concurrency"`
-	Isolated          bool        `json:"isolated"` // every task runs in its own git worktree
-	AutoFinalize      bool        `json:"autoFinalize,omitempty"`
-	AutoMerge         bool        `json:"autoMerge,omitempty"`
-	Epoch             int64       `json:"epoch,omitempty"`
-	Status            string      `json:"status"`
-	FinalizeStatus    string      `json:"finalizeStatus,omitempty"`
-	FinalizedEpoch    int64       `json:"finalizedEpoch,omitempty"`
-	FinalizedAt       int64       `json:"finalizedAt,omitempty"`
-	FinalizeError     string      `json:"finalizeError,omitempty"`
-	MergeError        string      `json:"mergeError,omitempty"`
-	RestartPending    bool        `json:"restartPending,omitempty"`
-	RestartRecoveries int         `json:"restartRecoveries,omitempty"`
-	Tasks             []TaskState `json:"tasks"`
-	CreatedAt         int64       `json:"createdAt"`
-	UpdatedAt         int64       `json:"updatedAt"`
-	MergedAt          int64       `json:"mergedAt,omitempty"`
-	Error             string      `json:"error,omitempty"`
+	ID                  string            `json:"id"`
+	ParentSessionID     string            `json:"parentSessionID,omitempty"`
+	Title               string            `json:"title"`
+	Directory           string            `json:"directory"`
+	BaseCommits         map[string]string `json:"baseCommits,omitempty"`
+	Mode                string            `json:"mode,omitempty"`
+	Provider            string            `json:"provider,omitempty"`
+	Model               string            `json:"model,omitempty"`
+	Concurrency         int               `json:"concurrency"`
+	Isolated            bool              `json:"isolated"` // every task runs in its own git worktree
+	AutoFinalize        bool              `json:"autoFinalize,omitempty"`
+	AutoMerge           bool              `json:"autoMerge,omitempty"`
+	Epoch               int64             `json:"epoch,omitempty"`
+	Status              string            `json:"status"`
+	FinalizeStatus      string            `json:"finalizeStatus,omitempty"`
+	FinalizeMessageID   string            `json:"finalizeMessageID,omitempty"`
+	FinalizeTurnStatus  string            `json:"finalizeTurnStatus,omitempty"`
+	FinalizeTurnError   string            `json:"finalizeTurnError,omitempty"`
+	FinalizeCompletedAt int64             `json:"finalizeCompletedAt,omitempty"`
+	FinalizedEpoch      int64             `json:"finalizedEpoch,omitempty"`
+	FinalizedAt         int64             `json:"finalizedAt,omitempty"`
+	FinalizeError       string            `json:"finalizeError,omitempty"`
+	MergeError          string            `json:"mergeError,omitempty"`
+	RestartPending      bool              `json:"restartPending,omitempty"`
+	RestartRecoveries   int               `json:"restartRecoveries,omitempty"`
+	Tasks               []TaskState       `json:"tasks"`
+	CreatedAt           int64             `json:"createdAt"`
+	UpdatedAt           int64             `json:"updatedAt"`
+	MergedAt            int64             `json:"mergedAt,omitempty"`
+	Error               string            `json:"error,omitempty"`
 }
 
 const (
@@ -101,6 +106,13 @@ const (
 	FinalizeDispatched = "dispatched"
 	FinalizeSkipped    = "skipped"
 	FinalizeFailed     = "failed"
+)
+
+const (
+	FinalizeTurnNone      = ""
+	FinalizeTurnRunning   = "running"
+	FinalizeTurnCompleted = "completed"
+	FinalizeTurnFailed    = "failed"
 )
 
 const (
@@ -123,6 +135,70 @@ type ConcurrencyLimiter interface {
 // `git worktree add` does not isolate).
 type PlanIsolator interface {
 	CanIsolatePlan(req PlanRequest) bool
+}
+
+// BaseCommitResolver is optionally implemented by Sessions to capture each
+// repository root's current HEAD commit SHA when an isolated convoy plan starts
+// so all subtask worktrees in that repository share a single base commit.
+type BaseCommitResolver interface {
+	ResolveBaseCommit(directory string) string
+}
+
+func cloneBaseCommits(src map[string]string) map[string]string {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
+func (s *Service) resolveBaseCommits(dirs []string, existing map[string]string) map[string]string {
+	out := cloneBaseCommits(existing)
+	if s == nil || s.sessions == nil {
+		return out
+	}
+	resolver, ok := s.sessions.(BaseCommitResolver)
+	if !ok {
+		return out
+	}
+	for _, dir := range dirs {
+		clean := strings.TrimSpace(dir)
+		if clean == "" {
+			continue
+		}
+		if existingBaseCommit(out, clean) != "" {
+			continue
+		}
+		if commit := strings.TrimSpace(resolver.ResolveBaseCommit(clean)); commit != "" {
+			if out == nil {
+				out = make(map[string]string)
+			}
+			out[clean] = commit
+		}
+	}
+	return out
+}
+
+func existingBaseCommit(baseCommits map[string]string, dir string) string {
+	if len(baseCommits) == 0 {
+		return ""
+	}
+	if direct := strings.TrimSpace(baseCommits[dir]); direct != "" {
+		return direct
+	}
+	for k, v := range baseCommits {
+		if sameWorkspaceRoot(k, dir) && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func (p Plan) baseCommitForDir(dir string) string {
+	return existingBaseCommit(p.BaseCommits, dir)
 }
 
 func (s *Service) canIsolatePlan(req PlanRequest) bool {

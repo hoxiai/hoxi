@@ -322,12 +322,17 @@ export function LiveSubtaskFooter(props: {
           </Show>
         </Show>
 
-        <ConvoyFinalizeBadge status={props.plan.finalizeStatus} />
+        <ConvoyFinalizeBadge
+          status={props.plan.finalizeStatus}
+          turnStatus={props.plan.finalizeTurnStatus}
+          hasIssues={props.plan.status === "failed" || Boolean(props.plan.mergeError)}
+        />
 
         <Show
           when={
             isConvoyPlanTerminal(props.plan.status) &&
             props.plan.finalizeStatus !== "pending" &&
+            props.plan.finalizeTurnStatus !== "running" &&
             props.hasSession
           }
         >

@@ -114,6 +114,12 @@ func (m *worktreeManager) Create(sessionID string) (worktreeMeta, error) {
 
 // CreateOnBranch reattaches a retained branch when returning from local mode.
 func (m *worktreeManager) CreateOnBranch(sessionID, retainedBranch string) (worktreeMeta, error) {
+	return m.CreateOnBranchAt(sessionID, retainedBranch, "")
+}
+
+// CreateOnBranchAt creates or reattaches an isolated worktree, optionally
+// pinning a new branch to pinnedBaseCommit instead of the current HEAD.
+func (m *worktreeManager) CreateOnBranchAt(sessionID, retainedBranch, pinnedBaseCommit string) (worktreeMeta, error) {
 	sessionID = sanitizeSessionID(sessionID)
 	if sessionID == "" {
 		return worktreeMeta{}, errors.New("sessionID is required")
@@ -170,6 +176,13 @@ func (m *worktreeManager) CreateOnBranch(sessionID, retainedBranch string) (work
 		}
 		m.storeMeta(meta)
 		return meta, nil
+	}
+	if strings.TrimSpace(retainedBranch) == "" && strings.TrimSpace(pinnedBaseCommit) != "" {
+		resolved, pinErr := resolvePinnedBaseCommit(repoRoot, pinnedBaseCommit)
+		if pinErr != nil {
+			return worktreeMeta{}, pinErr
+		}
+		baseCommit = resolved
 	}
 
 	worktreesRoot := filepath.Join(repoRoot, ".hoxi", "worktrees")

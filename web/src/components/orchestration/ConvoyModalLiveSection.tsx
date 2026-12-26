@@ -167,7 +167,12 @@ export function ConvoyModalLiveSection(props: {
         <span class={`text-[12px] ${convoyStatusColor[props.plan.status]}`}>
           {convoyStatusLabel(props.plan.status)}
         </span>
-        <ConvoyFinalizeBadge status={props.plan.finalizeStatus} compact />
+        <ConvoyFinalizeBadge
+          status={props.plan.finalizeStatus}
+          turnStatus={props.plan.finalizeTurnStatus}
+          hasIssues={props.plan.status === "failed" || Boolean(props.plan.mergeError)}
+          compact
+        />
         <Show when={!isConvoyPlanTerminal(props.plan.status)}>
           <button
             type="button"
@@ -220,13 +225,20 @@ export function ConvoyModalLiveSection(props: {
               </button>
             </Show>
           </Show>
-          <Show when={isConvoyPlanTerminal(props.plan.status) && props.plan.finalizeStatus !== "pending" && props.targetSessionID}>
+          <Show
+            when={
+              isConvoyPlanTerminal(props.plan.status) &&
+              props.plan.finalizeStatus !== "pending" &&
+              props.plan.finalizeTurnStatus !== "running" &&
+              props.targetSessionID
+            }
+          >
             <button
               type="button"
               disabled={props.summarizing}
               onClick={props.onSummarizeInChat}
               class={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium disabled:opacity-40 cursor-pointer ${
-                props.plan.finalizeStatus === "dispatched"
+                props.plan.finalizeStatus === "dispatched" && props.plan.finalizeTurnStatus !== "failed"
                   ? "border border-[var(--border-strong)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                   : "bg-[var(--accent-primary)] text-[var(--accent-foreground)] hover:opacity-90"
               }`}

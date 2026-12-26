@@ -22,6 +22,23 @@ func normalizeSandboxMode(mode string) (string, error) {
 	return mode, nil
 }
 
+func normalizeBaseCommitRef(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if len(trimmed) < 7 || len(trimmed) > 64 {
+		return "", fmt.Errorf("invalid baseCommit %q", trimmed)
+	}
+	for _, r := range trimmed {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F') {
+			continue
+		}
+		return "", fmt.Errorf("invalid baseCommit %q", trimmed)
+	}
+	return trimmed, nil
+}
+
 func existingDirectory(directory string) (string, error) {
 	if strings.TrimSpace(directory) == "" {
 		return "", errors.New("session directory is required")
@@ -83,7 +100,7 @@ func (s *Service) provisionSessionDirectory(rec *SessionRecord) error {
 		s.warmDirectoryAsync(rec.WorktreePath)
 		return nil
 	}
-	meta, err := s.worktrees.ForDirectory(rec.ProjectDir).CreateOnBranch(rec.ID, rec.RetainedBranch)
+	meta, err := s.worktrees.ForDirectory(rec.ProjectDir).CreateOnBranchAt(rec.ID, rec.RetainedBranch, rec.BaseCommit)
 	if err != nil {
 		return fmt.Errorf("failed to create isolated git worktree: %w", err)
 	}

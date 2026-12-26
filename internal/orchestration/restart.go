@@ -68,6 +68,16 @@ func (s *Service) restorePlan(plan Plan, now int64) *planRun {
 			plan.FinalizeError = interruptedError
 			plan.UpdatedAt = now
 			_ = s.store.SaveSeq(plan, 1)
+		} else if plan.FinalizeStatus == FinalizeDispatched && plan.FinalizeTurnStatus == FinalizeTurnRunning {
+			if plan.RestartPending && fresh && plan.RestartRecoveries < maxConvoyRestartRecoveries {
+				return &planRun{plan: plan, epoch: epoch, seq: 1}
+			}
+			plan.RestartPending = false
+			plan.FinalizeTurnStatus = FinalizeTurnFailed
+			plan.FinalizeTurnError = interruptedError
+			plan.FinalizeCompletedAt = now
+			plan.UpdatedAt = now
+			_ = s.store.SaveSeq(plan, 1)
 		} else if plan.RestartPending {
 			// A cancelled/skipped wrap-up has no scheduler left to resume.
 			plan.RestartPending = false
@@ -128,7 +138,11 @@ func (s *Service) PrepareForRestart() {
 			run.plan.FinalizeStatus == FinalizePending &&
 			run.plan.AutoFinalize &&
 			strings.TrimSpace(run.plan.ParentSessionID) != ""
-		if !activeTasks && !pendingFinalize {
+		trackingFinalizeTurn := terminal(run.plan.Status) &&
+			run.plan.FinalizeStatus == FinalizeDispatched &&
+			run.plan.FinalizeTurnStatus == FinalizeTurnRunning &&
+			strings.TrimSpace(run.plan.ParentSessionID) != ""
+		if !activeTasks && !pendingFinalize && !trackingFinalizeTurn {
 			continue
 		}
 		run.epoch++
@@ -161,21 +175,27 @@ func (s *Service) ResumeAfterRestart(ctx context.Context) {
 		ctx = context.Background()
 	}
 	type pendingLaunch struct {
-		id           string
-		req          PlanRequest
-		epoch        int64
-		ctx          context.Context
-		snap         planSnapshot
-		finalizeOnly bool
+		id            string
+		req           PlanRequest
+		epoch         int64
+		ctx           context.Context
+		snap          planSnapshot
+		finalizeOnly  bool
+		trackTurnOnly bool
+		parentID      string
+		finalizeMsgID string
 	}
 	var launches []pendingLaunch
 	now := time.Now().UnixMilli()
 
 	type pendingCandidate struct {
-		id           string
-		req          PlanRequest
-		isolated     bool
-		finalizeOnly bool
+		id            string
+		req           PlanRequest
+		isolated      bool
+		finalizeOnly  bool
+		trackTurnOnly bool
+		parentID      string
+		finalizeMsgID string
 	}
 	var candidates []pendingCandidate
 
@@ -188,7 +208,11 @@ func (s *Service) ResumeAfterRestart(ctx context.Context) {
 			run.plan.FinalizeStatus == FinalizePending &&
 			run.plan.AutoFinalize &&
 			strings.TrimSpace(run.plan.ParentSessionID) != ""
-		if terminal(run.plan.Status) && !finalizeOnly {
+		trackTurnOnly := terminal(run.plan.Status) &&
+			run.plan.FinalizeStatus == FinalizeDispatched &&
+			run.plan.FinalizeTurnStatus == FinalizeTurnRunning &&
+			strings.TrimSpace(run.plan.ParentSessionID) != ""
+		if terminal(run.plan.Status) && !finalizeOnly && !trackTurnOnly {
 			continue
 		}
 		req := PlanRequest{
@@ -216,10 +240,13 @@ func (s *Service) ResumeAfterRestart(ctx context.Context) {
 			})
 		}
 		candidates = append(candidates, pendingCandidate{
-			id:           id,
-			req:          req,
-			isolated:     run.plan.Isolated,
-			finalizeOnly: finalizeOnly,
+			id:            id,
+			req:           req,
+			isolated:      run.plan.Isolated,
+			finalizeOnly:  finalizeOnly,
+			trackTurnOnly: trackTurnOnly,
+			parentID:      strings.TrimSpace(run.plan.ParentSessionID),
+			finalizeMsgID: strings.TrimSpace(run.plan.FinalizeMessageID),
 		})
 	}
 	s.mu.Unlock()
@@ -240,7 +267,7 @@ func (s *Service) ResumeAfterRestart(ctx context.Context) {
 		run.plan.Concurrency = req.Concurrency
 		run.plan.RestartPending = false
 		run.plan.RestartRecoveries++
-		if !c.finalizeOnly {
+		if !c.finalizeOnly && !c.trackTurnOnly {
 			run.plan.Status = StatusRunning
 			run.plan.Error = ""
 		}
@@ -251,12 +278,15 @@ func (s *Service) ResumeAfterRestart(ctx context.Context) {
 		run.cancel = cancel
 		run.wakeCh = make(chan struct{}, 1)
 		launches = append(launches, pendingLaunch{
-			id:           c.id,
-			req:          req,
-			epoch:        run.epoch,
-			ctx:          planCtx,
-			snap:         snapshotLocked(run),
-			finalizeOnly: c.finalizeOnly,
+			id:            c.id,
+			req:           req,
+			epoch:         run.epoch,
+			ctx:           planCtx,
+			snap:          snapshotLocked(run),
+			finalizeOnly:  c.finalizeOnly,
+			trackTurnOnly: c.trackTurnOnly,
+			parentID:      c.parentID,
+			finalizeMsgID: c.finalizeMsgID,
 		})
 	}
 	s.mu.Unlock()
@@ -264,9 +294,14 @@ func (s *Service) ResumeAfterRestart(ctx context.Context) {
 	for _, item := range launches {
 		_ = s.persistAndNotify(item.snap)
 		launch := item
-		if launch.finalizeOnly {
+		switch {
+		case launch.trackTurnOnly:
+			s.spawn(func() {
+				s.resumeParentFinalizeTurn(launch.ctx, launch.id, launch.parentID, launch.finalizeMsgID, launch.epoch)
+			})
+		case launch.finalizeOnly:
 			s.spawn(func() { s.finalizeParent(launch.ctx, launch.id, launch.req, launch.epoch) })
-		} else {
+		default:
 			s.spawn(func() { s.run(launch.ctx, launch.id, launch.req, launch.epoch) })
 		}
 	}

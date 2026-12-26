@@ -1,6 +1,7 @@
 // web/src/components/timeline/ComposerShelf.tsx
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
 import {
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   ExternalLink,
@@ -9,8 +10,10 @@ import {
   LoaderCircle,
   MessageSquareShare,
   MessageSquareText,
+  RotateCcw,
   Workflow,
   X,
+  XCircle,
 } from "lucide-solid";
 import {
   buildConvoyCompletionSummaryPrompt,
@@ -36,6 +39,7 @@ import {
   recordSessionConvoyPlan,
   removeReviewComment,
   resolveEffectiveSandboxMode,
+  retryConvoyPlan,
   selectSession,
   sessionDockRequests,
   setWorkspace,
@@ -68,6 +72,7 @@ export default function ComposerShelf(props: { sandbox?: ReturnType<typeof creat
   const [reviewsExpanded, setReviewsExpanded] = createSignal(false);
   const [subtasksExpanded, setSubtasksExpanded] = createSignal(false);
   const [mergingPlanID, setMergingPlanID] = createSignal<string | null>(null);
+  const [retryingPlanID, setRetryingPlanID] = createSignal<string | null>(null);
   const [shelfNowMs, setShelfNowMs] = createSignal(Date.now());
   let reviewContainerRef: HTMLDivElement | undefined;
   let subtasksContainerRef: HTMLDivElement | undefined;
@@ -100,6 +105,67 @@ export default function ComposerShelf(props: { sandbox?: ReturnType<typeof creat
   const runningSpawnedPlans = createMemo(() =>
     spawnedPlans().filter((p) => !isConvoyPlanTerminal(p.status))
   );
+  const shelfSummary = createMemo(() => {
+    const plans = spawnedPlans();
+    const runningPlans = runningSpawnedPlans();
+    const activePlans = activeSpawnedPlans();
+    let total = 0;
+    let succeeded = 0;
+    let attention = 0;
+    let running = 0;
+    let hasIssues = false;
+    let handleFailed = false;
+    let unhandledIssues = false;
+    for (const p of plans) {
+      total += p.tasks.length;
+      for (const task of p.tasks) {
+        if (task.status === "succeeded") succeeded++;
+        else if (task.status === "failed" || task.status === "blocked") attention++;
+        else if (task.status === "running") running++;
+      }
+      const planHasIssue = p.status === "failed" || Boolean(p.mergeError) ||
+        p.tasks.some((task) => task.status === "failed" || task.status === "blocked");
+      if (planHasIssue) {
+        hasIssues = true;
+        if (!(p.finalizeStatus === "dispatched" && p.finalizeTurnStatus === "completed")) {
+          unhandledIssues = true;
+        }
+      }
+      if (p.finalizeStatus === "failed" || p.finalizeTurnStatus === "failed") {
+        handleFailed = true;
+      }
+    }
+    const isRunning = runningPlans.length > 0;
+    const isFinalizing = !isRunning && activePlans.length > 0;
+    const isHandledIssues = !isRunning && !isFinalizing && hasIssues && !handleFailed && !unhandledIssues;
+    const isDanger = !isRunning && !isFinalizing && (handleFailed || (hasIssues && !isHandledIssues));
+    let label: string;
+    if (isRunning) {
+      label = attention > 0
+        ? t("timeline.spawnedSubtasksShelfRunningAttention", {
+            running: running || runningPlans.length,
+            failed: attention,
+            total,
+          })
+        : t("timeline.spawnedSubtasksShelfPill", {
+            running: running || runningPlans.length,
+            total,
+          });
+    } else if (isFinalizing) {
+      label = hasIssues
+        ? t("timeline.spawnedSubtasksShelfHandlingIssues")
+        : t("timeline.spawnedSubtasksShelfFinalizing");
+    } else if (handleFailed) {
+      label = t("timeline.spawnedSubtasksShelfHandleFailed", { succeeded, total });
+    } else if (isHandledIssues) {
+      label = t("timeline.spawnedSubtasksShelfHandled", { succeeded, total });
+    } else if (hasIssues) {
+      label = t("timeline.spawnedSubtasksShelfAttention", { succeeded, total });
+    } else {
+      label = t("timeline.spawnedSubtasksShelfDone", { succeeded, total });
+    }
+    return { isActive: isRunning || isFinalizing, isDanger, isHandledIssues, hasRunningAttention: isRunning && attention > 0, label };
+  });
 
   const activeSpawnedPlanIDsKey = createMemo(() =>
     activeSpawnedPlans()
@@ -302,36 +368,47 @@ export default function ComposerShelf(props: { sandbox?: ReturnType<typeof creat
 
           <Show when={spawnedPlans().length > 0}>
             <div ref={subtasksContainerRef} class="relative inline-flex items-center">
-              <div class="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-border)] bg-[var(--accent-surface)]/45 px-2.5 py-1 text-[12px]">
+              <div
+                class={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] ${
+                  shelfSummary().isDanger || shelfSummary().hasRunningAttention
+                    ? "border-[var(--danger-border)] bg-[var(--danger-surface)]/55"
+                    : "border-[var(--accent-border)] bg-[var(--accent-surface)]/45"
+                }`}
+              >
                 <button
                   type="button"
                   onClick={() => setSubtasksExpanded((v) => !v)}
                   class="inline-flex items-center gap-1.5 text-left cursor-pointer"
                 >
                   <Show
-                    when={activeSpawnedPlans().length > 0}
-                    fallback={<Workflow size={12.5} class="text-[var(--ok-text)] shrink-0" />}
+                    when={shelfSummary().isActive}
+                    fallback={
+                      <Show
+                        when={shelfSummary().isDanger}
+                        fallback={
+                          <Show
+                            when={shelfSummary().isHandledIssues}
+                            fallback={<Workflow size={12.5} class="text-[var(--ok-text)] shrink-0" />}
+                          >
+                            <CheckCircle2 size={12.5} class="text-[var(--ok-text)] shrink-0" />
+                          </Show>
+                        }
+                      >
+                        <XCircle size={12.5} class="text-[var(--danger-text)] shrink-0" />
+                      </Show>
+                    }
                   >
-                    <LoaderCircle size={12.5} class="animate-spin text-[var(--accent-primary)] shrink-0" />
+                    <LoaderCircle
+                      size={12.5}
+                      class={`animate-spin shrink-0 ${
+                        shelfSummary().hasRunningAttention
+                          ? "text-[var(--danger-text)]"
+                          : "text-[var(--accent-primary)]"
+                      }`}
+                    />
                   </Show>
                   <span class="font-medium text-[var(--text-primary)]">
-                    {runningSpawnedPlans().length > 0
-                      ? t("timeline.spawnedSubtasksShelfPill", {
-                          running: runningSpawnedPlans().reduce(
-                            (acc, p) => acc + p.tasks.filter((t) => t.status === "running").length,
-                            0
-                          ) || runningSpawnedPlans().length,
-                          total: spawnedPlans().reduce((acc, p) => acc + p.tasks.length, 0),
-                        })
-                      : activeSpawnedPlans().length > 0
-                        ? t("timeline.spawnedSubtasksShelfFinalizing")
-                        : t("timeline.spawnedSubtasksShelfDone", {
-                            succeeded: spawnedPlans().reduce(
-                              (acc, p) => acc + p.tasks.filter((t) => t.status === "succeeded").length,
-                              0
-                            ),
-                            total: spawnedPlans().reduce((acc, p) => acc + p.tasks.length, 0),
-                          })}
+                    {shelfSummary().label}
                   </span>
                   <span class="text-[var(--text-muted)] inline-flex items-center">
                     {subtasksExpanded() ? <ChevronDown size={12} /> : <ChevronUp size={12} />}
@@ -394,11 +471,43 @@ export default function ComposerShelf(props: { sandbox?: ReturnType<typeof creat
                                       <span>{t("timeline.inlineSubtasksMergeBtn")}</span>
                                     </button>
                                   </Show>
-                                  <ConvoyFinalizeBadge status={currentPlan().finalizeStatus} compact />
+                                  <ConvoyFinalizeBadge
+                                    status={currentPlan().finalizeStatus}
+                                    turnStatus={currentPlan().finalizeTurnStatus}
+                                    hasIssues={currentPlan().status === "failed" || Boolean(currentPlan().mergeError)}
+                                    compact
+                                  />
                                   <Show
                                     when={
-                                      isConvoyPlanTerminal(currentPlan().status) &&
-                                      currentPlan().finalizeStatus !== "pending" &&
+                                      isConvoyPlanSettled(currentPlan()) &&
+                                      currentPlan().tasks.every((item) => item.status !== "running") &&
+                                      currentPlan().tasks.some((item) => item.status !== "succeeded")
+                                    }
+                                  >
+                                    <button
+                                      type="button"
+                                      disabled={retryingPlanID() === planID}
+                                      onClick={() => {
+                                        const sid = sessionID();
+                                        setRetryingPlanID(planID);
+                                        retryConvoyPlan(planID)
+                                          .then((updated) => {
+                                            if (sid) recordSessionConvoyPlan(sid, updated);
+                                          })
+                                          .catch(() => {})
+                                          .finally(() => setRetryingPlanID(null));
+                                      }}
+                                      class="inline-flex items-center gap-1 rounded border border-[var(--border-strong)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer"
+                                    >
+                                      <Show when={retryingPlanID() !== planID} fallback={<LoaderCircle size={10} class="animate-spin" />}>
+                                        <RotateCcw size={10} />
+                                      </Show>
+                                      <span>{t("timeline.convoyRetry")}</span>
+                                    </button>
+                                  </Show>
+                                  <Show
+                                    when={
+                                      isConvoyPlanSettled(currentPlan()) &&
                                       sessionID()
                                     }
                                   >
@@ -412,7 +521,7 @@ export default function ComposerShelf(props: { sandbox?: ReturnType<typeof creat
                                         void submitSessionPrompt(buildConvoyCompletionSummaryPrompt(latest), sid);
                                       }}
                                       class={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium cursor-pointer ${
-                                        currentPlan().finalizeStatus === "dispatched"
+                                        currentPlan().finalizeStatus === "dispatched" && currentPlan().finalizeTurnStatus !== "failed"
                                           ? "border border-[var(--border-strong)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                                           : "bg-[var(--accent-primary)] text-[var(--accent-foreground)] hover:opacity-90"
                                       }`}
@@ -433,6 +542,18 @@ export default function ComposerShelf(props: { sandbox?: ReturnType<typeof creat
                               </div>
 
                               <PlanProgressBar counts={counts()} heightClass="h-[2px]" />
+                              <Show
+                                when={
+                                  currentPlan().finalizeError ||
+                                  (currentPlan().finalizeTurnStatus === "failed" && currentPlan().finalizeTurnError)
+                                }
+                              >
+                                <div class="border-b border-[var(--danger-border)]/70 bg-[var(--danger-surface)]/55 px-2.5 py-1 text-[10.5px] text-[var(--danger-text)] break-words">
+                                  {currentPlan().finalizeError
+                                    ? t("timeline.inlineSubtasksFinalizeFailed", { error: currentPlan().finalizeError! })
+                                    : t("timeline.inlineSubtasksHandleFailedNotice", { error: currentPlan().finalizeTurnError! })}
+                                </div>
+                              </Show>
 
                               <div class="divide-y divide-[var(--border-subtle)]/55">
                                 <For each={sortedTaskIDs()}>

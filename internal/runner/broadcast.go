@@ -16,7 +16,7 @@ func (s *Service) BroadcastScheduleUpdated(scheduleID string) {
 }
 
 // BroadcastOrchestrationUpdated notifies connected SSE clients that a convoy plan changed.
-func (s *Service) BroadcastOrchestrationUpdated(planID, parentSessionID, status, finalizeStatus string, mergedAt int64) {
+func (s *Service) BroadcastOrchestrationUpdated(planID, parentSessionID, status, finalizeStatus, finalizeTurnStatus string, mergedAt int64) {
 	if s == nil {
 		return
 	}
@@ -29,6 +29,9 @@ func (s *Service) BroadcastOrchestrationUpdated(planID, parentSessionID, status,
 	}
 	if fs := strings.TrimSpace(finalizeStatus); fs != "" {
 		props["finalizeStatus"] = fs
+	}
+	if fts := strings.TrimSpace(finalizeTurnStatus); fts != "" {
+		props["finalizeTurnStatus"] = fts
 	}
 	if mergedAt > 0 {
 		props["mergedAt"] = mergedAt

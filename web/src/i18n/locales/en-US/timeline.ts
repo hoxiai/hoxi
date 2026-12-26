@@ -1,6 +1,7 @@
 // web/src/i18n/locales/en-US/timeline.ts
 
 import { timelineAttachments } from "./timeline-attachments";
+import { timelineSubtasks } from "./timeline-subtasks";
 
 export const timeline = {
   autoFailoverReasonRegion: "regional service restriction",
@@ -515,13 +516,7 @@ export const timeline = {
   inlineSubtasksEditBtn: "Customize",
   inlineSubtasksDoneEditBtn: "Done",
   inlineSubtasksAutoReport: "Auto-merge & wrap up in main chat when finished",
-  inlineSubtasksFinalizingBadge: "Wrapping up in main chat…",
-  inlineSubtasksFinalizedBadge: "Wrapped up in main chat",
-  inlineSubtasksFinalizeFailed: "Auto wrap-up failed: {error}",
-  inlineSubtasksMergeConflictNotice: "Auto-merge hit a conflict; handed off to main chat to resolve",
-  inlineSubtasksMergeBtn: "Merge Changes to Session",
-  inlineSubtasksMergedBadge: "Changes Merged",
-  inlineSubtasksSummarizeBtn: "Summarize in Chat",
+  ...timelineSubtasks,
   inlineSubtasksDependsOn: "Depends on: {ids}",
   inlineSubtasksDependsShort: "after {ids}",
   inlineSubtasksIndependent: "Parallel",
@@ -540,9 +535,6 @@ export const timeline = {
   inlineSubtasksLoadHistoryBtn: "Load full history",
   inlineSubtasksRestoreFailed: "Could not verify bound plan status",
   inlineSubtasksRestoreRetryBtn: "Retry check",
-  spawnedSubtasksShelfPill: "{running} running · {total} total",
-  spawnedSubtasksShelfFinalizing: "Wrapping up in main chat…",
-  spawnedSubtasksShelfDone: "Subtasks done ({succeeded}/{total})",
   sandboxMergePromptTitle: "Sandbox task finished — merge changes into {branch}?",
   sandboxMergePromptMetaDirty: "Branch {sandbox} · {count} changed files ready to merge",
   sandboxMergePromptMetaAhead: "Branch {sandbox} · {count} commits ahead of {branch}",

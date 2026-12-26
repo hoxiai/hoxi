@@ -334,18 +334,52 @@ func applyThreeWayWithIndex(dir, scratchIndex, patch string, excludeFromStage []
 // out the whole parent repository, so the session would silently work on a
 // different project than the folder the user opened.
 func HasCommittedHead(dir string) bool {
+	return HeadCommit(dir) != ""
+}
+
+// HeadCommit returns the resolved HEAD commit SHA when dir is itself the root
+// of a git repository with at least one commit, or "" otherwise.
+func HeadCommit(dir string) string {
 	if strings.TrimSpace(dir) == "" {
-		return false
+		return ""
 	}
 	topLevel, err := runGit(dir, "rev-parse", "--show-toplevel")
 	if err != nil || strings.TrimSpace(topLevel) == "" {
-		return false
+		return ""
 	}
 	if !sameRootPath(topLevel, dir) {
+		return ""
+	}
+	commit, err := runGit(dir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(commit)
+}
+
+func isValidHexCommitRef(ref string) bool {
+	if len(ref) < 7 || len(ref) > 64 {
 		return false
 	}
-	_, err = runGit(dir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
-	return err == nil
+	for _, r := range ref {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func resolvePinnedBaseCommit(repoRoot, baseCommit string) (string, error) {
+	trimmed := strings.TrimSpace(baseCommit)
+	if !isValidHexCommitRef(trimmed) {
+		return "", fmt.Errorf("invalid base commit %q", trimmed)
+	}
+	resolved, err := runGit(repoRoot, "rev-parse", "--verify", "--quiet", trimmed+"^{commit}")
+	if err != nil || strings.TrimSpace(resolved) == "" {
+		return "", fmt.Errorf("base commit %q not found in repository", trimmed)
+	}
+	return strings.TrimSpace(resolved), nil
 }
 
 // sameRootPath compares two directories after resolving symlinks.
