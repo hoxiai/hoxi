@@ -537,6 +537,7 @@ export const models: ModelsI18n = {
   officialInPool: "已在池中",
   officialOpenTab: "管理官方模型",
   cliQuotaTitle: "订阅与配额",
+  cliQuotaBarLabel: "额度",
   cliQuotaRefresh: "刷新额度",
   cliQuotaRefreshHint: "通过本机 CLI 向对应服务商查询额度，不发送对话或代码",
   cliQuotaLoading: "正在查询额度…",

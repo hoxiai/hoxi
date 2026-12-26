@@ -542,6 +542,7 @@ export const models = {
   officialInPool: "In pool",
   officialOpenTab: "Manage official models",
   cliQuotaTitle: "Subscription & Quota",
+  cliQuotaBarLabel: "Quota",
   cliQuotaRefresh: "Refresh quota",
   cliQuotaRefreshHint: "Check each provider through its local CLI. No messages or code are sent.",
   cliQuotaLoading: "Checking quota…",

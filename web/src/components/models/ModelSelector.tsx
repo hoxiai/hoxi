@@ -58,7 +58,7 @@ import {
   type FlattenedModel,
 } from "./model-selector-utils";
 import { ModelDetailsPopover } from "./ModelDetailsPopover";
-import { LocalQuotaRefresh } from "./LocalCliQuotaBadges";
+import { LocalProviderQuotaBar, LocalQuotaRefresh } from "./LocalCliQuotaBadges";
 import { ModelEmptyState } from "./ModelEmptyState";
 import { OrchestratorSelectorRow } from "./OrchestratorSelectorRow";
 import { SelectedModelHoverCard } from "./SelectedModelHoverCard";
@@ -369,6 +369,17 @@ export default function ModelSelector(props: { openRequest?: number }) {
     rail() === "favorites" ||
     rail() === AUTO_PROVIDER_ID;
 
+  const singleProviderRail = () => (showProviderInRow() ? undefined : rail());
+
+  const refreshQuotaTools = createMemo(() => {
+    const pid = singleProviderRail();
+    if (!pid) return quotaTools();
+    const tool = localQuotaTool(pid);
+    return tool ? [tool] : [];
+  });
+
+  const filteredModelIDs = createMemo(() => filteredModels().map((m) => m.modelID));
+
   const renderModelRow = (item: FlattenedModel, flatIdx: () => number) => (
     <ModelSelectorItemRow
       item={item}
@@ -379,6 +390,7 @@ export default function ModelSelector(props: { openRequest?: number }) {
       isDefault={isDefaultModel(item)}
       isActive={activeIndex() === flatIdx()}
       showProvider={showProviderInRow()}
+      showInlineQuota={showProviderInRow()}
       detailsOpen={details()?.model === item}
       onHover={() => setActiveIndex(flatIdx())}
       onSelect={() => {
@@ -609,8 +621,12 @@ export default function ModelSelector(props: { openRequest?: number }) {
                   }}
                   class="min-w-0 flex-1 bg-transparent text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none selectable-text"
                 />
-                <LocalQuotaRefresh tools={quotaTools()} />
+                <LocalQuotaRefresh tools={refreshQuotaTools()} />
               </div>
+
+              <Show when={singleProviderRail()}>
+                {(pid) => <LocalProviderQuotaBar providerID={pid()} modelIDs={filteredModelIDs()} />}
+              </Show>
 
               <div class="flex-1 overflow-y-auto p-1.5 space-y-0.5">
                 <Show

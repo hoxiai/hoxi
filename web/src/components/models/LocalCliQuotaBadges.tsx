@@ -19,6 +19,35 @@ import {
 import { t } from "../../i18n";
 import { formatSimpleDateTime } from "../../i18n/format";
 
+function formatCompactPercent(percent: number): number {
+  if (percent <= 0) return 0;
+  if (percent < 1) return 1;
+  if (percent >= 100) return 100;
+  return Math.round(percent);
+}
+
+function inlineQuotaToneClass(remPercent: number | undefined): string {
+  const rem = Number(remPercent ?? 100);
+  if (rem <= 10) {
+    return "rounded bg-[var(--danger-surface)] px-1 py-px text-[10px] font-medium text-[var(--danger-text)]";
+  }
+  if (rem < 30) {
+    return "text-[10.5px] font-medium text-[var(--warn-text)]";
+  }
+  return "text-[10.5px] text-[var(--text-muted)]";
+}
+
+function barWindowToneClass(remPercent: number | undefined): string {
+  const rem = Number(remPercent ?? 100);
+  if (rem <= 10) {
+    return "rounded bg-[var(--danger-surface)] px-1 py-px font-medium text-[var(--danger-text)]";
+  }
+  if (rem < 30) {
+    return "font-medium text-[var(--warn-text)]";
+  }
+  return "text-[var(--text-secondary)]";
+}
+
 function quotaToneClass(remPercent: number | undefined): string {
   const rem = Number(remPercent ?? 100);
   if (rem <= 10) {
@@ -56,9 +85,53 @@ function windowText(w: LocalCLIQuotaWindow) {
   return t("models.cliQuotaWindow", { window: windowLabel(w), percent: w.remainingPercent! });
 }
 
+function compactWindowText(w: LocalCLIQuotaWindow, bareWhenNoWindow = false) {
+  const pct = formatCompactPercent(w.remainingPercent!);
+  const label = windowLabel(w);
+  if (!label) {
+    return bareWhenNoWindow ? `${pct}%` : t("models.cliQuotaRemaining", { percent: pct });
+  }
+  return `${label} ${pct}%`;
+}
+
 function resetText(w: LocalCLIQuotaWindow) {
   const time = formatQuotaResetTime(w.resetsAt, quotaNow());
   return time ? t("models.cliQuotaWindowResetsAt", { time }) : "";
+}
+
+function resolveActiveCooldownReset(providerID: string | undefined, modelID?: string): string {
+  const pid = (providerID || "").trim();
+  if (!pid) return "";
+  const mid = (modelID || "").trim();
+  if (mid) {
+    const snap = getCandidateBreaker(pid, mid);
+    if (
+      snap?.open &&
+      snap.openUntil &&
+      snap.openUntil > quotaNow() &&
+      (snap.lastClass === "quota" || snap.lastClass === "rate_limit")
+    ) {
+      return formatQuotaResetTime(snap.openUntil);
+    }
+    return "";
+  }
+  const all = providerBreakers();
+  const now = quotaNow();
+  let earliest = 0;
+  for (const snap of Object.values(all)) {
+    if (
+      snap?.providerID === pid &&
+      snap.open &&
+      snap.openUntil &&
+      snap.openUntil > now &&
+      (snap.lastClass === "quota" || snap.lastClass === "rate_limit")
+    ) {
+      if (earliest === 0 || snap.openUntil < earliest) {
+        earliest = snap.openUntil;
+      }
+    }
+  }
+  return earliest > 0 ? formatQuotaResetTime(earliest) : "";
 }
 
 export function LocalQuotaRefresh(props: { tools: LocalCLIQuotaTool[] }) {
@@ -80,34 +153,180 @@ export function LocalQuotaRefresh(props: { tools: LocalCLIQuotaTool[] }) {
   );
 }
 
-// Model picker list rows show live quota windows; history and local usage
-// stay in the detail view.
-export function LocalQuotaSummary(props: { providerID: string; modelID: string }) {
+// Cross-provider picker rows show only the tightest live quota window in a
+// quiet inline format; full windows and reset times stay in tooltips and details.
+export function LocalQuotaSummary(props: {
+  providerID: string;
+  modelID: string;
+  separated?: boolean;
+}) {
   const tool = () => localQuotaTool(props.providerID);
   const windows = createMemo(() => {
     const q = localQuotaForProvider(props.providerID);
     return quotaGroupsForModel(q, props.modelID).flatMap((g) => localQuotaWindows(g, quotaNow()));
   });
-  const tooltip = () => windows().map((w) => [windowText(w), resetText(w)].filter(Boolean).join(" · ")).join("\n");
+  const tightest = createMemo(() => tightestWindow(windows()));
+  const tooltip = () =>
+    windows()
+      .map((w) => [windowText(w), resetText(w)].filter(Boolean).join(" · "))
+      .join("\n");
   return (
-    <Show when={windows().length} fallback={
-      <Show when={tool()}>
-        {(id) => (
-          <span class="shrink-0 text-[10px] text-[var(--text-muted)]" title={t("models.cliQuotaRefreshHint")}>
-            {t(isLocalQuotaLoading(id()) ? "models.cliQuotaLoading" : "models.cliQuotaUnknown")}
-          </span>
-        )}
-      </Show>
-    }>
-      <span class="inline-flex max-w-full shrink-0 flex-wrap items-center gap-1 text-[10px] tabular-nums" title={tooltip()} aria-label={tooltip()}>
-        <For each={windows()}>
-          {(w) => (
-            <span class={`whitespace-nowrap rounded border px-1 py-px ${quotaToneClass(w.remainingPercent)}`}>
-              {windowText(w)}
-            </span>
+    <Show
+      when={tightest()}
+      fallback={
+        <Show when={tool()}>
+          {(id) => (
+            <>
+              <Show when={props.separated}>
+                <span class="shrink-0 text-[var(--text-faint)]" aria-hidden="true">·</span>
+              </Show>
+              <span
+                data-inline-quota=""
+                class="shrink-0 text-[10.5px] text-[var(--text-faint)]"
+                title={t("models.cliQuotaRefreshHint")}
+              >
+                {t(isLocalQuotaLoading(id()) ? "models.cliQuotaLoading" : "models.cliQuotaUnknown")}
+              </span>
+            </>
           )}
-        </For>
-      </span>
+        </Show>
+      }
+    >
+      {(w) => (
+        <>
+          <Show when={props.separated}>
+            <span class="shrink-0 text-[var(--text-faint)]" aria-hidden="true">·</span>
+          </Show>
+          <span
+            data-inline-quota=""
+            class={`shrink-0 whitespace-nowrap tabular-nums ${inlineQuotaToneClass(w().remainingPercent)}`}
+            title={tooltip()}
+            aria-label={tooltip()}
+          >
+            {compactWindowText(w())}
+          </span>
+        </>
+      )}
+    </Show>
+  );
+}
+
+function groupResetText(windows: LocalCLIQuotaWindow[]): string {
+  const tightest = tightestWindow(windows);
+  if (tightest) {
+    const text = resetText(tightest);
+    if (text) return text;
+  }
+  for (const w of windows) {
+    const text = resetText(w);
+    if (text) return text;
+  }
+  return "";
+}
+
+// Single-provider picker rails show shared pool quotas once at the top instead
+// of repeating identical badges on every model row.
+export function LocalProviderQuotaBar(props: {
+  providerID: string;
+  modelIDs?: string[];
+}) {
+  const tool = () => localQuotaTool(props.providerID);
+  const loading = () => Boolean(tool() && isLocalQuotaLoading(tool()!));
+  const live = () => localQuotaForProvider(props.providerID);
+  const groups = createMemo(() => {
+    const q = live();
+    if (!q) return [];
+    let rawGroups = quotaGroupsForModel(q);
+    if (q.groups?.length && props.modelIDs?.length) {
+      const families = new Set(
+        props.modelIDs.flatMap((mid) =>
+          quotaGroupsForModel(q, mid).map((g) => ("family" in g ? g.family || "" : ""))
+        )
+      );
+      if (families.size > 0) {
+        rawGroups = q.groups.filter((g) => families.has(g.family || ""));
+      }
+    }
+    return rawGroups
+      .map((g) => ({
+        family: "family" in g ? g.family : undefined,
+        windows: localQuotaWindows(g, quotaNow()),
+      }))
+      .filter((g) => g.windows.length > 0);
+  });
+  const activeCooldownReset = createMemo(() =>
+    resolveActiveCooldownReset(props.providerID)
+  );
+
+  return (
+    <Show when={tool() || activeCooldownReset()}>
+      <div
+        data-provider-quota-bar={props.providerID}
+        class="shrink-0 space-y-1 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/45 px-3 py-1.5"
+      >
+        <Show
+          when={groups().length > 0}
+          fallback={
+            <Show when={tool()}>
+              <div
+                class="text-[11px] text-[var(--text-muted)]"
+                title={t("models.cliQuotaRefreshHint")}
+                aria-live="polite"
+              >
+                {t(loading() ? "models.cliQuotaLoading" : "models.cliQuotaUnknown")}
+              </div>
+            </Show>
+          }
+        >
+          <For each={groups()}>
+            {(group) => {
+              const tightest = () => tightestWindow(group.windows);
+              const reset = () => groupResetText(group.windows);
+              const tip = () => groupSummaryTooltip(group);
+              return (
+                <div
+                  class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] leading-snug tabular-nums"
+                  title={tip()}
+                  aria-label={tip()}
+                >
+                  <span class="inline-flex shrink-0 items-center gap-1.5 font-medium text-[var(--text-secondary)]">
+                    <span
+                      class={`h-1.5 w-1.5 shrink-0 rounded-full ${quotaBarClass(tightest()?.remainingPercent)}`}
+                      aria-hidden="true"
+                    />
+                    {group.family ? familyLabel(group.family) : t("models.cliQuotaBarLabel")}
+                  </span>
+                  <span class="inline-flex items-center gap-1.5">
+                    <For each={group.windows}>
+                      {(w, idx) => (
+                        <>
+                          <Show when={idx() > 0}>
+                            <span class="text-[var(--text-faint)]" aria-hidden="true">·</span>
+                          </Show>
+                          <span class={`whitespace-nowrap ${barWindowToneClass(w.remainingPercent)}`}>
+                            {compactWindowText(w, true)}
+                          </span>
+                        </>
+                      )}
+                    </For>
+                  </span>
+                  <Show when={reset()}>
+                    <span class="ml-auto whitespace-nowrap text-[10px] text-[var(--text-faint)]">
+                      {reset()}
+                    </span>
+                  </Show>
+                </div>
+              );
+            }}
+          </For>
+        </Show>
+
+        <Show when={activeCooldownReset()}>
+          <div class="inline-flex items-center gap-1 rounded bg-[var(--danger-surface)] px-1.5 py-px font-mono text-[10px] font-medium text-[var(--danger-text)]">
+            {t("models.cliQuotaCooldownActive", { time: activeCooldownReset() })}
+          </div>
+        </Show>
+      </div>
     </Show>
   );
 }
@@ -143,7 +362,8 @@ function groupSummaryTooltip(group: { family?: string; windows: LocalCLIQuotaWin
 }
 
 function groupSummaryLabel(group: { family?: string; windows: LocalCLIQuotaWindow[] }, w: LocalCLIQuotaWindow): string {
-  return group.family ? `${familyLabel(group.family)} ${w.remainingPercent}%` : windowText(w);
+  const pct = formatCompactPercent(w.remainingPercent!);
+  return group.family ? `${familyLabel(group.family)} ${pct}%` : compactWindowText(w);
 }
 
 export function LocalCliQuotaBadges(props: {
@@ -154,40 +374,9 @@ export function LocalCliQuotaBadges(props: {
   collapsible?: boolean;
   compact?: boolean;
 }) {
-  const activeCooldownReset = createMemo(() => {
-    const pid = (props.providerID || "").trim();
-    if (!pid) return "";
-    const mid = (props.modelID || "").trim();
-    if (mid) {
-      const snap = getCandidateBreaker(pid, mid);
-      if (
-        snap?.open &&
-        snap.openUntil &&
-        snap.openUntil > quotaNow() &&
-        (snap.lastClass === "quota" || snap.lastClass === "rate_limit")
-      ) {
-        return formatQuotaResetTime(snap.openUntil);
-      }
-      return "";
-    }
-    const all = providerBreakers();
-    const now = quotaNow();
-    let earliest = 0;
-    for (const snap of Object.values(all)) {
-      if (
-        snap?.providerID === pid &&
-        snap.open &&
-        snap.openUntil &&
-        snap.openUntil > now &&
-        (snap.lastClass === "quota" || snap.lastClass === "rate_limit")
-      ) {
-        if (earliest === 0 || snap.openUntil < earliest) {
-          earliest = snap.openUntil;
-        }
-      }
-    }
-    return earliest > 0 ? formatQuotaResetTime(earliest) : "";
-  });
+  const activeCooldownReset = createMemo(() =>
+    resolveActiveCooldownReset(props.providerID, props.modelID)
+  );
 
   const tool = () => props.toolID
     ? (isQuotaTool(props.toolID) ? props.toolID : undefined)

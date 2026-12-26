@@ -24,6 +24,7 @@ import {
   getModelSourceInfo,
   isFavoriteModel,
   isModelFree,
+  localQuotaTool,
   type ModelSourceInfo,
   OFFICIAL_PROVIDER_ID,
   openProviderModal,
@@ -250,6 +251,7 @@ export function ModelSelectorRail(props: {
         <For each={props.providers}>
           {(prov) => (
             <div
+              data-rail-item={prov.id}
               class={`group flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 text-[12px] transition-colors cursor-pointer ${
                 props.rail === prov.id && !props.hasQuery
                   ? "bg-[var(--accent-surface)] text-[var(--accent-primary)] font-medium"
@@ -440,6 +442,7 @@ export function ModelSelectorItemRow(props: {
   isDefault: boolean;
   isActive: boolean;
   showProvider: boolean;
+  showInlineQuota?: boolean;
   detailsOpen: boolean;
   onHover: () => void;
   onSelect: () => void;
@@ -449,6 +452,8 @@ export function ModelSelectorItemRow(props: {
   const ctxText = () => formatTokenLimit(props.item.contextLimit);
   const inPrice = () => formatPricePerMillion(props.item.inputCost, props.item.priceCurrency);
   const outPrice = () => formatPricePerMillion(props.item.outputCost, props.item.priceCurrency);
+  const isLocalCLI = () =>
+    props.item.source === "runner" || Boolean(localQuotaTool(props.item.providerID));
   const subtitleParts = () => {
     const parts: string[] = [];
     if (props.item.providerID === AUTO_PROVIDER_ID && peekAutoModelTarget(props.item.modelID)) {
@@ -462,7 +467,7 @@ export function ModelSelectorItemRow(props: {
       parts.push(props.item.providerName);
     }
     if (ctxText()) parts.push(ctxText()!);
-    if (!props.item.free && (inPrice() || outPrice())) {
+    if (!props.item.free && !isLocalCLI() && (inPrice() || outPrice())) {
       parts.push(`${inPrice() || "-"} / ${outPrice() || "-"}`);
     }
     return parts;
@@ -514,10 +519,16 @@ export function ModelSelectorItemRow(props: {
             modelID={props.item.modelID}
           />
         </span>
-        <span class="flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
-          <LocalQuotaSummary providerID={props.item.providerID} modelID={props.item.modelID} />
+        <span class="flex items-center gap-1 min-w-0 text-[11px] text-[var(--text-muted)]">
           <Show when={subtitleParts().length > 0}>
             <span class="truncate" title={subtitleParts().join(" · ")}>{subtitleParts().join(" · ")}</span>
+          </Show>
+          <Show when={props.showInlineQuota}>
+            <LocalQuotaSummary
+              providerID={props.item.providerID}
+              modelID={props.item.modelID}
+              separated={subtitleParts().length > 0}
+            />
           </Show>
         </span>
       </button>

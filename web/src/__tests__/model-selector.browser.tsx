@@ -75,20 +75,55 @@ export async function runBrowserTest(): Promise<string[]> {
     await frame();
     await frame();
     const row = (id: string) => document.querySelector<HTMLElement>(`[data-model-row="${id}"]`);
+    const railItem = (id: string) => document.querySelector<HTMLElement>(`[data-rail-item="${id}"]`);
     assertTrue(!triggerBtn.textContent?.includes("%"), "trigger must stay clean without inline quota pill");
     const codexRow = row("openai/gpt-6.1-sol");
-    assertTrue(!!codexRow?.textContent?.includes("78%") && codexRow.textContent.includes("12%"), "Codex windows missing");
+    const codexInline = codexRow?.querySelector<HTMLElement>("[data-inline-quota]");
+    assertTrue(!!codexInline?.textContent?.includes("12%"), "Codex tightest window missing in mixed rail");
+    assertTrue(!codexInline?.textContent?.includes("78%"), "mixed rail row must show only the tightest window");
+    assertTrue(
+      !!codexInline?.getAttribute("title")?.includes("78%") && !!codexInline?.getAttribute("title")?.includes("12%"),
+      "mixed rail tooltip must keep all quota windows"
+    );
     assertTrue(!!row("antigravity/gemini-4-carbon-high")?.textContent?.includes("71%"), "Gemini quota missing");
     assertTrue(!!row("antigravity/claude-opus-5-5-low")?.textContent?.includes("23%"), "third-party quota missing");
+    assertTrue(!codexRow?.textContent?.includes("$"), "local CLI picker row must not show fallback API $/M pricing");
     assertEqual(codexReads, 1, "open selector rows must share a single reading");
+    // Switching to a single-provider rail moves shared pool quota to the pinned top bar
+    // and keeps individual rows free of repeated badges.
+    railItem("antigravity")!.click();
+    await frame();
+    const agyBar = document.querySelector<HTMLElement>('[data-provider-quota-bar="antigravity"]');
+    assertTrue(Boolean(agyBar), "single-provider rail must show pinned provider quota bar");
+    assertTrue(
+      !!agyBar?.textContent?.includes("71%") && !!agyBar?.textContent?.includes("23%"),
+      "Antigravity provider quota bar must show both model-family pools"
+    );
+    assertTrue(
+      !row("antigravity/gemini-4-carbon-high")?.textContent?.includes("%") &&
+        !row("antigravity/claude-opus-5-5-low")?.textContent?.includes("%"),
+      "single-provider rows must not repeat pool quota percentages"
+    );
+    railItem("openai")!.click();
+    await frame();
+    const codexBar = document.querySelector<HTMLElement>('[data-provider-quota-bar="openai"]');
+    assertTrue(
+      !!codexBar?.textContent?.includes("78%") &&
+        !!codexBar?.textContent?.includes("12%") &&
+        !!codexBar?.textContent?.includes(t("models.cliQuotaWindowResetsAt", { time: "1h" })),
+      "Codex provider quota bar must show both windows and reset time"
+    );
+    assertTrue(!row("openai/gpt-6.1-sol")?.textContent?.includes("%"), "Codex provider row must not duplicate bar quota");
+    railItem("connected")!.click();
+    await frame();
     const refresh = Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.trim() === t("models.cliQuotaRefresh"));
     refresh!.click();
     await frame();
     assertEqual(codexReads, 2, "manual refresh bypasses cache");
     assertTrue(!triggerBtn.textContent?.includes("%"), "trigger must remain free of quota badges after refresh");
-    assertTrue(!!codexRow?.textContent?.includes("0%"), "exhausted quota must remain visible in picker row");
+    assertTrue(!!row("openai/gpt-6.1-sol")?.textContent?.includes("0%"), "exhausted quota must remain visible in picker row");
     assertEqual(workspace.selectedModel?.modelID, model.modelID, "quota refresh must not change models");
-    results.push("Codex and Antigravity quotas stay inside picker rows, stay scoped and refresh without re-import");
+    results.push("Codex and Antigravity quotas summarize cleanly per provider rail and stay quiet in mixed rows");
     const settings = document.createElement("div");
     document.body.append(settings);
     const disposeBanner = render(() => <LocalCliBridgeBanner />, settings);
@@ -132,8 +167,10 @@ export async function runBrowserTest(): Promise<string[]> {
     refresh!.click();
     await frame();
     const weekly = t("models.cliQuotaWindow", { window: t("models.cliQuotaWeek"), percent: 9 });
-    assertTrue(!triggerBtn.textContent?.includes("%") && !!codexRow?.textContent?.includes(weekly), "wrong primary period");
-    assertTrue(!codexRow?.textContent?.includes("5h"), "weekly-only accounts must not have a fabricated five-hour limit");
+    const compactWeekly = `${t("models.cliQuotaWeek")} 9%`;
+    const refreshedCodexRow = row("openai/gpt-6.1-sol");
+    assertTrue(!triggerBtn.textContent?.includes("%") && !!refreshedCodexRow?.textContent?.includes(compactWeekly), "wrong primary period");
+    assertTrue(!refreshedCodexRow?.textContent?.includes("5h"), "weekly-only accounts must not have a fabricated five-hour limit");
     // Close popover and hover trigger to verify decluttered hover card still surfaces live quota cleanly.
     triggerBtn.click();
     await frame();
