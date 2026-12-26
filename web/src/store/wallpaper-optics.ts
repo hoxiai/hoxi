@@ -44,16 +44,16 @@ export interface AdaptiveGlassMetrics {
 }
 
 export const MAX_WALLPAPER_FILE_BYTES = 25 * 1024 * 1024;
-export const WALLPAPER_OPACITY_MIN = 58;
+export const WALLPAPER_OPACITY_MIN = 45;
 export const WALLPAPER_OPACITY_MAX = 96;
 export const WALLPAPER_BLUR_MIN = 0;
 export const WALLPAPER_BLUR_MAX = 40;
 export const WALLPAPER_DIM_MIN = 0;
 export const WALLPAPER_DIM_MAX = 70;
 
-export const DEFAULT_PANEL_OPACITY = 78;
+export const DEFAULT_PANEL_OPACITY = 72;
 export const DEFAULT_BACKDROP_BLUR = 18;
-export const DEFAULT_WALLPAPER_DIM = 20;
+export const DEFAULT_WALLPAPER_DIM = 14;
 
 export const UNMEASURED_WALLPAPER_LUMINANCE: WallpaperLuminance = {
   mean: 0.5,
@@ -255,8 +255,8 @@ export function computeAdaptiveGlassMetrics(
   const effectiveLum: WallpaperLuminance = luminance.measured
     ? luminance
     : theme === "light"
-      ? { mean: 0.18, top: 0.15, p10: 0.05, p90: 0.9, spread: 0.3, measured: false }
-      : { mean: 0.82, top: 0.85, p10: 0.1, p90: 0.95, spread: 0.3, measured: false };
+      ? { mean: 0.32, top: 0.28, p10: 0.1, p90: 0.88, spread: 0.26, measured: false }
+      : { mean: 0.68, top: 0.72, p10: 0.12, p90: 0.9, spread: 0.26, measured: false };
 
   const meanConflict =
     theme === "light"
@@ -276,53 +276,62 @@ export function computeAdaptiveGlassMetrics(
       : clamp01((effectiveLum.top - 0.28) / 0.58);
 
   const spreadPenalty = clamp01((effectiveLum.spread - 0.12) / 0.24);
-  const crystalDimBonus = isCrystal ? 0.08 : 0;
-  const crystalSurfaceBonus = isCrystal ? 8 : 0;
+  const crystalDimBonus = isCrystal ? 0.04 : 0;
 
+  // Allocate backdrop veil and pane opacity against a single combined veil
+  // budget (1 - (1 - dim) * (1 - surface)) so polarity mismatches keep crisp
+  // text contrast without double-counting into an opaque white wash.
   const minSafeDim =
-    0.14 +
+    0.06 +
     crystalDimBonus +
-    meanConflict * 0.42 +
-    tailHazard * 0.12 +
-    spreadPenalty * 0.08;
+    meanConflict * 0.24 +
+    tailHazard * 0.06 +
+    spreadPenalty * 0.04;
   const effectiveDimOpacity = Number(
-    Math.min(0.82, Math.max(userDimPct / 100, minSafeDim)).toFixed(2)
+    Math.min(0.7, Math.max(userDimPct / 100, minSafeDim)).toFixed(2)
   );
 
   const headerScrimOpacity = Number(
     Math.min(
-      0.88,
+      0.84,
       Math.max(
-        0.5,
-        0.44 + crystalDimBonus + topConflict * 0.34 + spreadPenalty * 0.1,
-        (userSurface / 100) * 0.68
+        0.34,
+        0.3 + crystalDimBonus + topConflict * 0.36 + spreadPenalty * 0.08,
+        (userSurface / 100) * 0.52
       )
     ).toFixed(2)
   );
 
+  const baseCombinedVeil =
+    (isCrystal ? 0.56 : 0.5) + (theme === "dark" ? 0.08 : 0);
+  const minCombinedVeil = Math.min(
+    0.84,
+    baseCombinedVeil + conflict * 0.24 + spreadPenalty * 0.04
+  );
+  const requiredSurface = Math.round(
+    (1 - (1 - minCombinedVeil) / Math.max(0.25, 1 - effectiveDimOpacity)) * 100
+  );
   const minSafeSurface = Math.min(
-    88,
-    WALLPAPER_OPACITY_MIN +
-      crystalSurfaceBonus +
-      Math.round(conflict * 16 + spreadPenalty * 8)
+    82,
+    Math.max(WALLPAPER_OPACITY_MIN, requiredSurface)
   );
   const effectiveSurfaceOpacity = Math.max(userSurface, minSafeSurface);
   const effectiveTextZoneOpacity = Math.min(
-    96,
-    effectiveSurfaceOpacity + (isCrystal ? 8 : 6)
+    92,
+    effectiveSurfaceOpacity + (isCrystal ? 4 : 3)
   );
   const effectiveArtZoneOpacity = Math.max(
-    isCrystal ? 72 : 68,
-    effectiveSurfaceOpacity - Math.round(6 - conflict * 4)
+    42,
+    effectiveSurfaceOpacity - (isCrystal ? 5 : 6)
   );
   const effectiveNavOpacity = Math.max(
-    isCrystal ? 76 : 70,
-    Math.round(effectiveSurfaceOpacity * 0.9)
+    WALLPAPER_OPACITY_MIN,
+    Math.round(effectiveSurfaceOpacity * 0.92)
   );
-  const effectiveComposerOpacity = Math.min(96, effectiveSurfaceOpacity + 8);
+  const effectiveComposerOpacity = Math.min(92, effectiveSurfaceOpacity + 6);
   const effectiveHeaderOpacity = Math.max(
-    70,
-    Math.min(90, Math.round(effectiveSurfaceOpacity * 0.84 + topConflict * 12))
+    58,
+    Math.min(86, Math.round(effectiveSurfaceOpacity * 0.86 + topConflict * 10))
   );
 
   const effectiveBlurPx = isCrystal

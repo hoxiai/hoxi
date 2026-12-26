@@ -21,32 +21,74 @@ const nextFrames = () =>
   new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 
 async function testGraphicsPressure(): Promise<string> {
+  const root = document.documentElement;
+  const prevWallpaperActive = root.dataset.wallpaperActive;
+  const prevWallpaperBlur = root.dataset.wallpaperBlur;
+  root.dataset.wallpaperActive = "true";
+  root.dataset.wallpaperBlur = "true";
+
+  const pane = document.createElement("section");
+  pane.className = "pane-island";
+  const drawer = document.createElement("aside");
+  drawer.className = "hoxi-side-drawer bg-[var(--bg-panel)]";
   const host = document.createElement("div");
   host.className = "chat-composer-glass";
-  document.body.append(host);
+  pane.append(host, drawer);
+  document.body.append(pane);
   const stop = watchRendererMemory();
   const notify = (detail: number) => window.dispatchEvent(new CustomEvent("hoxi:renderer-memory", { detail }));
   const [text, setText] = createSignal("starting");
   const dispose = render(() => <MarkdownView content={text()} streaming />, host);
   try {
     const normal = getComputedStyle(host).backdropFilter;
+    const normalPaneBlur = getComputedStyle(pane).backdropFilter;
+    const normalDrawerBlur = getComputedStyle(drawer).backdropFilter;
     assertTrue(normal.includes("blur"), "baseline composer blur missing");
+    assertTrue(normalPaneBlur.includes("blur"), "baseline wallpaper pane blur missing");
+    assertTrue(normalDrawerBlur.includes("blur"), "baseline wallpaper side drawer blur missing");
+    assertTrue(
+      getComputedStyle(pane).backgroundImage.includes("linear-gradient"),
+      "wallpaper pane must start with translucent gradient"
+    );
     notify(2);
     setText("starting the live stream under pressure");
     await nextFrames();
     assertEqual(getComputedStyle(host).backdropFilter, "none");
+    assertEqual(getComputedStyle(pane).backdropFilter, "none");
+    assertEqual(getComputedStyle(drawer).backdropFilter, "none");
+    assertEqual(getComputedStyle(pane).contain, "layout paint", "high-memory pane must restore paint containment");
+    assertTrue(
+      getComputedStyle(pane).backgroundImage.includes("linear-gradient"),
+      "high-memory wallpaper pane must keep translucent gradient instead of solid white"
+    );
+    assertEqual(
+      getComputedStyle(pane).backgroundColor,
+      "rgba(0, 0, 0, 0)",
+      "high-memory wallpaper pane must not fall back to opaque background-color"
+    );
     assertEqual(host.textContent, text(), "switching modes must not drop pending text");
     assertEqual(host.querySelector(".hoxi-stream-chunk"), null);
     const cursor = host.querySelector<HTMLElement>(".hoxi-stream-cursor")!;
     assertEqual(getComputedStyle(cursor).animationName, "none");
     notify(1);
     assertEqual(getComputedStyle(host).backdropFilter, normal);
+    assertEqual(getComputedStyle(pane).backdropFilter, normalPaneBlur);
+    assertEqual(getComputedStyle(drawer).backdropFilter, normalDrawerBlur);
     assertTrue(getComputedStyle(cursor).animationName !== "none");
     notify(2);
     stop();
     assertEqual(getComputedStyle(host).backdropFilter, normal, "cleanup must restore normal styles");
-    return "high renderer memory suspends blur and stream animations without losing live text";
-  } finally { dispose(); stop(); host.remove(); }
+    assertEqual(getComputedStyle(pane).backdropFilter, normalPaneBlur, "cleanup must restore pane blur");
+    return "high renderer memory suspends blur and stream animations while preserving wallpaper translucency and live text";
+  } finally {
+    dispose();
+    stop();
+    pane.remove();
+    if (prevWallpaperActive === undefined) delete root.dataset.wallpaperActive;
+    else root.dataset.wallpaperActive = prevWallpaperActive;
+    if (prevWallpaperBlur === undefined) delete root.dataset.wallpaperBlur;
+    else root.dataset.wallpaperBlur = prevWallpaperBlur;
+  }
 }
 
 async function testEntranceLayers(): Promise<string> {

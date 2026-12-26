@@ -307,19 +307,19 @@
  * Activated when `:root[data-wallpaper-active="true"]` is set by store/wallpaper.ts.
  */
 :root {
-  --glass-surface-opacity: 78%;
-  --glass-text-zone-opacity: 84%;
-  --glass-art-zone-opacity: 72%;
-  --glass-nav-opacity: 72%;
-  --glass-composer-opacity: 86%;
-  --glass-header-opacity: 72%;
+  --glass-surface-opacity: 72%;
+  --glass-text-zone-opacity: 75%;
+  --glass-art-zone-opacity: 66%;
+  --glass-nav-opacity: 66%;
+  --glass-composer-opacity: 78%;
+  --glass-header-opacity: 66%;
   --glass-blur: 18px;
   --glass-backdrop-contrast: 0.86;
   --glass-backdrop-saturate: 1.08;
   --wallpaper-img-contrast: 0.88;
   --wallpaper-img-brightness: 1;
-  --wallpaper-dim-opacity: 0.2;
-  --wallpaper-header-scrim: 0.56;
+  --wallpaper-dim-opacity: 0.14;
+  --wallpaper-header-scrim: 0.38;
 }
 
 :root[data-wallpaper-active="true"] {
@@ -438,8 +438,28 @@
 }
 
 :root[data-wallpaper-active="true"] [data-portal-floating-composer="true"],
-:root[data-wallpaper-active="true"] [data-portal-scroll-fade="true"] {
+:root[data-wallpaper-active="true"] [data-portal-scroll-fade="true"],
+:root[data-wallpaper-active="true"] [data-timeline-scroll-fade="true"] {
   background: none;
+}
+
+:root[data-wallpaper-active="true"] .hoxi-side-drawer {
+  background-color: color-mix(in srgb, var(--bg-panel) var(--glass-composer-opacity), transparent);
+  text-shadow: none;
+}
+
+:root[data-wallpaper-active="true"][data-wallpaper-blur="true"] .hoxi-side-drawer {
+  -webkit-backdrop-filter: blur(20px)
+    contrast(var(--glass-backdrop-contrast))
+    saturate(1.12);
+  backdrop-filter: blur(20px)
+    contrast(var(--glass-backdrop-contrast))
+    saturate(1.12);
+}
+
+:root[data-wallpaper-active="true"] .hoxi-side-drawer > header,
+:root[data-wallpaper-active="true"] [data-side-chat-footer="true"] {
+  background-color: transparent;
 }
 
 /* Dedicated Companion Card & Floating Dock Glass (no `container-type: inline-size` width collapse) */

@@ -534,7 +534,10 @@ export default function SideChatDrawer() {
               </div>
 
               {/* Unified Glass Composer Footer */}
-              <div class="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3">
+              <div
+                data-side-chat-footer="true"
+                class="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3"
+              >
                 <Show when={modelNoticeText()}>
                   {(notice) => (
                     <div class="mb-2 flex items-center justify-between gap-2 rounded-xl border border-[var(--warn-border)] bg-[var(--warn-surface)] px-2.5 py-1.5 text-[11.5px] text-[var(--warn-text)]">

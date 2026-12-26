@@ -213,7 +213,7 @@ describe("appearance preferences", () => {
       assertEqual(root.dataset.wallpaperBlur, "true");
 
       updateWallpaperPanelOpacity(10);
-      assertEqual(wallpaperState.panelOpacity, 58);
+      assertEqual(wallpaperState.panelOpacity, 45);
       updateWallpaperPanelOpacity(99);
       assertEqual(wallpaperState.panelOpacity, 96);
       updateWallpaperBackdropBlur(60);
@@ -226,17 +226,17 @@ describe("appearance preferences", () => {
       assertEqual(loadInitialWallpaperMeta().source, "url");
       assertEqual(JSON.parse(saved.get(WALLPAPER_STORAGE_KEY)!).enabled, true);
       resetWallpaperSliders();
-      assertEqual(wallpaperState.panelOpacity, 78);
+      assertEqual(wallpaperState.panelOpacity, 72);
       assertEqual(wallpaperState.backdropBlur, 18);
-      assertEqual(wallpaperState.wallpaperDim, 20);
+      assertEqual(wallpaperState.wallpaperDim, 14);
 
       saved.delete(WALLPAPER_STORAGE_KEY);
       saved.set("hoxi:wallpaper:v2", JSON.stringify({ enabled: true, presetId: "sakura-breeze", panelOpacity: 35, backdropBlur: 0, wallpaperDim: 6 }));
       const migrated = loadInitialWallpaperMeta();
       assertEqual(migrated.enabled, true);
       assertEqual(migrated.backdropBlur, 18);
-      assertEqual(migrated.panelOpacity, 78);
-      assertEqual(migrated.wallpaperDim, 20);
+      assertEqual(migrated.panelOpacity, 72);
+      assertEqual(migrated.wallpaperDim, 14);
 
       setWallpaperEnabled(false);
       syncWallpaperDOM();
@@ -248,8 +248,13 @@ describe("appearance preferences", () => {
   it("computes polarity-matched adaptive veil and tail-contrast protection across extreme anime backdrops", () => {
     assertEqual(srgbPixelLuminance(0, 0, 0), 0);
     assertEqual(Math.round(srgbPixelLuminance(255, 255, 255) * 100), 100);
+    const combinedVeil = (m: ReturnType<typeof computeAdaptiveGlassMetrics>, surfacePct = m.effectiveSurfaceOpacity) =>
+      1 - (1 - m.effectiveDimOpacity) * (1 - surfacePct / 100);
+    const transmittance = (m: ReturnType<typeof computeAdaptiveGlassMetrics>, surfacePct = m.effectiveSurfaceOpacity) =>
+      (1 - m.effectiveDimOpacity) * (1 - surfacePct / 100);
 
-    // 1. Dark wallpaper (Cyber Shibuya) under Light mode -> auto-lifts light veil & surface floor
+    // 1. Dark wallpaper (Cyber Shibuya) under Light mode -> lifts combined veil for WCAG contrast
+    // without double-counting into an opaque white wash
     const darkOnLight = computeAdaptiveGlassMetrics(
       "light",
       WALLPAPER_PRESET_ART["cyber-shibuya"].luminance,
@@ -258,8 +263,9 @@ describe("appearance preferences", () => {
       10
     );
     assertEqual(darkOnLight.polarityMatched, false);
-    assertEqual(darkOnLight.effectiveDimOpacity >= 0.6, true);
-    assertEqual(darkOnLight.effectiveSurfaceOpacity >= 76, true);
+    assertEqual(darkOnLight.effectiveDimOpacity >= 0.34, true);
+    assertEqual(combinedVeil(darkOnLight, darkOnLight.effectiveTextZoneOpacity) >= 0.74, true);
+    assertEqual(transmittance(darkOnLight) >= 0.18, true);
     assertEqual(darkOnLight.imageBrightness > 1.08, true);
 
     // 2. Bright snow/sky art under Dark mode -> auto-boosts dark scrim & dims bright peaks
@@ -271,28 +277,52 @@ describe("appearance preferences", () => {
       10
     );
     assertEqual(brightOnDark.polarityMatched, false);
-    assertEqual(brightOnDark.effectiveDimOpacity >= 0.65, true);
-    assertEqual(brightOnDark.headerScrimOpacity >= 0.78, true);
+    assertEqual(brightOnDark.effectiveDimOpacity >= 0.32, true);
+    assertEqual(combinedVeil(brightOnDark, brightOnDark.effectiveTextZoneOpacity) >= 0.8, true);
+    assertEqual(transmittance(brightOnDark) >= 0.14, true);
+    assertEqual(brightOnDark.headerScrimOpacity >= 0.68, true);
     assertEqual(brightOnDark.imageBrightness < 0.86, true);
 
-    // 3. Crystal (0px blur) mode over silver-haired character -> compresses contrast & keeps art-zone >= 72%
+    // 3. Crystal (0px blur) mode over silver-haired character -> compresses contrast while keeping wallpaper visible
     const crystalSilverHair = computeAdaptiveGlassMetrics(
       "dark",
       WALLPAPER_PRESET_ART["obsidian-gold"].luminance,
-      78,
+      72,
       0,
-      20
+      14
     );
     assertEqual(crystalSilverHair.materialMode, "crystal");
     assertEqual(crystalSilverHair.effectiveBlurPx, 0);
-    assertEqual(crystalSilverHair.effectiveArtZoneOpacity >= 72, true);
+    assertEqual(crystalSilverHair.effectiveArtZoneOpacity >= 65, true);
+    assertEqual(transmittance(crystalSilverHair) >= 0.2, true);
     assertEqual(crystalSilverHair.imageContrast <= 0.84, true);
 
-    // 4. Opaque cross-origin URL (unmeasured) -> conservative protection in both themes
+    // 4. Opaque cross-origin URL (unmeasured) -> balanced protection without washing out to white
     const unmeasuredLight = computeAdaptiveGlassMetrics("light", UNMEASURED_WALLPAPER_LUMINANCE, 62, 18, 12);
     const unmeasuredDark = computeAdaptiveGlassMetrics("dark", UNMEASURED_WALLPAPER_LUMINANCE, 62, 18, 12);
-    assertEqual(unmeasuredLight.effectiveDimOpacity >= 0.58, true);
-    assertEqual(unmeasuredDark.effectiveDimOpacity >= 0.58, true);
+    assertEqual(combinedVeil(unmeasuredLight, unmeasuredLight.effectiveTextZoneOpacity) >= 0.7, true);
+    assertEqual(combinedVeil(unmeasuredDark, unmeasuredDark.effectiveTextZoneOpacity) >= 0.74, true);
+    assertEqual(transmittance(unmeasuredLight) >= 0.2, true);
+    assertEqual(transmittance(unmeasuredDark) >= 0.18, true);
+
+    // 5. Polarity-matched light preset keeps crisp transmittance and responds to lower slider values
+    const lightMatchedDefault = computeAdaptiveGlassMetrics(
+      "light",
+      WALLPAPER_PRESET_ART["academy-sky"].luminance,
+      72,
+      18,
+      14
+    );
+    const lightMatchedLow = computeAdaptiveGlassMetrics(
+      "light",
+      WALLPAPER_PRESET_ART["academy-sky"].luminance,
+      50,
+      18,
+      0
+    );
+    assertEqual(lightMatchedDefault.polarityMatched, true);
+    assertEqual(transmittance(lightMatchedDefault) >= 0.22, true);
+    assertEqual(transmittance(lightMatchedLow) > transmittance(lightMatchedDefault), true);
   });
 
   it("applies restored preferences and resets to default blue, disabled wallpaper, and disabled companion", () => {

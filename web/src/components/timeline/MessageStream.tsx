@@ -594,6 +594,7 @@ export default function MessageStream(props: { hidden?: boolean }) {
       {/* Top Soft Scroll Fade (Kilo style) */}
       <div
         aria-hidden="true"
+        data-timeline-scroll-fade="true"
         class="pointer-events-none sticky top-0 z-10 -mb-6 h-6 w-full shrink-0 bg-gradient-to-b from-[var(--bg-panel)] to-transparent"
       />
 

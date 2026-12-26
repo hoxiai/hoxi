@@ -405,18 +405,20 @@ dialog[open]::backdrop {
    panels and live progress, but release the large blur layers under pressure. */
 :root[data-renderer-memory-high] :is(
   .pane-island, #workspace-left-nav, .hoxi-header-bar, .hoxi-screen,
-  .chat-composer-glass, .hoxi-popover, .hoxi-companion-glass, .hoxi-modal-backdrop,
-  .session-action-glass, .session-action-danger-glass, [class*="backdrop-blur"]
+  .chat-composer-glass, .hoxi-popover, .hoxi-companion-glass, .hoxi-side-drawer,
+  .hoxi-modal-backdrop, .session-action-glass, .session-action-danger-glass,
+  [class*="backdrop-blur"]
 ) {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
 
-:root[data-renderer-memory-high][data-wallpaper-active="true"] :is(
-  .pane-island, #workspace-left-nav, .chat-composer-glass, .hoxi-header-bar
-) {
-  background: var(--bg-panel) !important;
-  text-shadow: none;
+/* Under wallpaper mode, dropping backdrop-filter naturally falls back to the
+   translucent glass fills (the same zero-blur path as Crystal mode). Restore
+   paint containment on .pane-island so WebKit releases offscreen blur surfaces
+   without overriding the chat and sidebar panes to opaque solid fills. */
+:root[data-renderer-memory-high][data-wallpaper-active="true"] .pane-island {
+  contain: layout paint;
 }
 
 :root[data-renderer-memory-high] :is(.hoxi-stream-chunk, .hoxi-stream-cursor) {
