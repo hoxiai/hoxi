@@ -162,11 +162,11 @@ func TestWorkAppOverviewAndCreateSessionRemoteContract(t *testing.T) {
 	}
 	for _, tc := range []struct{ status, want int }{{200, 200}, {404, 404}, {409, 409}, {408, 408}, {503, 503}, {302, 503}, {0, 503}} {
 		ext.status = tc.status
-		r := localRequest(http.MethodPost, workPackageSessionsPrefix+"demo", strings.NewReader(`{"title":"Task","runtime":"opencode","providerID":"p","modelID":"m"}`))
+		r := localRequest(http.MethodPost, workPackageSessionsPrefix+"demo", strings.NewReader(`{"title":"Task","runtime":"opencode","providerID":"p","modelID":"m","accountRef":" acct_0123456789abcdef "}`))
 		r.Header.Set("X-Idempotency-Key", "req_1")
 		w := httptest.NewRecorder()
 		g.serveTunnelRequest(w, r)
-		want := RemoteAppSessionRequest{Title: "Task", Runtime: "native", ProviderID: "p", ModelID: "m", ClientRequestID: "req_1"}
+		want := RemoteAppSessionRequest{Title: "Task", Runtime: "native", ProviderID: "p", ModelID: "m", ClientRequestID: "req_1", AccountRef: "acct_0123456789abcdef"}
 		if w.Code != tc.want || ext.appID != "demo" || ext.input != want {
 			t.Fatalf("create status=%d input=%+v app=%q: %s", w.Code, ext.input, ext.appID, w.Body)
 		}

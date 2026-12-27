@@ -63,21 +63,52 @@ type WorkAppRemoteMetadata struct {
 	ActiveAccountLabel string                  `json:"activeAccountLabel,omitempty"`
 }
 
-// RemoteAppSessions is the paired controller's read-only session snapshot.
-type RemoteAppSessions struct {
-	Items            []runner.SessionInfo   `json:"items"`
-	Statuses         map[string]string      `json:"statuses"`
-	PendingApprovals map[string]int         `json:"pendingApprovals"`
-	App              *WorkAppRemoteMetadata `json:"app,omitempty"`
+// WorkAppRemoteAccount is a sanitized, credential-free summary of one bound
+// desktop store/account for a Work App. Ref is an opaque per-daemon app-scoped
+// handle (never a raw storeId, profile key, URL, or credential).
+type WorkAppRemoteAccount struct {
+	Ref            string `json:"ref"`
+	Label          string `json:"label"`
+	IsActive       bool   `json:"isActive,omitempty"`
+	RequiresReauth bool   `json:"requiresReauth,omitempty"`
 }
 
-// RemoteAppSessionRequest deliberately excludes directory, store, tools, and sandbox.
+// WorkAppRemoteAccountBinding describes read-only account/store metadata for
+// account-bound Work Apps without exposing store IDs, URLs, proxies, or secrets.
+type WorkAppRemoteAccountBinding struct {
+	SlotLabel string                 `json:"slotLabel,omitempty"`
+	Required  bool                   `json:"required,omitempty"`
+	Accounts  []WorkAppRemoteAccount `json:"accounts"`
+}
+
+// WorkAppRemoteSessionAccount identifies which bound account/store a session is
+// locked to using only its opaque handle and sanitized display label.
+type WorkAppRemoteSessionAccount struct {
+	Ref   string `json:"ref"`
+	Label string `json:"label"`
+}
+
+// RemoteAppSessions is the paired controller's read-only session snapshot.
+type RemoteAppSessions struct {
+	Items            []runner.SessionInfo                   `json:"items"`
+	Statuses         map[string]string                      `json:"statuses"`
+	PendingApprovals map[string]int                         `json:"pendingApprovals"`
+	App              *WorkAppRemoteMetadata                 `json:"app,omitempty"`
+	AccountBinding   *WorkAppRemoteAccountBinding           `json:"accountBinding,omitempty"`
+	SessionAccounts  map[string]WorkAppRemoteSessionAccount `json:"sessionAccounts,omitempty"`
+}
+
+// RemoteAppSessionRequest deliberately excludes directory, raw storeId, tools,
+// and sandbox. AccountRef is an optional opaque handle returned by
+// GET /api/hoxi/work/app-sessions/{appId} to lock only the new session to an
+// app-owned bound account without altering desktop global state.
 type RemoteAppSessionRequest struct {
 	Title           string `json:"title,omitempty"`
 	Runtime         string `json:"runtime,omitempty"`
 	ProviderID      string `json:"providerID,omitempty"`
 	ModelID         string `json:"modelID,omitempty"`
 	ClientRequestID string `json:"clientRequestId,omitempty"`
+	AccountRef      string `json:"accountRef,omitempty"`
 }
 
 // RemoteAppExtension supplies data for the four existing paired routes. The
@@ -202,6 +233,7 @@ func readRemoteAppSessionRequest(w http.ResponseWriter, r *http.Request) (Remote
 		}
 	}
 	body.ClientRequestID = strings.TrimSpace(body.ClientRequestID)
+	body.AccountRef = strings.TrimSpace(body.AccountRef)
 	if len(r.Header.Values("X-Idempotency-Key")) > 1 {
 		writeJSONError(w, http.StatusBadRequest, "ambiguous idempotency key")
 		return body, false
