@@ -386,7 +386,7 @@ describe("rich views — tool resolution, promotion, gallery grouping & hoxi-con
   it("keeps isLiveTailActivityGroupIndex true when only promoted rich-view or synthetic media follow", () => {
     const richTool = makeToolPart(
       "t_live_rich",
-      "shopark_briefing",
+      "store_briefing",
       JSON.stringify({
         uiView: { title: "Patrol Briefing", promote: true, metrics: [{ label: "Alerts", value: "3" }] },
       })
@@ -456,7 +456,7 @@ describe("rich views — tool resolution, promotion, gallery grouping & hoxi-con
 
     const secondRichTool = makeToolPart(
       "t_live_rich_2",
-      "shopark_briefing",
+      "store_briefing",
       JSON.stringify({
         uiView: { title: "Second Briefing", promote: true, metrics: [{ label: "Open", value: "1" }] },
       })
@@ -489,7 +489,7 @@ describe("rich views — tool resolution, promotion, gallery grouping & hoxi-con
   it("defers promoted rich-view cards for a running live tail activity group and restores them once it finishes", () => {
     const earlyRichTool = makeToolPart(
       "t_early_rich",
-      "shopark_inbox",
+      "store_inbox",
       JSON.stringify({
         uiView: { title: "Approval Inbox", promote: true, metrics: [{ label: "Pending", value: "4" }] },
       })
@@ -577,7 +577,7 @@ describe("rich views — tool resolution, promotion, gallery grouping & hoxi-con
     // Multi-phase busy turn: completed earlier group's rich-view stays visible while new tail group defers its rich-view.
     const secondRichTool = makeToolPart(
       "t_second_rich",
-      "shopark_inbox",
+      "store_inbox",
       JSON.stringify({
         uiView: { title: "Second Inbox", promote: true, metrics: [{ label: "Pending", value: "2" }] },
       })

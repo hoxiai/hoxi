@@ -27,13 +27,13 @@ var (
 )
 
 type workspaceUploadRequest struct {
-	Directory     string
-	SessionID     string
-	RelDir        string
-	Filename      string
-	Mime          string
-	Conflict      string
-	Data          []byte
+	Directory string
+	SessionID string
+	RelDir    string
+	Filename  string
+	Mime      string
+	Conflict  string
+	Data      []byte
 }
 
 // handleFileUpload writes a user-uploaded file into an existing directory inside
