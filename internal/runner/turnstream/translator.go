@@ -39,10 +39,11 @@ type TurnTranslator struct {
 	partsByID               map[string]*MessagePart
 	partBuilders            map[string]*strings.Builder
 	stepStartMs             map[int]int64
-	hasTextPart             bool
-	agyFinalResponseDone    bool
-	agyFinalResponseStep    int
-	turnFinished            bool
+	hasTextPart              bool
+	agyFinalResponseDone     bool
+	agyFinalResponseStep     int
+	agyTrailingEmptyResponse bool
+	turnFinished             bool
 	LookupThink             func(externalID string, stepIndex int) string
 	LookupStep              func(externalID string, stepIndex int) string
 	CheckAgyHookCurrent     func() bool
@@ -152,6 +153,7 @@ func (t *TurnTranslator) ResetForFreshRetry() {
 	t.geminiLastErrMsg = ""
 	t.agyFinalResponseDone = false
 	t.agyFinalResponseStep = 0
+	t.agyTrailingEmptyResponse = false
 }
 
 // noteAgyConversation pins externalID to the first conversation this turn
@@ -307,6 +309,7 @@ func (t *TurnTranslator) ResetUncommittedTurnForRetry(initialExternalID string) 
 	t.hasTextPart = false
 	t.agyFinalResponseDone = false
 	t.agyFinalResponseStep = 0
+	t.agyTrailingEmptyResponse = false
 	t.turnFinished = false
 	t.externalID = initialExternalID
 	t.convPinned = false
@@ -339,13 +342,23 @@ func (t *TurnTranslator) PrepareForResumeRetry(nowMs int64) []SSEEvent {
 		if part == nil {
 			continue
 		}
-		if (part.Type == "text" || part.Type == "reasoning") && (part.Time == nil || part.Time.End == 0) {
-			start := nowMs
-			if part.Time != nil && part.Time.Start > 0 {
-				start = part.Time.Start
+		if part.Type == "text" || part.Type == "reasoning" {
+			changed := false
+			if part.Time == nil || part.Time.End == 0 {
+				start := nowMs
+				if part.Time != nil && part.Time.Start > 0 {
+					start = part.Time.Start
+				}
+				part.Time = &PartTime{Start: start, End: nowMs}
+				changed = true
 			}
-			part.Time = &PartTime{Start: start, End: nowMs}
-			evts = append(evts, SSEEvent{Type: "message.part.updated", Properties: map[string]interface{}{"part": clonePart(*part)}})
+			if part.Type == "text" && part.Text != "" && strings.TrimSpace(part.Text) == "" {
+				t.setPartText(part, "")
+				changed = true
+			}
+			if changed {
+				evts = append(evts, SSEEvent{Type: "message.part.updated", Properties: map[string]interface{}{"part": clonePart(*part)}})
+			}
 		} else if isInFlightToolPart(*part) {
 			start := nowMs
 			if part.State.Time != nil && part.State.Time.Start > 0 {
@@ -361,6 +374,7 @@ func (t *TurnTranslator) PrepareForResumeRetry(nowMs int64) []SSEEvent {
 	}
 	t.agyFinalResponseDone = false
 	t.agyFinalResponseStep = 0
+	t.agyTrailingEmptyResponse = false
 	t.turnFinished = false
 	t.partBuilders = make(map[string]*strings.Builder)
 	t.geminiStepIdx++

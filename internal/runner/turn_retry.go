@@ -1,8 +1,10 @@
 package runner
 
 import (
+	"bytes"
 	"encoding/json"
 	"math/rand/v2"
+	"os"
 	"strings"
 	"time"
 
@@ -19,9 +21,11 @@ const (
 	maxTurnRetryDelay          = 15 * time.Second
 	maxTurnRetryAttempts       = 3
 	maxAgyResumeStartupRetries = 2
+	maxAgyEmptyReplyRetries    = 1
 	agyStartupRetryMaxJitter   = 500 * time.Millisecond
 	maxRetryStatusMsgRunes     = 300
 	turnResumePrompt           = "Continue from where you left off."
+	agyEmptyReplyResumePrompt  = "Your previous response ended without any visible reply text or tool calls. Continue from where you left off and provide your complete response."
 )
 
 func (s *Service) cliTurnRetryDelays() []time.Duration {
@@ -113,6 +117,34 @@ func waitTurnRetryBackoff(ap *activeProcess, delay time.Duration) bool {
 	case <-timer.C:
 		return !ap.wasAborted() && ap.stall.abortError() == nil
 	}
+}
+
+func (s *Service) broadcastTurnRetryStatus(sessionID, requestID string, attempt int, message string, delay time.Duration) {
+	s.broadcast(sessionID, SSEEvent{
+		Type: "session.status",
+		Properties: map[string]interface{}{
+			"sessionID":    sessionID,
+			"cliRequestId": requestID,
+			"status": SessionStatus{
+				Type:    "retry",
+				Attempt: attempt,
+				Message: summarizeTurnRetryReason(message),
+				Next:    time.Now().Add(delay).UnixMilli(),
+			},
+		},
+	})
+}
+
+func (s *Service) routeCLIEvents(sessionID string, evts []SSEEvent, terminalEvts *[]SSEEvent) {
+	var liveEvts []SSEEvent
+	for _, evt := range evts {
+		if shouldDeferCLIEvent(sessionID, evt) {
+			*terminalEvts = append(*terminalEvts, evt)
+		} else {
+			liveEvts = append(liveEvts, evt)
+		}
+	}
+	s.broadcastRouted(sessionID, liveEvts)
 }
 
 func isStreamResultLine(line string) bool {
@@ -374,4 +406,48 @@ func (s *Service) resolveNativeTurnModel(providerID, modelID string) (turnProv, 
 		persistProv, persistModel = turnProv, turnModel
 	}
 	return turnProv, turnModel, persistProv, persistModel
+}
+
+func (s *Service) runRetrySubprocess(
+	rec SessionRecord,
+	rawBinPath string,
+	retryArgs []string,
+	baseEnv []string,
+	bundle SessionBundleSpec,
+	retryInput []byte,
+	ap *activeProcess,
+	stderrBuf *bytes.Buffer,
+	emitBusy bool,
+	feedStdout func(*os.File) <-chan struct{},
+) (bool, error) {
+	stderrBuf.Reset()
+	retryCmd, _, wrapErr := s.prepareCLICommand(rec, rawBinPath, retryArgs, baseEnv, &bundle)
+	if wrapErr != nil {
+		return false, wrapErr
+	}
+	var retryStderr bytes.Buffer
+	retryStdin, retryOutR, err := ap.startCLI(retryCmd, &retryStderr)
+	if err != nil {
+		return false, err
+	}
+	s.noteActivity(ap)
+	if emitBusy {
+		s.broadcast(rec.ID, SSEEvent{
+			Type: "session.status",
+			Properties: map[string]interface{}{
+				"sessionID": rec.ID,
+				"status":    SessionStatus{Type: "busy"},
+			},
+		})
+	}
+	_, _ = retryStdin.Write(retryInput)
+	_ = retryStdin.Close()
+
+	retryReaderDone := feedStdout(retryOutR)
+	waitErr := retryCmd.Wait()
+	reapOrphanedOutput(retryCmd.Process, retryOutR, retryReaderDone)
+	if retryStderr.Len() > 0 {
+		*stderrBuf = retryStderr
+	}
+	return true, waitErr
 }

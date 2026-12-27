@@ -303,8 +303,10 @@ func (s *Service) startTurnProcessWithMode(
 		}
 		retryDelays := s.cliTurnRetryDelays()
 		retryAttempt := 0
+		emptyReplyAttempt := 0
 		freshFallbackDone := false
 		var heldFailedResultLine string
+		var heldEmptyResultLine string
 		canRetryGeminiWithoutResume := rec.Runtime == string(RuntimeGeminiCLI) && !usesAgy && initialExternalID != ""
 		canRetryAgyWithoutResume := usesAgy && initialExternalID != ""
 		permanentAgy := func(msg string) bool {
@@ -348,6 +350,10 @@ func (s *Service) startTurnProcessWithMode(
 					// A stopped CLI reports its interruption as a failed result;
 					// Hoxi finishes the turn itself as stopped (or stalled).
 					if ap.wasAborted() && isStreamResultLine(line) {
+						return
+					}
+					if usesAgy && !rec.Subagent && !ap.wasAborted() && ap.stall.abortError() == nil && tr.IsEmptyAgyFinalResult(line) {
+						heldEmptyResultLine = line
 						return
 					}
 					if isFailedStreamResultLine(line) && !tr.IsStaleAgyResultError(line) && !ap.wasAborted() && ap.stall.abortError() == nil {
@@ -402,51 +408,68 @@ func (s *Service) startTurnProcessWithMode(
 		reapOrphanedOutput(cmd.Process, stdoutR, readerDone)
 
 		for !tr.IsTurnFinished() && !ap.wasAborted() && ap.stall.abortError() == nil {
-			transientErrText := ""
-			if heldFailedResultLine != "" {
-				transientErrText = extractFailedStreamResultError(heldFailedResultLine, tr.LastErrorText())
-			}
-			if transientErrText == "" {
-				transientErrText = firstNonEmptyStr(tr.LastErrorText(), subproc.DecodeOutputBytes(stderrBuf.Bytes()))
-				if transientErrText == "" && waitErr != nil {
-					transientErrText = waitErr.Error()
-				}
-			}
 			hasTools := hasToolActivity()
 			resumeExtID := strings.TrimSpace(firstNonEmptyStr(tr.ExternalID(), rec.ExternalID))
-			startupRetry := isStartupRetryable(transientErrText)
-			modelCatalogRetry := isModelCatalogRetryable(transientErrText)
+			emptyReplyLimit := min(maxAgyEmptyReplyRetries, len(retryDelays))
+			emptyReplyRetry := heldEmptyResultLine != "" && emptyReplyAttempt < emptyReplyLimit && (!hasTools || resumeExtID != "")
+			if heldEmptyResultLine != "" && !emptyReplyRetry {
+				break
+			}
 
-			if retryAttempt < maxAttemptsFor(transientErrText) && (isRetryableTurnError(transientErrText) || startupRetry || modelCatalogRetry) && (!hasTools || resumeExtID != "") {
-				retryAttempt++
-				delay := retryDelays[retryAttempt-1]
-				if hinted := parseTurnRetryDelay(transientErrText); hinted > delay {
-					delay = hinted
+			transientErrText := ""
+			if !emptyReplyRetry {
+				if heldFailedResultLine != "" {
+					transientErrText = extractFailedStreamResultError(heldFailedResultLine, tr.LastErrorText())
 				}
-				if startupRetry || modelCatalogRetry {
-					delay = agyStartupRetryDelay(delay)
-					slog.Warn("retrying antigravity turn after startup error",
+				if transientErrText == "" {
+					transientErrText = firstNonEmptyStr(tr.LastErrorText(), subproc.DecodeOutputBytes(stderrBuf.Bytes()))
+					if transientErrText == "" && waitErr != nil {
+						transientErrText = waitErr.Error()
+					}
+				}
+			}
+			startupRetry := !emptyReplyRetry && isStartupRetryable(transientErrText)
+			modelCatalogRetry := !emptyReplyRetry && isModelCatalogRetryable(transientErrText)
+			transientRetry := !emptyReplyRetry && retryAttempt < maxAttemptsFor(transientErrText) &&
+				(isRetryableTurnError(transientErrText) || startupRetry || modelCatalogRetry) &&
+				(!hasTools || resumeExtID != "")
+
+			if emptyReplyRetry || transientRetry {
+				var attemptNum int
+				var delay time.Duration
+				var statusMsg string
+				resumePrompt := turnResumePrompt
+				if emptyReplyRetry {
+					emptyReplyAttempt++
+					attemptNum = emptyReplyAttempt
+					delay = agyStartupRetryDelay(retryDelays[emptyReplyAttempt-1])
+					statusMsg = turnstream.AgyEmptyReplyRetryMessage
+					resumePrompt = agyEmptyReplyResumePrompt
+					heldEmptyResultLine = ""
+					slog.Warn("retrying antigravity turn after empty final reply",
 						"source", "runner", "sessionID", rec.ID, "providerID", rec.ProviderID, "modelID", modelID,
-						"attempt", retryAttempt, "hadExternalID", initialExternalID != "",
-						"commandSandbox", rec.CommandSandbox, "modelCatalog", modelCatalogRetry,
+						"attempt", emptyReplyAttempt, "hasTools", hasTools, "hadExternalID", resumeExtID != "",
 					)
+				} else {
+					retryAttempt++
+					attemptNum = retryAttempt
+					delay = retryDelays[retryAttempt-1]
+					if hinted := parseTurnRetryDelay(transientErrText); hinted > delay {
+						delay = hinted
+					}
+					if startupRetry || modelCatalogRetry {
+						delay = agyStartupRetryDelay(delay)
+						slog.Warn("retrying antigravity turn after startup error",
+							"source", "runner", "sessionID", rec.ID, "providerID", rec.ProviderID, "modelID", modelID,
+							"attempt", retryAttempt, "hadExternalID", initialExternalID != "",
+							"commandSandbox", rec.CommandSandbox, "modelCatalog", modelCatalogRetry,
+						)
+					}
+					statusMsg = transientErrText
+					heldFailedResultLine = ""
 				}
-				heldFailedResultLine = ""
 				terminalEvts = nil
-				nextMs := time.Now().Add(delay).UnixMilli()
-				s.broadcast(rec.ID, SSEEvent{
-					Type: "session.status",
-					Properties: map[string]interface{}{
-						"sessionID":    rec.ID,
-						"cliRequestId": requestID,
-						"status": SessionStatus{
-							Type:    "retry",
-							Attempt: retryAttempt,
-							Message: summarizeTurnRetryReason(transientErrText),
-							Next:    nextMs,
-						},
-					},
-				})
+				s.broadcastTurnRetryStatus(rec.ID, requestID, attemptNum, statusMsg, delay)
 				s.noteActivity(ap)
 				if !waitTurnRetryBackoff(ap, delay) {
 					break
@@ -485,7 +508,7 @@ func (s *Service) startTurnProcessWithMode(
 						rec.Runtime, mode, rec.ProviderID, modelID, effort, resumeExtID,
 						geminiUsesAgy, fastMode, agyOpts, codexAllowWrite, claudeHookArgs, extraWorkspaceDirs, mcpArgs,
 					)
-					retryInput, _ = EncodeStreamInputTurnWithParts(inputRuntime, turnResumePrompt, nil)
+					retryInput, _ = EncodeStreamInputTurnWithParts(inputRuntime, resumePrompt, nil)
 				}
 				emitMu.Unlock()
 
@@ -568,19 +591,19 @@ func (s *Service) startTurnProcessWithMode(
 			break
 		}
 
+		if !tr.IsTurnFinished() && heldEmptyResultLine != "" && !ap.wasAborted() && ap.stall.abortError() == nil {
+			emitMu.Lock()
+			evts := tr.FinishEmptyAgyResult(heldEmptyResultLine, emptyReplyAttempt > 0)
+			s.noteToolEvents(rec.ID, evts)
+			s.routeCLIEvents(rec.ID, evts, &terminalEvts)
+			emitMu.Unlock()
+		}
+
 		if !tr.IsTurnFinished() && heldFailedResultLine != "" && !ap.wasAborted() && ap.stall.abortError() == nil {
 			emitMu.Lock()
 			evts := tr.FeedLine(heldFailedResultLine)
 			s.noteToolEvents(rec.ID, evts)
-			var liveEvts []SSEEvent
-			for _, evt := range evts {
-				if shouldDeferCLIEvent(rec.ID, evt) {
-					terminalEvts = append(terminalEvts, evt)
-				} else {
-					liveEvts = append(liveEvts, evt)
-				}
-			}
-			s.broadcastRouted(rec.ID, liveEvts)
+			s.routeCLIEvents(rec.ID, evts, &terminalEvts)
 			emitMu.Unlock()
 		}
 
@@ -737,48 +760,4 @@ func fastServiceTierValue(enabled bool) string {
 		return "fast"
 	}
 	return ""
-}
-
-func (s *Service) runRetrySubprocess(
-	rec SessionRecord,
-	rawBinPath string,
-	retryArgs []string,
-	baseEnv []string,
-	bundle SessionBundleSpec,
-	retryInput []byte,
-	ap *activeProcess,
-	stderrBuf *bytes.Buffer,
-	emitBusy bool,
-	feedStdout func(*os.File) <-chan struct{},
-) (bool, error) {
-	stderrBuf.Reset()
-	retryCmd, _, wrapErr := s.prepareCLICommand(rec, rawBinPath, retryArgs, baseEnv, &bundle)
-	if wrapErr != nil {
-		return false, wrapErr
-	}
-	var retryStderr bytes.Buffer
-	retryStdin, retryOutR, err := ap.startCLI(retryCmd, &retryStderr)
-	if err != nil {
-		return false, err
-	}
-	s.noteActivity(ap)
-	if emitBusy {
-		s.broadcast(rec.ID, SSEEvent{
-			Type: "session.status",
-			Properties: map[string]interface{}{
-				"sessionID": rec.ID,
-				"status":    SessionStatus{Type: "busy"},
-			},
-		})
-	}
-	_, _ = retryStdin.Write(retryInput)
-	_ = retryStdin.Close()
-
-	retryReaderDone := feedStdout(retryOutR)
-	waitErr := retryCmd.Wait()
-	reapOrphanedOutput(retryCmd.Process, retryOutR, retryReaderDone)
-	if retryStderr.Len() > 0 {
-		*stderrBuf = retryStderr
-	}
-	return true, waitErr
 }

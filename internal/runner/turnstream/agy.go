@@ -150,8 +150,10 @@ func (t *TurnTranslator) feedAgyLine(line string) []SSEEvent {
 		case "agent_response":
 			return append(prefixEvts, t.handleAgyAgentResponse(su, now)...)
 		case "subagent":
+			t.agyTrailingEmptyResponse = false
 			return append(prefixEvts, t.handleAgySubagentStep(su, now)...)
 		case "tool":
+			t.agyTrailingEmptyResponse = false
 			if isAgySubagentDispatch(su) {
 				return append(prefixEvts, t.handleAgySubagentStep(su, now)...)
 			}
@@ -259,7 +261,9 @@ func (t *TurnTranslator) handleAgyAgentResponse(su *agyStepUpdate, now int64) []
 
 	// 2. Handle text delta
 	if su.TextDelta != "" {
-		t.hasTextPart = true
+		if strings.TrimSpace(su.TextDelta) != "" {
+			t.hasTextPart = true
+		}
 		part, exists := t.partsByID[txtID]
 		if !exists {
 			part = &MessagePart{
@@ -285,6 +289,11 @@ func (t *TurnTranslator) handleAgyAgentResponse(su *agyStepUpdate, now int64) []
 				"delta":     su.TextDelta,
 			},
 		})
+	}
+	if part, exists := t.partsByID[txtID]; exists && strings.TrimSpace(part.Text) != "" {
+		t.agyTrailingEmptyResponse = false
+	} else {
+		t.agyTrailingEmptyResponse = true
 	}
 	if su.State == "DONE" {
 		var tokensUpdated bool
@@ -567,7 +576,8 @@ func (t *TurnTranslator) handleAgyResult(res *agyResult) []SSEEvent {
 		evts = append(evts, t.settleAgyDeniedBatchTools(res.DeniedActions, deniedInfo, now)...)
 	}
 
-	if !t.hasTextPart && strings.TrimSpace(res.Response) != "" {
+	if !t.hasVisibleFinalAgyTextLocked() && strings.TrimSpace(res.Response) != "" && !t.hasMatchingAgyTextLocked(res.Response) {
+		evts = append(evts, t.clearWhitespaceTextPartsLocked()...)
 		txtID := fmt.Sprintf("prt_%s_text_final", t.messageID)
 		part := MessagePart{
 			ID:        txtID,
@@ -580,6 +590,8 @@ func (t *TurnTranslator) handleAgyResult(res *agyResult) []SSEEvent {
 		t.partsByID[txtID] = &part
 		t.partOrder = append(t.partOrder, txtID)
 		t.hasTextPart = true
+		t.agyFinalResponseDone = true
+		t.agyTrailingEmptyResponse = false
 		evts = append(evts, SSEEvent{Type: "message.part.updated", Properties: map[string]interface{}{"part": part}})
 	} else if !t.agyFinalResponseDone && strings.TrimSpace(res.Response) == "" && deniedNotice != "" {
 		txtID := fmt.Sprintf("prt_%s_text_denied", t.messageID)

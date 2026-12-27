@@ -1,8 +1,10 @@
 package turnstream
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/hoxiai/hoxi/internal/agentcli"
 	"github.com/hoxiai/hoxi/internal/llm"
@@ -11,6 +13,9 @@ import (
 const (
 	AgyRegionUnavailable       = "regionUnavailable"
 	AgyModelCatalogUnavailable = "modelCatalogUnavailable"
+	AgyEmptyReplyRetryMessage  = "Antigravity returned an empty reply; retrying"
+	agyEmptyReplyErrMessage    = "Antigravity returned no reply text or tool calls"
+	agyEmptyReplyRetriedErrMsg = "Antigravity returned no reply text or tool calls after retry"
 )
 
 const agyModelNotRecognizedMarker = "is not recognized as a known model or custom model in settings"
@@ -94,4 +99,143 @@ func NewAgyMessageError(name, message string) *MessageError {
 		err.Data.IsRetryable = true
 	}
 	return err
+}
+
+func NewAgyEmptyReplyError(retried bool) *MessageError {
+	msg := agyEmptyReplyErrMessage
+	if retried {
+		msg = agyEmptyReplyRetriedErrMsg
+	}
+	return &MessageError{
+		Name: "RunnerError",
+		Data: &MessageErrorData{
+			Kind:        "no_turn_replay",
+			IsRetryable: false,
+			Message:     msg,
+		},
+	}
+}
+
+func isAgySuccessResultStatus(status string) bool {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case "", "DONE", "SUCCESS", "COMPLETED", "OK":
+		return true
+	default:
+		return false
+	}
+}
+
+func (t *TurnTranslator) hasVisibleFinalAgyTextLocked() bool {
+	for _, id := range t.partOrder {
+		p := t.partsByID[id]
+		if p == nil || p.Type != "text" || isAgyTransitionalTextPart(*p) {
+			continue
+		}
+		if strings.TrimSpace(p.Text) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *TurnTranslator) hasAnyVisibleAgyTextLocked() bool {
+	for _, id := range t.partOrder {
+		p := t.partsByID[id]
+		if p != nil && p.Type == "text" && strings.TrimSpace(p.Text) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *TurnTranslator) hasMatchingAgyTextLocked(text string) bool {
+	want := strings.TrimSpace(text)
+	if want == "" {
+		return false
+	}
+	for _, id := range t.partOrder {
+		p := t.partsByID[id]
+		if p != nil && p.Type == "text" && strings.TrimSpace(p.Text) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *TurnTranslator) clearWhitespaceTextPartsLocked() []SSEEvent {
+	var evts []SSEEvent
+	for _, id := range t.partOrder {
+		p := t.partsByID[id]
+		if p != nil && p.Type == "text" && p.Text != "" && strings.TrimSpace(p.Text) == "" {
+			t.setPartText(p, "")
+			evts = append(evts, partUpdated(*p))
+		}
+	}
+	return evts
+}
+
+// IsEmptyAgyFinalResult reports whether rawLine is a normal Antigravity `result`
+// event for this conversation that ended without any visible final reply text
+// (e.g. only reasoning or whitespace-only text_delta and no denied actions).
+func (t *TurnTranslator) IsEmptyAgyFinalResult(rawLine string) bool {
+	line := strings.TrimSpace(rawLine)
+	if line == "" || !strings.HasPrefix(line, "{") {
+		return false
+	}
+	var env agyRawEvent
+	if err := json.Unmarshal([]byte(line), &env); err != nil {
+		return false
+	}
+	if env.Event != "result" || env.Result == nil {
+		return false
+	}
+	res := env.Result
+	if !isAgySuccessResultStatus(res.Status) || strings.TrimSpace(res.Error) != "" || len(res.DeniedActions) > 0 {
+		return false
+	}
+	if strings.TrimSpace(res.Response) != "" {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if id := strings.TrimSpace(firstNonEmptyStr(res.ConversationID, env.ConversationID)); id != "" && t.convPinned && id != t.externalID {
+		return false
+	}
+	if t.hasWaitingSubagents() || t.hasVisibleFinalAgyTextLocked() {
+		return false
+	}
+	return !t.hasAnyVisibleAgyTextLocked() || t.agyTrailingEmptyResponse
+}
+
+// FinishEmptyAgyResult terminates a turn whose held Antigravity `result` event
+// ended without visible reply text after recovery could not produce a reply.
+func (t *TurnTranslator) FinishEmptyAgyResult(rawLine string, retried bool) []SSEEvent {
+	var env agyRawEvent
+	_ = json.Unmarshal([]byte(strings.TrimSpace(rawLine)), &env)
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.turnFinished = true
+	now := time.Now().UnixMilli()
+	var evts []SSEEvent
+
+	t.MsgInfo.Time.Completed = now
+	evts = append(evts, t.finishAgySubagents(true, now)...)
+	evts = append(evts, t.finishAgyBackgroundTasks(true, now)...)
+	evts = append(evts, t.closeAllChildren(true, now)...)
+	if env.Result != nil && len(t.agyStepUsage) == 0 && env.Result.Usage != nil {
+		t.noteAgyStepUsage("result", *env.Result.Usage)
+	}
+	evts = append(evts, t.markAllAgyTextPartsTransitional()...)
+	evts = append(evts, t.clearWhitespaceTextPartsLocked()...)
+
+	msgErr := NewAgyEmptyReplyError(retried)
+	t.MsgInfo.Error = msgErr
+	t.MsgInfo.Finish = "error"
+	evts = append(evts,
+		SSEEvent{Type: "message.updated", Properties: map[string]interface{}{"info": t.MsgInfo}},
+		SSEEvent{Type: "session.error", Properties: map[string]interface{}{"sessionID": t.sessionID, "error": msgErr}},
+		SSEEvent{Type: "session.status", Properties: map[string]interface{}{"sessionID": t.sessionID, "status": SessionStatus{Type: "idle"}}},
+	)
+	return evts
 }

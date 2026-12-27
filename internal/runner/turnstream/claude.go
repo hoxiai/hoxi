@@ -279,7 +279,9 @@ func (t *TurnTranslator) feedClaudeEvent(env *claudeRawEvent, now int64) []SSEEv
 				return nil
 			}
 			evts := t.closeActiveClaudeReasoning(now)
-			t.hasTextPart = true
+			if strings.TrimSpace(delta) != "" {
+				t.hasTextPart = true
+			}
 			txtID := t.currentClaudeTextPartID()
 			part, exists := t.partsByID[txtID]
 			if !exists {

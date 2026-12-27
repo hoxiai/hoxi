@@ -236,6 +236,7 @@ func (t *TurnTranslator) handleAgySystemMessage(su *agyStepUpdate, now int64) []
 	}
 	t.agyFinalResponseDone = false
 	t.agyFinalResponseStep = 0
+	t.agyTrailingEmptyResponse = false
 	if notice, ok := parseAgyBackgroundTaskNotification(sender, body); ok {
 		return t.handleAgyBackgroundTaskNotice(su, sender, notice, now)
 	}

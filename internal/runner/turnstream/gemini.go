@@ -183,7 +183,9 @@ func (t *TurnTranslator) feedGeminiLine(line string) []SSEEvent {
 			return evts
 		}
 		evts = append(evts, t.closeActiveGeminiPart(t.geminiReasonPartID, now)...)
-		t.hasTextPart = true
+		if strings.TrimSpace(env.Content) != "" {
+			t.hasTextPart = true
+		}
 		txtID := t.currentGeminiTextPartID()
 		part, exists := t.partsByID[txtID]
 		if !exists {

@@ -71,6 +71,8 @@ func (t *TurnTranslator) feedCodexLine(line string) []SSEEvent {
 				}
 				t.partsByID[partID] = part
 				t.partOrder = append(t.partOrder, partID)
+			}
+			if strings.TrimSpace(txt) != "" {
 				t.hasTextPart = true
 			}
 			t.setPartText(part, txt)
@@ -259,7 +261,7 @@ func (t *TurnTranslator) feedOpenCodeCLILine(line string) []SSEEvent {
 		} else if p.Type == "" {
 			p.Type = evtType
 		}
-		if p.Type == "text" {
+		if p.Type == "text" && strings.TrimSpace(p.Text) != "" {
 			t.hasTextPart = true
 		}
 		if t.partsByID[p.ID] == nil {
