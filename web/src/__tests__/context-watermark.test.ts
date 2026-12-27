@@ -1,5 +1,7 @@
 import type { MessageTurn } from "../store/workspace-state";
 import { computeSessionContextWatermark } from "../store/workspace";
+import { cacheDropDescription } from "../components/timeline/cache-drop-description";
+import { t } from "../i18n";
 import { assertEqual, describe, it } from "./test-harness";
 
 function makeAssistantTurn(
@@ -109,6 +111,20 @@ describe("Session context watermark calculation", () => {
 });
 
 describe("cache feedback on the latest metered turn", () => {
+  it("renders known section changes once and falls back for legacy or unknown tags", () => {
+    assertEqual(cacheDropDescription("system_changed"), t("timeline.cacheSystemChanged"));
+    assertEqual(cacheDropDescription("system_changed+unknown_detail"), t("timeline.cacheSystemChanged"));
+    assertEqual(cacheDropDescription("unknown_detail"), "");
+    assertEqual(
+      cacheDropDescription("system_changed+system_memory+system_memory+system_skills+tools_changed+cache_telemetry_omitted"),
+      [t("timeline.cacheMemoryChanged"), t("timeline.cacheSkillsChanged"), t("timeline.cacheToolsChanged"), t("timeline.cacheTelemetryOmitted")].join(" · ")
+    );
+    assertEqual(
+      cacheDropDescription("system_changed+system_ancestor_rules+system_rules+system_environment+system_plan+history_mutated_at=0/3"),
+      [t("timeline.cacheAncestorRulesChanged"), t("timeline.cacheRulesChanged"), t("timeline.cacheEnvironmentChanged"), t("timeline.cachePlanChanged"), t("timeline.cacheHistoryChanged")].join(" · ")
+    );
+  });
+
   it("uses disjoint input buckets, distinguishes zero from unavailable, and surfaces partial zero-omitting telemetry", () => {
     const drop = { cause: "local_prefix_unchanged", before: 3000, after: 0 };
     const measured = { input: 100, output: 800, reasoning: 10, cache: { read: 200, write: 100 }, reportedCacheInput: 400 };

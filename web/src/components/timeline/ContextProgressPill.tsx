@@ -16,22 +16,10 @@ import {
 } from "../../store/workspace";
 import { t } from "../../i18n";
 import { formatCompactNumber } from "../../i18n/format";
+import { cacheDropDescription } from "./cache-drop-description";
 
 function formatTokenValue(n: number): string {
   return n > 0 ? formatCompactNumber(n, { maxDecimals: 1 }) : "—";
-}
-
-function cacheDropDescription(cause: string): string {
-  const reasons = cause.split("+");
-  const labels: string[] = [];
-  if (reasons.includes("cache_key_changed")) labels.push(t("timeline.cacheKeyChanged"));
-  if (reasons.includes("system_changed")) labels.push(t("timeline.cacheSystemChanged"));
-  if (reasons.includes("tools_changed")) labels.push(t("timeline.cacheToolsChanged"));
-  if (reasons.includes("media_pruned")) labels.push(t("timeline.cacheMediaPruned"));
-  else if (reasons.some((r) => r.startsWith("history_mutated_at="))) labels.push(t("timeline.cacheHistoryChanged"));
-  if (reasons.includes("local_prefix_unchanged")) labels.push(t("timeline.cacheStablePrefix"));
-  if (reasons.includes("cache_telemetry_omitted")) labels.push(t("timeline.cacheTelemetryOmitted"));
-  return labels.join(" · ");
 }
 
 function contributorLabel(part: MessagePart, role: "user" | "assistant"): string {
@@ -303,7 +291,7 @@ export default function ContextProgressPill() {
                 <Show when={s().lastCacheDrop}>
                   {(drop) => <p class="mt-2 text-[var(--text-muted)]">
                     {t("timeline.cacheDrop", { before: formatCompactNumber(drop().before), after: formatCompactNumber(drop().after) })}
-                    {" · "}{cacheDropDescription(drop().cause)}
+                    <Show when={cacheDropDescription(drop().cause)} keyed>{(label) => ` · ${label}`}</Show>
                   </p>}
                 </Show>
               </div>
