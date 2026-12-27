@@ -39,11 +39,11 @@ import {
 import { t } from "../../i18n";
 import { ArcSpinner, DiffChanges, Spinner } from "../icons";
 import { Presence, type PresenceState } from "../motion/Presence";
+import { prefersFilePreview } from "../inspector/file-navigation";
 import { resolveSubagentVisual } from "../timeline/SubagentAvatar";
 import { collectCycleChangedFiles } from "../timeline/tool-card-state";
 import { useAnchoredPopover } from "./anchored-popover";
 import { formatExactTime, useSessionNavTime } from "./session-time-helpers";
-import { isWorkSurface } from "./surface-extension";
 
 const EMPTY_PENDING_SET: ReadonlySet<string> = new Set();
 
@@ -193,7 +193,7 @@ function SubagentPopoverRow(props: {
           )}
         </Show>
 
-        <Show when={diffStats()}>
+        <Show when={!prefersFilePreview() && diffStats()}>
           {(stats) => <DiffChanges changes={stats()} class="text-[10.5px] tabular-nums" />}
         </Show>
 
@@ -247,6 +247,7 @@ function SessionSubagentsPanel(props: {
   state: PresenceState;
   positionStyle: { top: string; left: string };
   setPanelRef: (el: HTMLDivElement | undefined) => void;
+  onSelectSession: (sessionID: string) => void;
   onClose: () => void;
 }) {
   onCleanup(() => props.setPanelRef(undefined));
@@ -311,7 +312,7 @@ function SessionSubagentsPanel(props: {
             type="button"
             onClick={() => {
               props.onClose();
-              void selectSession(props.rootID);
+              props.onSelectSession(props.rootID);
             }}
             class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-surface)]/70 transition-colors cursor-pointer shrink-0"
           >
@@ -334,7 +335,7 @@ function SessionSubagentsPanel(props: {
                   active={props.activeID === subID}
                   onSelect={() => {
                     props.onClose();
-                    void selectSession(subID);
+                    props.onSelectSession(subID);
                   }}
                 />
               )}
@@ -362,16 +363,33 @@ function SessionSubagentsPanel(props: {
   );
 }
 
+export interface SessionSubagentsPopoverProps {
+  /** Override the conversation session ID (defaults to `workspace.activeSessionID`). */
+  sessionID?: string | null;
+  /** Custom navigation handler for selecting a subagent or returning to the main session. */
+  onSelectSession?: (sessionID: string) => void;
+  /** Hide the footer shortcut to open the right Inspector Tasks tab. */
+  hideTasksPanelFooter?: boolean;
+}
+
 /**
- * Quiet conversation-scoped subagent trigger & popover in CompactHeader.
+ * Quiet conversation-scoped subagent trigger & popover for headers and compact session viewers.
  * Renders nothing when the current conversation has never spawned subagents.
  */
-export default function SessionSubagentsPopover() {
+export default function SessionSubagentsPopover(props: SessionSubagentsPopoverProps = {}) {
   const [open, setOpen] = createSignal(false);
   const [panelRef, setPanelRef] = createSignal<HTMLDivElement | undefined>();
   let triggerRef: HTMLButtonElement | undefined;
 
-  const activeID = () => workspace.activeSessionID;
+  const activeID = () =>
+    props.sessionID !== undefined ? props.sessionID : workspace.activeSessionID;
+  const handleSelectSession = (targetID: string) => {
+    if (props.onSelectSession) {
+      props.onSelectSession(targetID);
+    } else {
+      void selectSession(targetID);
+    }
+  };
   const rootID = createMemo(() => {
     const id = activeID();
     return id ? resolveRootSessionID(id) || id : null;
@@ -433,11 +451,16 @@ export default function SessionSubagentsPopover() {
       setOpen(false);
       if (restoreFocus) triggerRef?.focus();
     };
+    const onWindowBlur = () => {
+      if (document.activeElement?.tagName === "IFRAME") setOpen(false);
+    };
     window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("blur", onWindowBlur);
     onCleanup(() => {
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("blur", onWindowBlur);
     });
   });
 
@@ -465,7 +488,8 @@ export default function SessionSubagentsPopover() {
   };
 
   const showTasksPanelFooter = () =>
-    !isWorkSurface() && !(workspace.inspectorOpen && workspace.inspectorTab === "tasks");
+    !props.hideTasksPanelFooter &&
+    !(workspace.inspectorOpen && workspace.inspectorTab === "tasks");
 
   return (
     <Show when={totalCount() > 0 && rootID()}>
@@ -524,6 +548,7 @@ export default function SessionSubagentsPopover() {
                   state={state()}
                   positionStyle={anchored.positionStyle()}
                   setPanelRef={setPanelRef}
+                  onSelectSession={handleSelectSession}
                   onClose={() => setOpen(false)}
                 />
               </Portal>

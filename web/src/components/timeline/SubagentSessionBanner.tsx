@@ -109,12 +109,14 @@ function summarizeSubagentTelemetry(subId: string) {
  * Liveness is derived strictly from `statusBySession` (Kilo `background-agents.ts` pattern)
  * so stale `running` parts after an interrupted parent task are surfaced as `"interrupted"` (resumable).
  */
-export function collectSubagentsForSession(parentID: string | null): SubagentStackItem[] {
+export function collectSubagentsForSession(
+  parentID: string | null,
+  viewedSessionID: string | null = workspace.activeSessionID,
+): SubagentStackItem[] {
   if (!parentID) return [];
   const map = new Map<string, SubagentStackItem>();
   const pendingAttention = sessionsWithPendingPermission();
-  const isViewingChild =
-    Boolean(workspace.activeSessionID) && workspace.activeSessionID !== parentID;
+  const isViewingChild = Boolean(viewedSessionID) && viewedSessionID !== parentID;
 
   // 1. Scan `task` tool parts in the parent session (current cycle unless viewing a child session)
   const allTurns = workspace.messagesBySession[parentID] ?? [];
@@ -207,15 +209,32 @@ export function collectSubagentsForSession(parentID: string | null): SubagentSta
   return Array.from(map.values()).sort((a, b) => rank(a.status) - rank(b.status));
 }
 
+export interface SubagentSessionBannerProps {
+  /** Override the viewed session ID (defaults to `workspace.activeSessionID`). */
+  sessionID?: string | null;
+  /** Custom navigation handler for Back / Prev / Next sibling switching. */
+  onSelectSession?: (sessionID: string) => void;
+  /** Tighter spacing for compact floating docks and side drawers. */
+  compact?: boolean;
+}
+
 /**
  * Sticky top breadcrumb & return bar rendered when the user is viewing a child subagent session.
  * Provides 1-click return to the parent session, live status, and sibling subagent switching.
  */
-export function SubagentSessionBanner() {
+export function SubagentSessionBanner(props: SubagentSessionBannerProps = {}) {
   const [stopping, setStopping] = createSignal(false);
   const [resuming, setResuming] = createSignal(false);
 
-  const activeID = () => workspace.activeSessionID;
+  const activeID = () =>
+    props.sessionID !== undefined ? props.sessionID : workspace.activeSessionID;
+  const navigateTo = (targetID: string) => {
+    if (props.onSelectSession) {
+      props.onSelectSession(targetID);
+    } else {
+      void selectSession(targetID);
+    }
+  };
   const parentID = createMemo(() => resolveParentSessionID(activeID()));
   const rootID = createMemo(() => resolveRootSessionID(activeID()));
 
@@ -229,7 +248,7 @@ export function SubagentSessionBanner() {
     }
   });
 
-  const subagents = createMemo(() => collectSubagentsForSession(parentID() || rootID()));
+  const subagents = createMemo(() => collectSubagentsForSession(parentID() || rootID(), activeID()));
   const currentSub = createMemo(() =>
     subagents().find((s) => s.sessionID === activeID())
   );
@@ -268,7 +287,7 @@ export function SubagentSessionBanner() {
     const idx = currentIndex();
     if (list.length <= 1 || idx < 0) return;
     const nextIdx = (idx + delta + list.length) % list.length;
-    void selectSession(list[nextIdx].sessionID);
+    navigateTo(list[nextIdx].sessionID);
   };
 
   const stopCurrentSubagent = async () => {
@@ -305,16 +324,25 @@ export function SubagentSessionBanner() {
   return (
     <Show when={parentID()}>
       {(pid) => (
-        <div class="flex items-center justify-between gap-3 border-b border-[var(--accent-border)]/60 bg-[var(--bg-elevated)]/95 px-5 py-2 backdrop-blur-md shadow-xs">
+        <div
+          data-subagent-session-banner
+          class={`flex items-center justify-between border-b border-[var(--accent-border)]/60 bg-[var(--bg-elevated)]/95 backdrop-blur-md shadow-xs ${
+            props.compact ? "gap-2 px-3 py-1.5" : "gap-3 px-5 py-2"
+          }`}
+        >
           {/* Left: Back to Main Session Button + Breadcrumb + Subagent Info */}
           <div class="flex items-center gap-2 min-w-0 flex-1 text-[12px]">
             <button
               type="button"
-              onClick={() => void selectSession(pid())}
-              class="inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-surface)] px-2.5 py-1 text-[12px] font-medium text-[var(--accent-primary)] hover:opacity-90 transition-opacity shrink-0 cursor-pointer"
+              onClick={() => navigateTo(pid())}
+              class={`inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-surface)] font-medium text-[var(--accent-primary)] hover:opacity-90 transition-opacity shrink-0 cursor-pointer ${
+                props.compact ? "px-2 py-0.5 text-[11px]" : "px-2.5 py-1 text-[12px]"
+              }`}
             >
-              <ArrowLeft size={12.5} />
-              <span class="truncate max-w-[160px]">{backLabel()}</span>
+              <ArrowLeft size={props.compact ? 11.5 : 12.5} />
+              <span class={`truncate ${props.compact ? "max-w-[96px]" : "max-w-[160px]"}`}>
+                {backLabel()}
+              </span>
             </button>
 
             <span class="text-[var(--text-faint)] shrink-0">/</span>
