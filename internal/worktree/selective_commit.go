@@ -160,7 +160,7 @@ func runGitWithScratchIndex(repoRoot, scratchIndex string, args ...string) (stri
 	ctx, cancel := context.WithTimeout(context.Background(), gitCommandTimeout)
 	defer cancel()
 	cmd := subproc.CommandContext(ctx, "git", append([]string{"-C", repoRoot}, args...)...)
-	baseEnv := nonInteractiveGitEnv("GIT_LITERAL_PATHSPECS=1")
+	baseEnv := nonInteractiveGitEnv("GIT_LITERAL_PATHSPECS=1", "GCM_INTERACTIVE=never")
 	env := make([]string, 0, len(baseEnv)+1)
 	for _, kv := range baseEnv {
 		key := strings.SplitN(kv, "=", 2)[0]
@@ -186,7 +186,35 @@ func runGitWithScratchIndex(repoRoot, scratchIndex string, args ...string) (stri
 		}
 		return "", fmt.Errorf("git %s: %w", args[0], err)
 	}
-	return strings.TrimSpace(stdout.String()), nil
+	return strings.TrimRight(stdout.String(), "\r\n"), nil
+}
+
+// Compare index entries, not file contents: a staged deletion followed by an
+// untracked replacement is invisible to a plain `git diff` against the index.
+func checkSelectedIndex(repoRoot, scratchIndex string, selected []string) (string, error) {
+	args := append([]string{"ls-files", "--stage", "-z", "--"}, selected...)
+	before, err := runGitWithScratchIndex(repoRoot, "", args...)
+	if err != nil {
+		return "", err
+	}
+	changed, err := runGitWithScratchIndex(repoRoot, "", append([]string{"diff", "--cached", "--no-renames", "--name-only", "-z", "--"}, selected...)...)
+	if err != nil || changed == "" {
+		return before, err
+	}
+	staged := strings.Split(strings.TrimSuffix(changed, "\x00"), "\x00")
+	args = append([]string{"ls-files", "--stage", "-z", "--"}, staged...)
+	real, err := runGitWithScratchIndex(repoRoot, "", args...)
+	if err != nil {
+		return "", err
+	}
+	next, err := runGitWithScratchIndex(repoRoot, scratchIndex, args...)
+	if err != nil {
+		return "", err
+	}
+	if real != next {
+		return "", errors.New("selected files have independent staged changes; resolve them before committing")
+	}
+	return before, nil
 }
 
 func commitSelectedFilesIsolatedIndex(repoRoot, message string, relPaths []string) (string, string, error) {
@@ -199,27 +227,52 @@ func commitSelectedFilesIsolatedIndex(repoRoot, message string, relPaths []strin
 		gitDir = filepath.Join(repoRoot, gitDir)
 	}
 
+	// m.ops only serializes Hoxi writers. Take Git's own lock before reading
+	// HEAD or the real index and keep it through publication of both results.
+	// Commit hooks still operate on the isolated candidate index.
+	index := filepath.Join(gitDir, "index")
+	lock, err := os.OpenFile(index+".lock", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", "", fmt.Errorf("lock real git index: %w", err)
+	}
+	owned, err := lock.Stat()
+	ownsLock := func() bool {
+		info, statErr := os.Lstat(lock.Name())
+		return statErr == nil && owned != nil && os.SameFile(owned, info)
+	}
+	defer func() {
+		remove := ownsLock()
+		_ = lock.Close()
+		if remove {
+			_ = os.Remove(lock.Name())
+		}
+	}()
+	if err != nil {
+		return "", "", fmt.Errorf("stat real git index lock: %w", err)
+	}
+	indexInfo, statErr := os.Lstat(index)
+	if statErr != nil && !os.IsNotExist(statErr) {
+		return "", "", fmt.Errorf("stat real git index: %w", statErr)
+	}
+	if indexInfo != nil && !indexInfo.Mode().IsRegular() {
+		return "", "", errors.New("selective commit requires a regular git index file")
+	}
+
 	for _, state := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"} {
 		if _, err := os.Lstat(filepath.Join(gitDir, state)); !os.IsNotExist(err) {
 			return "", "", errors.New("selective commit refused during an in-progress git operation")
 		}
 	}
-	if unmerged, err := runGit(repoRoot, "ls-files", "--unmerged"); err != nil || strings.TrimSpace(unmerged) != "" {
+	if unmerged, err := runGitWithScratchIndex(repoRoot, "", "ls-files", "--unmerged"); err != nil || strings.TrimSpace(unmerged) != "" {
 		return "", "", errors.New("selective commit requires a resolved index")
 	}
 
-	tmpFile, err := os.CreateTemp(gitDir, "hoxi-selective-index-*")
+	tmp, err := os.MkdirTemp(gitDir, "hoxi-selective-index-*")
 	if err != nil {
 		return "", "", fmt.Errorf("create scratch index: %w", err)
 	}
-	scratchIndex := tmpFile.Name()
-	_ = tmpFile.Close()
-	// Remove the empty placeholder file so git creates a valid v2 index header.
-	_ = os.Remove(scratchIndex)
-	defer func() {
-		_ = os.Remove(scratchIndex)
-		_ = os.Remove(scratchIndex + ".lock")
-	}()
+	defer os.RemoveAll(tmp)
+	scratchIndex := filepath.Join(tmp, "candidate")
 
 	hasHead := false
 	if _, headErr := runGit(repoRoot, "rev-parse", "--verify", "HEAD"); headErr == nil {
@@ -245,6 +298,13 @@ func commitSelectedFilesIsolatedIndex(repoRoot, message string, relPaths []strin
 		}
 	}
 
+	before, err := checkSelectedIndex(repoRoot, scratchIndex, relPaths)
+	if err != nil {
+		return "", "", err
+	}
+	if !ownsLock() {
+		return "", "", errors.New("lost real git index lock before commit")
+	}
 	commitMsg := appendHoxiCoAuthorFor(repoRoot, message)
 	if _, err := runGitWithScratchIndex(repoRoot, scratchIndex, "commit", "-m", commitMsg); err != nil {
 		return "", "", err
@@ -253,10 +313,28 @@ func commitSelectedFilesIsolatedIndex(repoRoot, message string, relPaths []strin
 	hash, _ := runGit(repoRoot, "rev-parse", "--short", "HEAD")
 	branch, _ := runGit(repoRoot, "rev-parse", "--abbrev-ref", "HEAD")
 
-	// Sync only the committed paths in the real index to the new HEAD so
-	// unrelated pre-staged changes on other files stay intact.
+	// Reset a private copy, not the live index. A live reset would require
+	// dropping index.lock between the last comparison and the write.
+	current, err := runGitWithScratchIndex(repoRoot, "", append([]string{"ls-files", "--stage", "-z", "--"}, relPaths...)...)
+	if err != nil || current != before || !ownsLock() {
+		return hash, branch, fmt.Errorf("committed %s, but the selected index changed or became unreadable; left it untouched", hash)
+	}
+	updatedIndex := filepath.Join(tmp, "updated")
+	mode := os.FileMode(0o600)
+	if indexInfo != nil {
+		mode = indexInfo.Mode().Perm()
+		if err := copyFileExact(index, updatedIndex, 0o600); err != nil {
+			return hash, branch, fmt.Errorf("committed %s, but failed to copy real git index: %w", hash, err)
+		}
+	}
 	syncArgs := append([]string{"reset", "-q", "HEAD", "--"}, relPaths...)
-	if _, syncErr := runGitWithScratchIndex(repoRoot, "", syncArgs...); syncErr != nil {
+	if _, syncErr := runGitWithScratchIndex(repoRoot, updatedIndex, syncArgs...); syncErr != nil {
+		return hash, branch, fmt.Errorf("committed %s, but failed to sync real git index: %w", hash, syncErr)
+	}
+	if !ownsLock() {
+		return hash, branch, fmt.Errorf("committed %s, but lost real git index lock; left index untouched", hash)
+	}
+	if syncErr := copyFileDurable(updatedIndex, index, mode); syncErr != nil {
 		return hash, branch, fmt.Errorf("committed %s, but failed to sync real git index: %w", hash, syncErr)
 	}
 

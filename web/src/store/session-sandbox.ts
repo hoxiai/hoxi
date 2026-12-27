@@ -5,6 +5,7 @@ import {
   isRunnerSessionID,
   resolveRunnerRuntimeForProvider,
   type BranchListResponse,
+  type PromptAttachment,
   type WorktreeMeta,
   type WorktreeVerifyConfig,
   type WorktreeVerifyState,
@@ -41,6 +42,7 @@ import { refreshWorktreeStatus } from "./session-diffs";
 import { fetchWorktreeVerifyState, runWorktreeVerifyMutation } from "./diff-review";
 import { indexSession, notifySessionDirectoryConfirmed } from "./session-index";
 import { surfaceMode } from "./layout";
+import { fetchClipboardAttachmentFile } from "./message-clipboard";
 import { isWorkSurfacePath, normalizeFolderPath } from "./workspace-folders";
 
 const pendingSandboxChanges = new Map<string, Promise<void>>();
@@ -143,11 +145,35 @@ function reportSetupError(error: unknown): void {
   }));
 }
 
+// Draft media is staged before the session exists. Reuse the authenticated
+// clipboard transfer path, never broaden the runner's rooted file access.
+async function restageDraftInputs(inputs: PromptAttachment[], source: string, target: string, sid: string) {
+  for (const [i, input] of inputs.entries()) {
+    if (!input.url.startsWith("/api/hoxi/file/content?")) continue;
+    const query = new URLSearchParams(input.url.slice(input.url.indexOf("?") + 1));
+    const path = query.get("path") ?? "";
+    const dir = normalizeFolderPath(query.get("directory"));
+    if (dir === normalizeFolderPath(target)) continue;
+    if (dir !== source || !/^inputs\/[^/\\]+$/.test(path) || /^inputs\/\.{1,2}$/.test(path)) {
+      throw new Error(t("timeline.attachmentReadFailed", { name: input.filename || path }));
+    }
+    const filename = path.slice("inputs/".length);
+    const url = `/api/hoxi/file/content?${new URLSearchParams({ directory: source, path, raw: "1" })}`;
+    const file = await fetchClipboardAttachmentFile({ url, filename, mime: input.mime });
+    if (isSessionDeleted(sid)) throw new Error(t("timeline.sessionUnavailable"));
+    const staged = await hoxiAPI.stageWorkspaceFile(target, file);
+    if (!staged.ok || !staged.url) throw new Error(staged.error || t("timeline.attachmentReadFailed", { name: filename }));
+    inputs[i] = { ...input, filename: staged.filename || filename, url: staged.url };
+  }
+}
+
 export async function newIsolatedSession(
   title?: string,
   options?: {
     isolated?: boolean;
     directory?: string;
+    /** Dispatch-owned copy, updated before optimistic staging or activation. */
+    draftInputs?: PromptAttachment[];
     onSessionCreated?: (sessionID: string) => void;
     shouldActivate?: () => boolean;
   }
@@ -196,6 +222,12 @@ export async function newIsolatedSession(
     } else {
       setWorkspace("worktreeBySession", session.id, localMeta(session.id, directory));
     }
+    if (shouldIsolate && options?.draftInputs?.some((input) => input.url.startsWith("/api/hoxi/file/content?"))) {
+      const target = sessionDirectory(session.id);
+      if (!target) throw new Error(t("timeline.worktreeIsolationUnavailable"));
+      await restageDraftInputs(options.draftInputs, directory, target, session.id);
+      if (isSessionDeleted(session.id)) throw new Error(t("timeline.sessionUnavailable"));
+    }
   } catch (error) {
     endLocalSessionCreation(session?.id);
     if (normalizeFolderPath(workspace.rootDir) === normalizeFolderPath(directory) && (options?.shouldActivate?.() ?? true)) {
@@ -205,9 +237,10 @@ export async function newIsolatedSession(
       }
     }
     if (session) {
+      const cleanupDir = sessionDirectory(session.id) || session.directory || directory;
       removeSessionFromStore(session.id);
       try {
-        await hoxiAPI.deleteSession(session.id, directory || undefined);
+        await hoxiAPI.deleteSession(session.id, cleanupDir || undefined);
       } catch (cleanupError) {
         console.warn("cleanup incomplete session failed:", cleanupError);
       }

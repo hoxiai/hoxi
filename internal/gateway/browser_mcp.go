@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -31,11 +32,14 @@ type browserMCPGrant struct {
 	runtime   string
 	mode      string
 	messageID string
+	// IDs are local to one CLI grant. Guarded by browserMCPState.mu.
+	calls map[string]context.CancelFunc
 }
 
 type browserMCPState struct {
 	mu     sync.Mutex
 	tokens map[[sha256.Size]byte]browserMCPGrant
+	closed bool
 }
 
 func (g *Gateway) issueBrowserMCPEntry(rec runner.SessionRecord, mode, messageID string) (map[string]any, func()) {
@@ -69,6 +73,10 @@ func (g *Gateway) issueBrowserMCPEntry(rec runner.SessionRecord, mode, messageID
 	key := sha256.Sum256([]byte(token))
 
 	g.browserMCP.mu.Lock()
+	if g.browserMCP.closed {
+		g.browserMCP.mu.Unlock()
+		return nil, noop
+	}
 	if g.browserMCP.tokens == nil {
 		g.browserMCP.tokens = make(map[[sha256.Size]byte]browserMCPGrant)
 	}
@@ -78,15 +86,14 @@ func (g *Gateway) issueBrowserMCPEntry(rec runner.SessionRecord, mode, messageID
 		runtime:   strings.TrimSpace(rec.Runtime),
 		mode:      strings.TrimSpace(mode),
 		messageID: strings.TrimSpace(messageID),
+		calls:     make(map[string]context.CancelFunc),
 	}
 	g.browserMCP.mu.Unlock()
 
 	var once sync.Once
 	cleanup := func() {
 		once.Do(func() {
-			g.browserMCP.mu.Lock()
-			delete(g.browserMCP.tokens, key)
-			g.browserMCP.mu.Unlock()
+			g.browserMCP.revoke(&key, "")
 		})
 	}
 	entry := map[string]any{
@@ -104,22 +111,67 @@ func (g *Gateway) revokeBrowserMCPForSession(sessionID string) {
 	if g == nil || sid == "" {
 		return
 	}
-	g.browserMCP.mu.Lock()
-	for k, grant := range g.browserMCP.tokens {
-		if grant.sessionID == sid {
-			delete(g.browserMCP.tokens, k)
-		}
-	}
-	g.browserMCP.mu.Unlock()
+	g.browserMCP.revoke(nil, sid)
 }
 
 func (g *Gateway) closeBrowserMCP() {
-	if g == nil {
-		return
+	if g != nil {
+		g.browserMCP.revoke(nil, "")
 	}
-	g.browserMCP.mu.Lock()
-	g.browserMCP.tokens = nil
-	g.browserMCP.mu.Unlock()
+}
+
+// Revoke a single turn, a deleted session, or the entire gateway. Remove the
+// grant before cancelling so no new action can race into the drained set.
+func (s *browserMCPState) revoke(key *[sha256.Size]byte, sessionID string) {
+	var cancels []context.CancelFunc
+	s.mu.Lock()
+	if key == nil && sessionID == "" {
+		s.closed = true
+	}
+	for k, grant := range s.tokens {
+		if (key != nil && k != *key) || (sessionID != "" && grant.sessionID != sessionID) {
+			continue
+		}
+		delete(s.tokens, k)
+		for _, cancel := range grant.calls {
+			cancels = append(cancels, cancel)
+		}
+	}
+	s.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+func browserMCPCallID(raw json.RawMessage) string {
+	if len(raw) == 0 || !validMCPID(raw) {
+		return ""
+	}
+	if raw[0] == '"' {
+		var id string
+		if json.Unmarshal(raw, &id) != nil {
+			return ""
+		}
+		return "s:" + id
+	}
+	return "n:" + string(raw)
+}
+
+func (s *browserMCPState) beginCall(parent context.Context, key [sha256.Size]byte, id string) (context.Context, func(), bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	grant, ok := s.tokens[key]
+	if !ok || id == "" || grant.calls[id] != nil || parent.Err() != nil {
+		return nil, nil, false
+	}
+	ctx, cancel := context.WithCancel(parent)
+	grant.calls[id] = cancel
+	return ctx, func() {
+		s.mu.Lock()
+		delete(grant.calls, id)
+		s.mu.Unlock()
+		cancel()
+	}, true
 }
 
 func (g *Gateway) lookupBrowserMCPGrant(key [sha256.Size]byte) (browserMCPGrant, bool) {
@@ -270,7 +322,29 @@ func (g *Gateway) handleBrowserMCPMessage(
 		return mcpResponse(nil, nil, &hostMCPError{-32600, "Invalid Request"})
 	}
 	if len(req.ID) == 0 {
+		if req.Method == "notifications/cancelled" {
+			var p struct {
+				RequestID json.RawMessage `json:"requestId"`
+			}
+			if json.Unmarshal(req.Params, &p) == nil {
+				id := browserMCPCallID(p.RequestID)
+				g.browserMCP.mu.Lock()
+				cancel := grant.calls[id]
+				g.browserMCP.mu.Unlock()
+				if cancel != nil {
+					cancel()
+				}
+			}
+		}
 		return nil
+	}
+	if req.Method == "tools/call" {
+		ctx, done, ok := g.browserMCP.beginCall(r.Context(), key, browserMCPCallID(req.ID))
+		if !ok {
+			return mcpResponse(req.ID, nil, &hostMCPError{-32600, "Duplicate request ID or inactive browser call"})
+		}
+		defer done()
+		r = r.WithContext(ctx)
 	}
 	result, rpcErr := g.dispatchBrowserMCP(r, grant, key, req)
 	return mcpResponse(req.ID, result, rpcErr)
@@ -344,6 +418,9 @@ func (g *Gateway) callBrowserMCPTool(
 		return browserMCPToolResult("Hoxi runner service is unavailable", nil, true), nil
 	}
 	if err := g.runner.GateBrowserMCPAction(r.Context(), grant.sessionID, grant.runtime, grant.mode, grant.messageID, rawArgs); err != nil {
+		return browserMCPToolResult(err.Error(), nil, true), nil
+	}
+	if err := r.Context().Err(); err != nil {
 		return browserMCPToolResult(err.Error(), nil, true), nil
 	}
 	if _, active := g.lookupBrowserMCPGrant(key); !active {

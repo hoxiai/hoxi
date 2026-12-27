@@ -540,6 +540,7 @@ export type HoxiEvent =
         parentSessionID?: string;
         status?: string;
         finalizeStatus?: string;
+        finalizeTurnStatus?: import("./orchestration-api").ConvoyFinalizeTurnStatus;
         mergedAt?: number;
       };
     }

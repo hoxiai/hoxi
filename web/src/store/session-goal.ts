@@ -7,7 +7,7 @@ import { hoxiAPI } from "../services/api";
 import { parseFolderReferencesFromPrompt, splitInlineReviews } from "./folder-prompt";
 import { spawnBackgroundSubtask } from "./orchestration";
 import { buildProposeSubtasksPrompt, parseSubtasksCommand } from "./orchestration-parser";
-import { isSessionBusy, sessionDirectory } from "./session-query";
+import { isSessionBusy, isSessionDeleted, sessionDirectory } from "./session-query";
 import { hasEditingQueuedPrompt, type PreparedComposerSubmission } from "./prompt-queue";
 import { setActiveAgent, setFastMode, toggleFastMode } from "./session-ai";
 import { canAppendInTurn, canRevertSession } from "./session-capabilities";
@@ -24,6 +24,7 @@ import {
   GOAL_MAX_CONTINUATIONS_LIMIT,
   GOAL_MAX_OBJECTIVE_LENGTH,
   type GoalCommand,
+  type SessionGoal,
   parseGoalCommand,
   pauseSessionGoal,
   resolveGoalMaxContinuations,
@@ -78,8 +79,11 @@ export async function appendTaskToRunningSession(
   return dispatchSessionPrompt(clean, sid, options);
 }
 
+type GoalAttachments = NonNullable<Parameters<typeof dispatchSessionPrompt>[2]>["attachments"];
+
 /** Handles `/goal` from the composer. Called before any message is sent. */
-export async function runGoalCommand(command: GoalCommand, sessionID: string | null): Promise<void> {
+export async function runGoalCommand(command: GoalCommand, sessionID: string | null, attachments?: GoalAttachments): Promise<void> {
+  if (attachments?.length && command.kind !== "set") throw new Error(t("timeline.commandAttachmentsUnsupported"));
   if (command.kind === "invalid") {
     if (command.error === "invalid-max") {
       throw new Error(t("timeline.goalInvalidMax", { max: GOAL_MAX_CONTINUATIONS_LIMIT }));
@@ -94,35 +98,52 @@ export async function runGoalCommand(command: GoalCommand, sessionID: string | n
   if (command.kind === "pause") return pauseSessionGoal(sessionID, "manual");
   if (command.kind === "clear") return clearSessionGoal(sessionID);
   if (command.kind === "resume") return resumeSessionGoal(sessionID);
-  await startSessionGoal(sessionID, command.objective, command.maxContinuations);
+  await startSessionGoal(sessionID, command.objective, command.maxContinuations, attachments);
+}
+
+// The goal must be visible to a fast idle event, but a rejected prompt must
+// not leave a goal that a later, unrelated turn will continue without its files.
+async function dispatchGoal(sessionID: string, goal: SessionGoal, prompt: string, attachments?: GoalAttachments) {
+  if (isSessionDeleted(sessionID)) throw new Error(t("timeline.sessionUnavailable"));
+  const previous = sessionGoal(sessionID);
+  writeSessionGoal(sessionID, goal);
+  const staged = sessionGoal(sessionID);
+  try {
+    await dispatchSessionPrompt(prompt, sessionID, { attachments });
+  } catch (err) {
+    if (!isSessionDeleted(sessionID) && sessionGoal(sessionID) === staged) {
+      if (err instanceof Error && err.name === "RequestOutcomeUnknownError") pauseSessionGoal(sessionID, "error");
+      else writeSessionGoal(sessionID, previous ? { ...previous } : null);
+    }
+    throw err;
+  }
 }
 
 export async function startSessionGoal(
   sessionID: string,
   objective: string,
-  maxContinuations?: number
+  maxContinuations?: number,
+  attachments?: GoalAttachments
 ): Promise<void> {
-  writeSessionGoal(sessionID, {
+  await dispatchGoal(sessionID, {
     objective,
     status: "active",
     continuations: 0,
     ...(maxContinuations !== undefined ? { maxContinuations } : {}),
     updatedAt: Date.now(),
-  });
-  await dispatchSessionPrompt(startPrompt(objective), sessionID);
+  }, startPrompt(objective), attachments);
 }
 
 export async function resumeSessionGoal(sessionID: string): Promise<void> {
   const goal = sessionGoal(sessionID);
   if (!goal || goal.status === "active") return;
-  writeSessionGoal(sessionID, {
+  await dispatchGoal(sessionID, {
     ...goal,
     status: "active",
     reason: undefined,
     continuations: 0,
     updatedAt: Date.now(),
-  });
-  await dispatchSessionPrompt(continuePrompt(goal.objective), sessionID);
+  }, continuePrompt(goal.objective));
 }
 
 /**
@@ -342,7 +363,7 @@ export async function submitSessionPrompt(
   }
   const goalCommand = parseGoalCommand(promptText);
   if (goalCommand) {
-    await runGoalCommand(goalCommand, targetSessionID ?? workspace.activeSessionID);
+    await runGoalCommand(goalCommand, sid, options?.attachments);
     return "";
   }
   const subtasksCommand = parseSubtasksCommand(promptText);
@@ -354,6 +375,7 @@ export async function submitSessionPrompt(
       throw new Error(t("timeline.convoyTooManyTargetPaths", { max: subtasksCommand.max }));
     }
     if (subtasksCommand.kind === "spawn") {
+      if (options?.attachments?.length) throw new Error(t("timeline.commandAttachmentsUnsupported"));
       await spawnBackgroundSubtask(
         subtasksCommand.prompt,
         targetSessionID ?? workspace.activeSessionID,

@@ -344,7 +344,7 @@ export default function Composer() {
     setEnhanceError(null);
     const draftSessionID = sessionID();
     const draftDirectory = workspace.rootDir;
-    const isolatedDraft = sandbox.captureIsolation();
+    const origin = sandbox.captureDraft();
     let targetSessionID = draftSessionID;
     const draft = {
       text: text(), images: imgAttach.images(), pastes: pasteCollapse.pastes(),
@@ -364,8 +364,8 @@ export default function Composer() {
     let cleared = false;
     const clearComposerInput = (resolvedID?: string) => {
       if (resolvedID) targetSessionID = resolvedID;
-      if (cleared || (isolatedDraft && !isolatedDraft.ownsDraft())) return;
-      if (resolvedID) isolatedDraft?.stage(resolvedID);
+      if (cleared || (origin && !origin.ownsDraft())) return;
+      if (resolvedID) origin?.stage(resolvedID);
       cleared = true;
       const isCurrent =
         draftSync.isCurrentTarget(draftSessionID, draftDirectory) ||
@@ -396,12 +396,12 @@ export default function Composer() {
       const comments = (draftSessionID ? workspace.reviewCommentsBySession[draftSessionID] ?? [] : []).map((c) => ({ ...c }));
       const raw = needsAsync ? await resolveContextMentionsForSend(withPastes, draftSessionID)
         : expandContextMentions(withPastes, draftSessionID);
-      if (isolatedDraft && !isolatedDraft.ownsDraft()) return;
+      if (origin && !origin.ownsDraft()) return;
       const payload = formatPayloadWithReviews(raw, comments);
       const shouldSteerNow = sendMode === "steer" && canSteer();
       const sendOpts = {
         directory: draftDirectory,
-        isolatedDraft: isolatedDraft?.ownsDraft,
+        draftOrigin: origin,
         attachments,
         skillSelection: currentSkill,
         ...(currentSubagent ? { subagent: currentSubagent } : {}),
@@ -419,12 +419,12 @@ export default function Composer() {
             return submit();
           }));
       clearComposerInput(id);
-      if (id) isolatedDraft?.accepted();
+      if (id) origin?.accepted();
       for (const commentID of payload.reviewIDs) removeReviewComment(id, commentID);
     } catch (err) {
       console.error("send prompt failed:", err);
       const restoreID = targetSessionID && !isSessionDeleted(targetSessionID) ? targetSessionID : draftSessionID;
-      if (!restoreID && isolatedDraft && !isolatedDraft.ownsDraft()) return;
+      if (!restoreID && origin && !origin.ownsDraft()) return;
       if (restoreID && isSessionDeleted(restoreID)) return;
       if (
         queuedEditBridge.rollbackStashedOnError(
@@ -519,6 +519,11 @@ export default function Composer() {
   const onSpawnSubtask = async () => {
     const raw = draftSync.expandInput().trim();
     if (!raw || spawningSubtask() || sending()) return;
+    if (imgAttach.images().length || imgAttach.pendingCount()) {
+      imgAttach.setNotice(t("timeline.commandAttachmentsUnsupported"));
+      return;
+    }
+    const origin = sandbox.captureDraft();
     const draftSessionID = sessionID();
     const draftDirectory = (draftSessionID ? sessionDirectory(draftSessionID) : "") || workspace.rootDir;
     const prevText = text();
@@ -537,6 +542,7 @@ export default function Composer() {
     if (textareaRef) textareaRef.style.height = "48px";
     try {
       const payload = await resolveContextMentionsForSend(raw, draftSessionID);
+      if (origin && !origin.ownsDraft()) throw new Error(t("timeline.sessionUnavailable"));
       await spawnBackgroundSubtask(payload, draftSessionID, draftDirectory, prevSubagent);
     } catch (err) {
       if (prevSubagent) selectComposerSubagent(draftSessionID, prevSubagent, draftDirectory);

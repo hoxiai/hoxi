@@ -339,6 +339,7 @@ async function navigate(link, a) {
   if (navResult?.frameId || navResult?.loaderId) {
     const deadline = Date.now() + (a.waitUntil === "domcontentloaded" ? 6000 : 10000);
     while (Date.now() < deadline && cachedNavigationState(link, tabID)?.navigation?.status === "loading") {
+      requireAttachment(link, tabID);
       if (a.waitUntil === "domcontentloaded") {
         try {
           const rs = await evaluate(link, "document.readyState");
@@ -351,6 +352,7 @@ async function navigate(link, a) {
   if (a.waitUntil === "networkidle") {
     const idleDeadline = Date.now() + 8000;
     while (Date.now() < idleDeadline && !isNetworkIdle(link, 500, tabID)) {
+      requireAttachment(link, tabID);
       await new Promise(r => setTimeout(r, 100));
     }
   }
@@ -408,10 +410,15 @@ async function execute(link, a) {
     if (typeof chrome.tabs?.create !== "function") {
       throw new Error("Chrome Link controls only the selected tab; choose another tab in the extension");
     }
-    const created = await chrome.tabs.create({ url: nextURL, active: true });
-    await attachTab(link, created.id, created.title || "", created.url || nextURL);
+    // Attach before starting a waited navigation so we cannot miss its load
+    // or network events, and never issue the destination request twice.
+    const wait = a.waitUntil && nextURL !== "about:blank";
+    const initialURL = wait ? "about:blank" : nextURL;
+    const created = await chrome.tabs.create({ url: initialURL, active: true });
+    await attachTab(link, created.id, created.title || "", created.url || initialURL);
     link.tabID = created.id;
     link.mainFrame = link.tabs.get(created.id)?.mainFrame;
+    if (wait) return navigate(link, { ...a, action: "navigate", url: nextURL });
     return state(link);
   }
   if (a.action === "tab_close") {

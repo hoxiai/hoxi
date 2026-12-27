@@ -40,7 +40,12 @@ func formatTaskWorktreeRef(plan Plan, task TaskState) string {
 }
 
 func buildParentFinalizePrompt(plan Plan) string {
-	if plan.Status == StatusSucceeded && strings.TrimSpace(plan.MergeError) != "" {
+	if reason := strings.TrimSpace(plan.MergeError); plan.Status == StatusSucceeded && reason != "" {
+		// A missing worktree or refused workspace grant is not a merge
+		// conflict. Never instruct the parent to bypass a failed preflight.
+		if !strings.HasPrefix(reason, "merge conflict:") {
+			return fmt.Sprintf("The subtasks of convoy %s succeeded, but automatic merge failed: %s\nDo not manually integrate changes or modify the workspace. Report the failure and ask the user to review the worktrees and access permissions.", plan.ID, clip(reason, 1200))
+		}
 		return buildConflictResolutionPrompt(plan)
 	}
 	if plan.Status == StatusFailed && plan.Isolated && hasPrerequisiteMergeConflict(plan) {
@@ -48,6 +53,8 @@ func buildParentFinalizePrompt(plan Plan) string {
 	}
 	return buildCompletionWrapUpPrompt(plan)
 }
+
+const inspectWorktreeChanges = "Use `git -C <worktree> diff <base> --` with that worktree's base commit and `git -C <worktree> ls-files --others --exclude-standard` for untracked files. Compare with the current workspace HEAD before integrating."
 
 func buildCompletionWrapUpPrompt(plan Plan) string {
 	var b strings.Builder
@@ -70,7 +77,7 @@ func buildCompletionWrapUpPrompt(plan Plan) string {
 	default:
 		if plan.Isolated {
 			b.WriteString("One or more subtasks did not succeed; subtask worktrees were NOT auto-merged into this workspace.\n")
-			b.WriteString("IMPORTANT: If you manually integrate changes from succeeded subtask worktrees into this workspace, inspect each worktree's diff relative to its base commit (`git -C <worktree> diff`) and perform a 3-way semantic merge. NEVER blindly copy whole files (`cp` / `shutil.copy`) over this workspace, because the workspace HEAD may have advanced with newer commits since those worktrees branched.\n")
+			b.WriteString("IMPORTANT: If you manually integrate changes from succeeded subtask worktrees, perform a 3-way semantic merge. " + inspectWorktreeChanges + " NEVER blindly copy whole files (`cp` / `shutil.copy`) over this workspace.\n")
 		} else {
 			b.WriteString("One or more subtasks did not succeed. Review the current workspace state carefully.\n")
 		}
@@ -128,7 +135,7 @@ func buildConflictResolutionPrompt(plan Plan) string {
 		}
 		fmt.Fprintf(&b, "- **%s** (%s): %s\n", task.ID, formatTaskWorktreeRef(plan, task), detail)
 	}
-	b.WriteString("\nIMPORTANT: Compare each worktree's changes against its base commit (`git -C <worktree> diff`) and compare with the current workspace HEAD. NEVER blindly overwrite workspace files with raw file copies (`cp` / `shutil.copy`), because this workspace may contain newer commits since the worktrees were created.")
+	b.WriteString("\nIMPORTANT: " + inspectWorktreeChanges + " NEVER blindly overwrite workspace files with raw file copies (`cp` / `shutil.copy`), because this workspace may contain newer commits since the worktrees were created.")
 	b.WriteString("\nPlease inspect the diffs across those subtask worktrees/branches, semantically integrate all of their changes into the current workspace without losing any subtask's work or newer workspace commits, run the relevant tests to verify, and summarize the final result to the user in the same language as this conversation.")
 	return b.String()
 }
@@ -178,7 +185,7 @@ func buildPrerequisiteConflictPrompt(plan Plan) string {
 		fmt.Fprintf(&b, "\n  Objective: %s\n", clip(strings.TrimSpace(task.Prompt), 500))
 	}
 
-	b.WriteString("\nIMPORTANT: Inspect each succeeded worktree's diff relative to its base commit (`git -C <worktree> diff`) and check whether this workspace HEAD has newer commits. NEVER blindly copy whole files (`cp` / `shutil.copy`) from worktrees over this workspace, or you will silently overwrite newer commits or sibling edits.")
+	b.WriteString("\nIMPORTANT: " + inspectWorktreeChanges + " NEVER blindly copy whole files (`cp` / `shutil.copy`) from worktrees over this workspace, or you will silently overwrite newer commits or sibling edits.")
 	b.WriteString("\nPlease semantically integrate the succeeded subtask diffs into this workspace without losing any subtask's work or newer workspace commits, complete the remaining failed/blocked integration work and verification, and deliver a concise summary to the user in the same language as this conversation.")
 	return b.String()
 }

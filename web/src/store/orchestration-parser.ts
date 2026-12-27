@@ -300,6 +300,13 @@ export function buildProposeSubtasksPrompt(goal?: string, planContext?: string):
   ].join("\n");
 }
 
+const inspectWorktreeChanges = "Use `git -C <worktree> diff <base> --` with the worktree's base commit and `git -C <worktree> ls-files --others --exclude-standard` for untracked files. Compare with the current workspace HEAD before integrating.";
+
+function convoyBaseRef(plan: ConvoyPlan, directory?: string): string {
+  const base = plan.baseCommits?.[directory?.trim() || plan.directory];
+  return base ? `, base \`${base}\`` : "";
+}
+
 export function buildConvoyCompletionSummaryPrompt(plan: ConvoyPlan): string {
   const hasMultiRoot = plan.tasks.some(
     (task) => task.workspaceDir && task.workspaceDir.trim() !== plan.directory.trim()
@@ -316,12 +323,18 @@ export function buildConvoyCompletionSummaryPrompt(plan: ConvoyPlan): string {
   for (const task of plan.tasks) {
     const statusTag = task.status.toUpperCase();
     const detail = task.summary?.trim() || task.error?.trim() || "(no summary)";
-    lines.push(`- **${task.id}** [${statusTag}]${task.sessionID ? ` (session \`${task.sessionID}\`)` : ""}: ${detail}`);
+    const base = !plan.mergedAt && plan.isolated ? convoyBaseRef(plan, task.workspaceDir) : "";
+    lines.push(`- **${task.id}** [${statusTag}]${task.sessionID ? ` (session \`${task.sessionID}\`${base})` : ""}: ${detail}`);
   }
   if (!plan.mergedAt && plan.isolated) {
+    if (plan.mergeError?.trim() && !plan.mergeError.trim().startsWith("merge conflict:")) {
+      lines.push("", `Automatic merge failed: ${plan.mergeError.slice(0, 1200)}`,
+        "Do not manually integrate changes or modify the workspace. Report the failure and ask the user to review the worktrees and access permissions.");
+      return lines.join("\n");
+    }
     lines.push(
       "",
-      "IMPORTANT: If you integrate changes from unmerged subtask worktrees, inspect each worktree's diff against its base commit (`git -C <worktree> diff`) and perform a 3-way semantic merge. Never blindly copy whole files over this workspace because HEAD may have advanced."
+      `IMPORTANT: If you integrate changes from unmerged subtask worktrees, perform a 3-way semantic merge. ${inspectWorktreeChanges} Never blindly copy whole files over this workspace because HEAD may have advanced.`
     );
   }
   lines.push(
@@ -352,12 +365,12 @@ export function buildConvoyConflictResolutionPrompt(
         ? `${taskWs.replace(/[\\/]+$/, "")}/.hoxi/worktrees/${task.sessionID}`
         : `.hoxi/worktrees/${task.sessionID}`;
     lines.push(
-      `- **${task.id}** (session \`${task.sessionID}\`, branch \`hoxi/${task.sessionID}\`, worktree \`${worktreePath}\`): ${summary}`
+      `- **${task.id}** (session \`${task.sessionID}\`, branch \`hoxi/${task.sessionID}\`${convoyBaseRef(plan, taskWs)}, worktree \`${worktreePath}\`): ${summary}`
     );
   }
   lines.push(
     "",
-    "IMPORTANT: Inspect each worktree's diff relative to its base commit (`git -C <worktree> diff`) and compare with the current workspace HEAD. Never blindly overwrite workspace files with raw copies (`cp` / `shutil.copy`), because newer commits may already exist in this workspace.",
+    `IMPORTANT: ${inspectWorktreeChanges} Never blindly overwrite workspace files with raw copies (\`cp\` / \`shutil.copy\`), because newer commits may already exist in this workspace.`,
     "Please semantically combine all subtask diffs into the current workspace without losing any subtask's work or newer workspace commits, and run the relevant tests to verify."
   );
   return lines.join("\n");

@@ -20,6 +20,8 @@ type trackingFinalizeFakeSessions struct {
 	turnOutcomeErr error
 	turnGate       chan struct{}
 	turnStarted    chan string
+	accepted       chan string
+	returnReceipt  chan struct{}
 	msgSeq         int
 }
 
@@ -83,6 +85,13 @@ func (f *trackingFinalizeFakeSessions) DispatchIfIdleWithID(ctx context.Context,
 	f.msgSeq++
 	msgID := "msg_u_wrap_" + string(rune('0'+f.msgSeq))
 	f.tmu.Unlock()
+	if f.accepted != nil {
+		f.accepted <- msgID
+		select {
+		case <-f.returnReceipt:
+		case <-ctx.Done():
+		}
+	}
 	return true, msgID, nil
 }
 
@@ -235,12 +244,146 @@ func TestPrerequisiteMergeConflictUsesConflictPromptAndCleansEmptyWorktree(t *te
 		"<convoy_merge_conflict>",
 		"FishingFooter.vue",
 		"base `133345d00000`",
+		"diff <base>",
+		"ls-files --others --exclude-standard",
 		"NEVER blindly copy whole files",
 		"run build-theme-css.sh and verify.sh",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prerequisite conflict prompt missing %q:\n%s", want, prompt)
 		}
+	}
+}
+
+func TestMergePreflightFailureDoesNotRequestManualIntegration(t *testing.T) {
+	for _, reason := range []string{"isolated task no longer owns its worktree", "cannot merge without write access"} {
+		prompt := buildParentFinalizePrompt(Plan{Status: StatusSucceeded, MergeError: reason})
+		if !strings.Contains(prompt, reason) || !strings.Contains(prompt, "Do not manually integrate") || strings.Contains(prompt, "<convoy_merge_conflict>") {
+			t.Fatalf("unsafe response to merge refusal: %s", prompt)
+		}
+	}
+}
+
+func TestIsolatedPlanRefusesMissingBase(t *testing.T) {
+	dir := t.TempDir()
+	fake := newTrackingFinalizeFakeSessions(dir, "")
+	svc := NewService(fake)
+	defer svc.Close(time.Second)
+	if _, err := svc.Create(PlanRequest{Directory: dir, Tasks: []TaskSpec{{ID: "a", Prompt: "work"}}}); err == nil || !strings.Contains(err.Error(), "pin base") {
+		t.Fatalf("expected missing base refusal, got %v", err)
+	}
+}
+
+func TestParentTurnGuardsManualRetryAndMerge(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		dir := t.TempDir()
+		fake := newTrackingFinalizeFakeSessions(dir, strings.Repeat("a", 40))
+		fake.turnGate, fake.turnStarted = make(chan struct{}), make(chan string, 1)
+		if fail {
+			fake.failPromptSubstr, fake.failRemaining = "work", 1
+		}
+		svc := NewService(fake)
+		defer svc.Close(time.Second)
+		plan, err := svc.Create(PlanRequest{Directory: dir, ParentSessionID: "ses_parent", AutoMerge: boolPtr(false), Tasks: []TaskSpec{{ID: "a", Prompt: "work"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-fake.turnStarted:
+		case <-time.After(3 * time.Second):
+			t.Fatal("parent did not start")
+		}
+		mutate := func() error {
+			if fail {
+				_, err := svc.Retry(plan.ID)
+				return err
+			}
+			_, err := svc.Merge(plan.ID, "")
+			return err
+		}
+		if err := mutate(); !errors.Is(err, ErrPlanActive) {
+			t.Fatalf("mutation during wrap-up: fail=%v err=%v", fail, err)
+		}
+		close(fake.turnGate)
+		svc.WaitIdle()
+		if err := mutate(); err != nil {
+			t.Fatalf("mutation after wrap-up: %v", err)
+		}
+		svc.WaitIdle()
+	}
+}
+
+func TestRestartDuringParentDispatchTracksAcceptedTurn(t *testing.T) {
+	dir, plans := t.TempDir(), t.TempDir()
+	fake := newTrackingFinalizeFakeSessions(dir, strings.Repeat("a", 40))
+	fake.accepted, fake.returnReceipt = make(chan string, 1), make(chan struct{})
+	fake.turnGate = make(chan struct{})
+	svc := NewService(fake, WithStore(NewStore(plans)))
+	defer svc.Close(time.Second)
+	plan, err := svc.Create(PlanRequest{Directory: dir, ParentSessionID: "ses_parent", Tasks: []TaskSpec{{ID: "a", Prompt: "work"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var msgID string
+	select {
+	case msgID = <-fake.accepted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("parent did not accept request")
+	}
+	checkpointed := make(chan struct{})
+	go func() {
+		svc.PrepareForRestart()
+		close(checkpointed)
+	}()
+	select {
+	case <-checkpointed:
+		t.Error("checkpoint completed before dispatch receipt was returned")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(fake.returnReceipt)
+	select {
+	case <-checkpointed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("checkpoint waited for the whole turn, not just the receipt")
+	}
+	svc.WaitIdle()
+	resumed := newTrackingFinalizeFakeSessions(dir, strings.Repeat("a", 40))
+	next := NewService(resumed, WithStore(NewStore(plans)))
+	defer next.Close(time.Second)
+	next.ResumeAfterRestart(context.Background())
+	settled := waitTurnSettled(t, next, plan.ID)
+	if n := len(resumed.dispatchedList()); n != 0 || settled.FinalizeMessageID != msgID || settled.FinalizeTurnStatus != FinalizeTurnCompleted {
+		t.Fatalf("expected tracking of %q only; dispatched=%d, state=%+v", msgID, n, settled)
+	}
+}
+
+func TestRestartDoesNotReplayUnacknowledgedDispatch(t *testing.T) {
+	dir, plans := t.TempDir(), t.TempDir()
+	fake := newTrackingFinalizeFakeSessions(dir, strings.Repeat("a", 40))
+	fake.accepted = make(chan string, 1)
+	svc := NewService(fake, WithStore(NewStore(plans)))
+	defer svc.Close(time.Second)
+	plan, err := svc.Create(PlanRequest{Directory: dir, ParentSessionID: "ses_parent", Tasks: []TaskSpec{{ID: "a", Prompt: "work"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-fake.accepted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("parent did not accept request")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	svc.prepareForRestart(ctx)
+	svc.WaitIdle()
+	resumed := newTrackingFinalizeFakeSessions(dir, strings.Repeat("a", 40))
+	next := NewService(resumed, WithStore(NewStore(plans)))
+	defer next.Close(time.Second)
+	next.ResumeAfterRestart(context.Background())
+	next.WaitIdle()
+	got, _ := next.Get(plan.ID)
+	if got.RestartPending || got.FinalizeStatus != FinalizeFailed || !strings.Contains(got.FinalizeError, "unknown") || len(resumed.dispatchedList()) != 0 {
+		t.Fatalf("ambiguous dispatch must fail closed: %+v", got)
 	}
 }
 

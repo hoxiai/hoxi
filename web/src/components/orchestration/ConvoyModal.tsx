@@ -14,21 +14,17 @@ import { ConvoyScopeBanner, useConvoyScopeGuard } from "../timeline/ConvoyScopeB
 import { ConvoyModalLiveSection } from "./ConvoyModalLiveSection";
 import {
   buildConvoyCompletionSummaryPrompt, buildConvoyConflictResolutionPrompt, buildConvoyTaskSpecs,
-  cancelConvoyPlan, canDelegateSubagentsInSession, createConvoyHistoryLoader, createConvoyPlan,
+  cancelConvoyPlan, canDelegateSubagentsInSession, canRetryConvoyPlan, createConvoyHistoryLoader, createConvoyPlan,
   draftConvoyPlan, errorMessageOf, formatEditableTargetPathsInput, getCachedConvoyPlan,
-  isConvoyPlanEvicted, isConvoyPlanSettled, listSessionDelegatableSubagents, mergeConvoyPlan,
+  isConvoyPlanEvicted, isConvoyPlanSettled, isConvoyPlanTerminal, listSessionDelegatableSubagents, mergeConvoyPlan,
   parseConvoyScopeError, recordSessionConvoyPlan, resolveConvoyModelForSession, retryConvoyPlan,
   selectSession, sortConvoyTasksForMonitor, submitSessionPrompt, subscribeConvoyPlanPolling,
   summarizeConvoyPlanCounts, workspace,
-  type ConvoyPlan, type ConvoyScopeErrorPayload, type ConvoyTaskState, type ConvoyTaskStatus,
+  type ConvoyPlan, type ConvoyScopeErrorPayload, type ConvoyTaskState,
 } from "../../store/workspace";
 
 function newTask(index: number): EditableSubtask {
   return { id: `task-${index}`, title: "", prompt: "", agent: "", depends: "", directory: "", targetPaths: [] };
-}
-
-function isTerminal(status: ConvoyTaskStatus): boolean {
-  return status === "succeeded" || status === "failed" || status === "cancelled";
 }
 
 export default function ConvoyModal(props: {
@@ -197,14 +193,7 @@ export default function ConvoyModal(props: {
     sortConvoyTasksForMonitor(plan()?.tasks ?? []).map((item) => item.id)
   );
 
-  const canRetry = createMemo(() => {
-    const current = plan();
-    if (!current || !isTerminal(current.status)) return false;
-    return (
-      current.tasks.every((task) => task.status !== "running") &&
-      current.tasks.some((task) => task.status !== "succeeded")
-    );
-  });
+  const canRetry = createMemo(() => canRetryConvoyPlan(plan()));
 
   const retry = async () => {
     const current = plan();
@@ -376,7 +365,7 @@ export default function ConvoyModal(props: {
 
   const cancel = async () => {
     const current = plan();
-    if (!current || isTerminal(current.status)) return;
+    if (!current || isConvoyPlanTerminal(current.status)) return;
     const generation = viewGeneration;
     try {
       const updated = await cancelConvoyPlan(current.id);

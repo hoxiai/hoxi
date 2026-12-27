@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -67,6 +69,82 @@ func doBrowserMCP(g *Gateway, method, auth, body string, extraHeaders map[string
 	rec := httptest.NewRecorder()
 	g.ServeHTTP(rec, req)
 	return rec
+}
+
+func TestBrowserMCPCallsScopedCancellation(t *testing.T) {
+	g, rec, auth, cleanup := newBrowserMCPTestGateway(t)
+	defer cleanup()
+	begin := func(auth, raw string) context.Context {
+		t.Helper()
+		key := sha256.Sum256([]byte(strings.TrimPrefix(auth, "Bearer ")))
+		ctx, done, ok := g.browserMCP.beginCall(context.Background(), key, browserMCPCallID(json.RawMessage(raw)))
+		if !ok {
+			t.Fatal("cannot register call")
+		}
+		t.Cleanup(done)
+		return ctx
+	}
+	other, release := g.issueBrowserMCPEntry(rec, "build", "msg_2")
+	defer release()
+	otherAuth := other["headers"].(map[string]string)["Authorization"]
+	str, num, peer := begin(auth, `"9"`), begin(auth, `9`), begin(otherAuth, `9`)
+	resp := doBrowserMCP(g, http.MethodPost, auth, `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":9}}`, nil)
+	if resp.Code != http.StatusAccepted || num.Err() == nil || peer.Err() != nil || str.Err() != nil {
+		t.Fatalf("incorrect cancellation scope: %d %v %v %v", resp.Code, num.Err(), peer.Err(), str.Err())
+	}
+	cleanup()
+	if str.Err() == nil || peer.Err() != nil {
+		t.Fatal("turn cleanup crossed grant boundary")
+	}
+	g.revokeBrowserMCPForSession(rec.ID)
+	if peer.Err() == nil {
+		t.Fatal("session revoke left call running")
+	}
+	last, releaseLast := g.issueBrowserMCPEntry(rec, "build", "msg_3")
+	defer releaseLast()
+	final := begin(last["headers"].(map[string]string)["Authorization"], `1`)
+	g.closeBrowserMCP()
+	if final.Err() == nil {
+		t.Fatal("close left call running")
+	}
+}
+
+func TestBrowserMCPCancelWhileAwaitingApproval(t *testing.T) {
+	g, rec, auth, cleanup := newBrowserMCPTestGateway(t)
+	defer cleanup()
+	events, unsub := g.runner.Subscribe(rec.ID)
+	defer unsub()
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		result <- doBrowserMCP(g, http.MethodPost, auth,
+			`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"hoxi_browser","arguments":{"action":"upload","selector":"@e1","files":["file.txt"]}}}`, nil)
+	}()
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case ev := <-events:
+			if ev.Type != "permission.asked" {
+				continue
+			}
+			resp := doBrowserMCP(g, http.MethodPost, auth, `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}`, nil)
+			if resp.Code != http.StatusAccepted {
+				t.Fatalf("cancel failed: %d %s", resp.Code, resp.Body.String())
+			}
+			select {
+			case w := <-result:
+				if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"isError":true`) {
+					t.Fatalf("cancelled call returned %d %s", w.Code, w.Body.String())
+				}
+				return
+			case <-deadline:
+				t.Fatal("cancel did not interrupt approval")
+			}
+		case w := <-result:
+			t.Fatalf("call skipped approval: %s", w.Body.String())
+		case <-deadline:
+			t.Fatal("approval did not start")
+		}
+	}
 }
 
 func TestBrowserMCPProtocolLifecycleAndSnapshot(t *testing.T) {

@@ -6,7 +6,7 @@ import { LoaderCircle } from "lucide-solid";
 import { t } from "../../i18n";
 import {
   autoStartLiveTurnConvoyPlans, buildConvoyCompletionSummaryPrompt,
-  buildConvoyConflictResolutionPrompt, cancelConvoyPlan, canDelegateSubagentsInSession,
+  buildConvoyConflictResolutionPrompt, cancelConvoyPlan, canDelegateSubagentsInSession, canRetryConvoyPlan,
   clearBoundInlineConvoyPlan, clearBoundInlineConvoyPlanIfMatches, clearInlineConvoyCreateError,
   clearInlineConvoyValidationError, clearManualConfirmForInlineCard,
   computeLegacySubtaskPlanCardKey, computeSubtaskPlanCardKey,
@@ -655,14 +655,7 @@ export default function InlineSubtaskPlanCard(props: {
 
   const liveGroups = createMemo(() => partitionConvoyTasksForMonitor(plan(), LARGE_PLAN_THRESHOLD));
 
-  const canRetry = createMemo(() => {
-    const current = plan();
-    if (!current || !isConvoyPlanTerminal(current.status)) return false;
-    return (
-      current.tasks.every((task) => task.status !== "running") &&
-      current.tasks.some((task) => task.status !== "succeeded")
-    );
-  });
+  const canRetry = createMemo(() => canRetryConvoyPlan(plan()));
 
   return (
     <div

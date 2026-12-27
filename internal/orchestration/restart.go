@@ -10,6 +10,12 @@ const maxConvoyRestartRecoveries = 2
 
 var convoyRestartMaxAge = 30 * time.Minute
 
+// IsolatedTaskValidator prevents reuse of sessions that lost their worktree
+// between a plan checkpoint and the next process start.
+type IsolatedTaskValidator interface {
+	ValidateIsolatedTask(sessionID, directory string) error
+}
+
 // ResumableSessions is an optional extension implemented by session backends
 // that can attach to or resume an interrupted conversation turn across a Hoxi
 // restart without discarding work already saved in its isolated worktree.
@@ -124,11 +130,36 @@ func (s *Service) PrepareForRestart() {
 	if s == nil {
 		return
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	s.prepareForRestart(ctx)
+}
+
+func (s *Service) prepareForRestart(ctx context.Context) {
+	// Wait for acceptance, not for the parent turn. Recheck all plans with mu
+	// held so another dispatch cannot start between the drain and checkpoint.
+	for {
+		s.lockPlanUpdates("")
+		var pending <-chan struct{}
+		for _, run := range s.plans {
+			if run != nil && run.plan.FinalizeStatus == FinalizePending && run.dispatchDone != nil {
+				pending = run.dispatchDone
+				break
+			}
+		}
+		if pending == nil || ctx.Err() != nil {
+			break
+		}
+		s.mu.Unlock()
+		select {
+		case <-pending:
+		case <-ctx.Done():
+		}
+	}
 	now := time.Now().UnixMilli()
 	var snaps []planSnapshot
 	var cancels []context.CancelFunc
 
-	s.lockPlanUpdates("")
 	for _, run := range s.plans {
 		if run == nil {
 			continue
@@ -148,6 +179,14 @@ func (s *Service) PrepareForRestart() {
 		run.epoch++
 		run.plan.Epoch = run.epoch
 		run.plan.RestartPending = true
+		if pendingFinalize && run.dispatchDone != nil {
+			// An unacknowledged request may already have taken effect. Never
+			// automatically replay it if shutdown cannot wait for its receipt.
+			run.finishDispatchLocked()
+			run.plan.RestartPending = false
+			run.plan.FinalizeStatus = FinalizeFailed
+			run.plan.FinalizeError = "parent dispatch outcome unknown at restart; check the parent session before retrying"
+		}
 		run.plan.UpdatedAt = now
 		snaps = append(snaps, snapshotLocked(run))
 		if run.cancel != nil {

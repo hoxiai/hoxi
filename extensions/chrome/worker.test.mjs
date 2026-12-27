@@ -348,7 +348,28 @@ test("worker supports persistent linkToken reconnect, per-tab state isolation, t
     assert.equal((await action({ action: "diagnostics" })).result.diagnostics[0].message, "tab11-only-error");
 
     // Create a new tab via tab_new, then close the active tab 12 -> must activate fallback tab 10 and refresh mainFrame.
-    const created = await action({ action: "tab_new", url: "https://example.com/new", agentActivity: true });
+    const initialURLs = [], navigations = [];
+    const sendBeforeWait = chrome.debugger.sendCommand;
+    chrome.tabs.create = async ({ url }) => { initialURLs.push(url); return { id: 12, url }; };
+    chrome.debugger.sendCommand = async (target, method, params) => {
+      if (method !== "Page.navigate") return sendBeforeWait(target, method, params);
+      assert.ok(attached.has(target.tabId));
+      navigations.push([target.tabId, params.url]);
+      return { frameId: "frame-12" };
+    };
+    const count = socket.sent.length;
+    socket.onmessage({ data: JSON.stringify({ action: "tab_new", url: "https://example.com/new", waitUntil: "load", agentActivity: true }) });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(initialURLs, ["about:blank"]);
+    assert.deepEqual(navigations, [[12, "https://example.com/new"]]);
+    assert.equal(socket.sent.length, count, "must not reply before the new tab loads");
+    onEvent({ tabId: 12 }, "Network.requestWillBeSent", { requestId: "doc12", frameId: "frame-12", type: "Document", request: { url: "https://example.com/new" } });
+    onEvent({ tabId: 12 }, "Network.loadingFinished", { requestId: "doc12" });
+    onEvent({ tabId: 12 }, "Page.loadEventFired", {});
+    for (let i = 0; i < 100 && socket.sent.length === count; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(socket.sent.length, count + 1);
+    const created = socket.sent.at(-1);
+    chrome.debugger.sendCommand = sendBeforeWait;
     assert.deepEqual([...badges], [[12, "AI"]]);
     assert.equal(created.result.tabID, "12");
     assert.equal(created.result.tabs.length, 3);

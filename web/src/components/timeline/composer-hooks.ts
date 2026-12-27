@@ -142,17 +142,18 @@ export function createComposerSandbox(sending: Accessor<boolean>) {
       setSwitching(false);
     }
   };
-  const captureIsolation = () => {
-    if (!isolatedDraft()) return;
+  const captureDraft = () => {
+    if (sessionID()) return;
     const current = generation;
     const ownsDraft = () => generation === current && !sessionID();
     return {
+      isolated: isolatedDraft(),
       ownsDraft,
       stage: (id: string) => { if (ownsDraft()) stagedID = id; },
       accepted: () => { if (generation === current) resetDraft(); },
     };
   };
-  return { mode, switching, disabled, toggle, captureIsolation, isolatedDraft };
+  return { mode, switching, disabled, toggle, captureDraft, isolatedDraft };
 }
 
 export const MAX_ATTACHMENTS = 6;

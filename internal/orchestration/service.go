@@ -93,8 +93,9 @@ type planRun struct {
 	seq uint64
 	// Non-nil while admitting an append/retry. Readers see the last committed plan.
 	commitDone chan struct{}
-	// A wrap-up being submitted outside mu cannot be superseded by reopening.
-	dispatchEpoch int64
+	// A wrap-up being submitted outside mu must settle before a restart
+	// checkpoint can decide whether to dispatch or track it.
+	dispatchDone chan struct{}
 	// merging guards manual and automatic worktree merges for this plan.
 	merging    bool
 	mergeToken uint64
@@ -186,7 +187,10 @@ func (s *Service) Create(request PlanRequest) (Plan, error) {
 	autoFinalize, autoMerge := resolveAutoFinalize(request, isolated)
 	var baseCommits map[string]string
 	if isolated {
-		baseCommits = s.resolveBaseCommits(request.TargetWorkspaceDirs(), nil)
+		baseCommits, err = s.resolveBaseCommits(request.TargetWorkspaceDirs(), nil)
+		if err != nil {
+			return Plan{}, err
+		}
 	}
 	plan := Plan{
 		Isolated:        isolated,
@@ -357,33 +361,36 @@ func (s *Service) Cancel(id string) (Plan, error) {
 	return plan, nil
 }
 
+func checkRetryableLocked(run *planRun) error {
+	if run == nil {
+		return ErrPlanNotFound
+	}
+	if !terminal(run.plan.Status) || run.plan.finalizing() {
+		return ErrPlanActive
+	}
+	if run.merging {
+		return ErrPlanMergeInProgress
+	}
+	if run.plan.Status == StatusSucceeded {
+		return ErrPlanAlreadySucceeded
+	}
+	for _, task := range run.plan.Tasks {
+		if task.Status == StatusRunning {
+			return ErrPlanStopping
+		}
+	}
+	return nil
+}
+
 // Retry restarts a terminal plan's unfinished tasks. Tasks that already
 // succeeded keep their sessions and results; failed, blocked and cancelled
 // tasks run again with fresh sessions, in dependency order.
 func (s *Service) Retry(id string) (Plan, error) {
 	s.mu.Lock()
 	run := s.plans[id]
-	if run == nil {
+	if err := checkRetryableLocked(run); err != nil {
 		s.mu.Unlock()
-		return Plan{}, ErrPlanNotFound
-	}
-	if !terminal(run.plan.Status) {
-		s.mu.Unlock()
-		return Plan{}, ErrPlanActive
-	}
-	if run.merging {
-		s.mu.Unlock()
-		return Plan{}, ErrPlanMergeInProgress
-	}
-	if run.plan.Status == StatusSucceeded {
-		s.mu.Unlock()
-		return Plan{}, ErrPlanAlreadySucceeded
-	}
-	for _, task := range run.plan.Tasks {
-		if task.Status == StatusRunning {
-			s.mu.Unlock()
-			return Plan{}, ErrPlanStopping
-		}
+		return Plan{}, err
 	}
 	probeReq := PlanRequest{
 		Directory:       run.plan.Directory,
@@ -418,32 +425,22 @@ func (s *Service) Retry(id string) (Plan, error) {
 				preserved[root] = commit
 			}
 		}
-		retryBaseCommits = s.resolveBaseCommits(allRoots, preserved)
+		var err error
+		retryBaseCommits, err = s.resolveBaseCommits(allRoots, preserved)
+		if err != nil {
+			return Plan{}, err
+		}
 	}
 
 	s.lockPlanUpdates(id)
 	run = s.plans[id]
-	if run == nil {
+	if err := checkRetryableLocked(run); err != nil {
 		s.mu.Unlock()
-		return Plan{}, ErrPlanNotFound
+		return Plan{}, err
 	}
-	if !terminal(run.plan.Status) {
+	if run.epoch != retryProbePlan.Epoch {
 		s.mu.Unlock()
 		return Plan{}, ErrPlanActive
-	}
-	if run.merging {
-		s.mu.Unlock()
-		return Plan{}, ErrPlanMergeInProgress
-	}
-	if run.plan.Status == StatusSucceeded {
-		s.mu.Unlock()
-		return Plan{}, ErrPlanAlreadySucceeded
-	}
-	for _, task := range run.plan.Tasks {
-		if task.Status == StatusRunning {
-			s.mu.Unlock()
-			return Plan{}, ErrPlanStopping
-		}
 	}
 	plan := clonePlan(run.plan)
 	plan.Concurrency = cappedConcurrency
@@ -649,12 +646,22 @@ func (s *Service) executeTask(ctx context.Context, planID string, index int, spe
 		s.completeTask(planID, epoch, taskID, sessionID, "", ctx.Err())
 		return
 	}
+	if isolated && isResume {
+		if validator, ok := s.sessions.(IsolatedTaskValidator); ok {
+			if err := validator.ValidateIsolatedTask(sessionID, taskRoot); err != nil {
+				s.completeTask(planID, epoch, taskID, sessionID, "", err)
+				return
+			}
+		}
+	}
 	if isolated && len(prerequisites) > 0 && !alreadyMerged {
 		if err := s.sessions.Merge(sessionID, prerequisites); err != nil {
-			if !isResume && strings.TrimSpace(sessionID) != "" {
+			// Cleanup switches the session back to local mode. Never do it while
+			// a restart checkpoint can still resume this task as isolated.
+			saved := s.completeTask(planID, epoch, taskID, sessionID, "", fmt.Errorf("could not combine prerequisite changes: %w", err))
+			if saved && !isResume {
 				s.cleanupCleanTaskWorktree(sessionID)
 			}
-			s.completeTask(planID, epoch, taskID, sessionID, "", fmt.Errorf("could not combine prerequisite changes: %w", err))
 			return
 		}
 		s.lockPlanUpdates(planID)
@@ -677,12 +684,12 @@ func (s *Service) executeTask(ctx context.Context, planID string, index int, spe
 	s.completeTask(planID, epoch, taskID, sessionID, clip(summary, 2000), err)
 }
 
-func (s *Service) completeTask(planID string, epoch int64, taskID, sessionID, summary string, err error) {
+func (s *Service) completeTask(planID string, epoch int64, taskID, sessionID, summary string, err error) bool {
 	s.lockPlanUpdates(planID)
 	run := s.plans[planID]
 	if run == nil || run.epoch != epoch {
 		s.mu.Unlock()
-		return
+		return false
 	}
 	for i := range run.plan.Tasks {
 		task := &run.plan.Tasks[i]
@@ -709,7 +716,7 @@ func (s *Service) completeTask(planID string, epoch int64, taskID, sessionID, su
 	run.plan.UpdatedAt = time.Now().UnixMilli()
 	snap := snapshotLocked(run)
 	s.mu.Unlock()
-	_ = s.persistAndNotify(snap)
+	return s.persistAndNotify(snap) == nil
 }
 
 func (s *Service) finishLocked(planID string, epoch int64) (planSnapshot, bool) {

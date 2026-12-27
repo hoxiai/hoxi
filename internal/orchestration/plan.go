@@ -155,14 +155,14 @@ func cloneBaseCommits(src map[string]string) map[string]string {
 	return out
 }
 
-func (s *Service) resolveBaseCommits(dirs []string, existing map[string]string) map[string]string {
+func (s *Service) resolveBaseCommits(dirs []string, existing map[string]string) (map[string]string, error) {
 	out := cloneBaseCommits(existing)
 	if s == nil || s.sessions == nil {
-		return out
+		return out, nil
 	}
 	resolver, ok := s.sessions.(BaseCommitResolver)
 	if !ok {
-		return out
+		return out, nil
 	}
 	for _, dir := range dirs {
 		clean := strings.TrimSpace(dir)
@@ -172,14 +172,16 @@ func (s *Service) resolveBaseCommits(dirs []string, existing map[string]string) 
 		if existingBaseCommit(out, clean) != "" {
 			continue
 		}
-		if commit := strings.TrimSpace(resolver.ResolveBaseCommit(clean)); commit != "" {
-			if out == nil {
-				out = make(map[string]string)
-			}
-			out[clean] = commit
+		commit := strings.TrimSpace(resolver.ResolveBaseCommit(clean))
+		if commit == "" {
+			return nil, fmt.Errorf("cannot pin base commit for isolated workspace %q", clean)
 		}
+		if out == nil {
+			out = make(map[string]string)
+		}
+		out[clean] = commit
 	}
-	return out
+	return out, nil
 }
 
 func existingBaseCommit(baseCommits map[string]string, dir string) string {

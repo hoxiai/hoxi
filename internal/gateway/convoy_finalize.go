@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 
@@ -14,6 +15,32 @@ import (
 
 func (c convoySessions) ResolveBaseCommit(directory string) string {
 	return worktree.HeadCommit(directory)
+}
+
+func (c convoySessions) ValidateIsolatedTask(sessionID, directory string) error {
+	rec, ok := c.runner.Store().Meta(sessionID)
+	if !ok {
+		return errors.New("convoy session not found: " + sessionID)
+	}
+	_, err := isolatedTaskWorktree(rec, directory)
+	return err
+}
+
+// Validate and use the same session snapshot. Cleanup can switch WorktreePath
+// back to the project root, which must never become a task's merge source.
+func isolatedTaskWorktree(rec runner.SessionRecord, directory string) (string, error) {
+	if rec.SandboxModeValue() != "worktree" {
+		return "", errors.New("isolated task no longer owns its worktree")
+	}
+	root, err := filepath.EvalSymlinks(rec.ProjectDir)
+	if err != nil || !sameCanonPath(root, directory) {
+		return "", errors.New("isolated task project directory changed")
+	}
+	wt, err := filepath.EvalSymlinks(rec.WorktreePath)
+	if err != nil || !sameCanonPath(hoxipaths.ProjectRootForWorktree(wt), root) || filepath.Base(wt) != rec.ID || !worktree.HasCommittedHead(wt) {
+		return "", errors.New("invalid isolated task worktree directory")
+	}
+	return wt, runner.ValidateWorktreeDir(wt, root)
 }
 
 func (c convoySessions) WaitIdle(ctx context.Context, sessionID string) error {
@@ -167,24 +194,30 @@ func (c convoySessions) Merge(targetSessionID string, sourceSessionIDs []string)
 	}
 
 	for _, id := range sourceSessionIDs {
-		rec, ok := c.runner.Store().Get(id)
+		rec, ok := c.runner.Store().Meta(id)
 		if !ok {
 			return errors.New("convoy session not found: " + id)
 		}
 		srcRoot := sessionProjectRoot(rec)
 		srcKey := canonPathKey(srcRoot)
-		if srcKey == targetRootKey {
-			addSource(srcKey, target.WorktreePath, rec.WorktreePath)
-			continue
-		}
-		extraDst, authorized := authorizedExtraRoots[srcKey]
-		if !authorized {
+		dst := target.WorktreePath
+		if srcKey != targetRootKey {
 			if ungrantedIsolatedExtraRoots[srcKey] {
 				return errors.New("cannot merge additional workspace folder into isolated worktree session without write access: " + id)
 			}
-			return errors.New("convoy session belongs to a different project: " + id)
+			dst = authorizedExtraRoots[srcKey]
+			if dst == "" {
+				return errors.New("convoy session belongs to a different project: " + id)
+			}
 		}
-		addSource(srcKey, extraDst, rec.WorktreePath)
+		src, err := isolatedTaskWorktree(rec, srcRoot)
+		if err != nil {
+			return fmt.Errorf("cannot merge session %s: %w", id, err)
+		}
+		if rec.ID == target.ID || sameCanonPath(src, dst) {
+			return errors.New("cannot merge a worktree into itself: " + id)
+		}
+		addSource(srcKey, dst, src)
 	}
 	if len(groupOrder) == 0 {
 		return nil

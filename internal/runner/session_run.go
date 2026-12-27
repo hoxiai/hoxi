@@ -128,13 +128,17 @@ func (s *Service) WaitTurnOutcome(ctx context.Context, sessionID, userMsgID stri
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
+	outcome := func() (string, error) {
+		id, _, _ := s.trackedUserMessage(sessionID, userMsgID)
+		return s.turnOutcome(sessionID, id)
+	}
 	if userMsgID != "" {
-		found, hasLater := s.hasSubsequentUserTurn(sessionID, userMsgID)
+		id, found, hasLater := s.trackedUserMessage(sessionID, userMsgID)
 		if !found {
 			return "", ErrSessionNotFound
 		}
 		if hasLater {
-			return s.turnOutcome(sessionID, userMsgID)
+			return s.turnOutcome(sessionID, id)
 		}
 	}
 	s.mu.Lock()
@@ -156,7 +160,7 @@ func (s *Service) WaitTurnOutcome(ctx context.Context, sessionID, userMsgID stri
 				return s.lastTurnOutcome(sessionID)
 			}
 			if ap.wasAborted() && ap.stall.abortError() == nil {
-				out, err := s.turnOutcome(sessionID, userMsgID)
+				out, err := outcome()
 				if err != nil {
 					return out, err
 				}
@@ -165,31 +169,55 @@ func (s *Service) WaitTurnOutcome(ctx context.Context, sessionID, userMsgID stri
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}
-		return s.turnOutcome(sessionID, userMsgID)
+		return outcome()
 	}
 	if err := s.WaitSessionIdle(ctx, sessionID); err != nil {
 		return "", err
 	}
-	return s.turnOutcome(sessionID, userMsgID)
+	return outcome()
 }
 
-func (s *Service) hasSubsequentUserTurn(sessionID, userMsgID string) (found bool, hasLater bool) {
+// A native step-boundary append moves the reply to the last consumed input.
+// A late append after a completed answer starts a separate turn, as does an
+// ordinary user prompt. Never attribute those replies to the tracked request.
+func (s *Service) trackedUserMessage(sessionID, userMsgID string) (id string, found bool, hasLater bool) {
+	id = userMsgID
+	if id == "" {
+		return id, true, false
+	}
 	found = s.store.VisitTurns(sessionID, func(rec SessionRecord) {
-		seenTarget := false
+		seenTarget, settled := false, false
 		for _, turn := range rec.Turns {
-			if turn.Info.Role != "user" {
+			info := turn.Info
+			if !seenTarget {
+				seenTarget = info.Role == "user" && info.ID == userMsgID
 				continue
 			}
-			if seenTarget {
-				hasLater = true
-				return
+			if info.Role == "assistant" {
+				switch info.Finish {
+				case "", "tool-calls", "tool_calls", "tool_use":
+					settled = info.Error != nil || (info.Finish == "" && info.Time.Completed > 0)
+				default:
+					settled = true
+				}
 			}
-			if turn.Info.ID == userMsgID {
-				seenTarget = true
+			if info.Role != "user" {
+				continue
 			}
+			if !settled && info.SteerMode == SteerModeAppend {
+				switch info.SteerDelivery {
+				case steerDeliveryPending:
+					continue // wait for the active process, then resolve again
+				case steerConsumed:
+					id = info.ID
+					continue
+				}
+			}
+			hasLater = true
+			return
 		}
 	})
-	return found, hasLater
+	return id, found, hasLater
 }
 
 // RunPromptAndWait submits one turn to a Hoxi conversation and blocks until the

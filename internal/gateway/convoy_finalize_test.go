@@ -244,6 +244,56 @@ func TestConvoyParentWrapUpFailureRecordsFinalizeTurnFailed(t *testing.T) {
 	t.Fatalf("expected FinalizeTurnFailed, got %+v", cur)
 }
 
+func TestConvoyRestartRejectsCleanedTask(t *testing.T) {
+	repo := t.TempDir()
+	convoyTestGit(t, repo, "init", "-q", "-b", "main")
+	convoyTestGit(t, repo, "commit", "--allow-empty", "-qm", "base")
+	svc := runner.NewService(repo, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+	t.Cleanup(svc.CloseAll)
+	backend := convoySessions{runner: svc}
+	id, err := backend.Create(context.Background(), orchestration.SessionRequest{Directory: repo, Isolated: true, Provider: "native"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.ValidateIsolatedTask(id, dir); err != nil {
+		t.Fatal(err)
+	}
+	if backend.ValidateIsolatedTask(id, t.TempDir()) == nil {
+		t.Fatal("accepted a different project")
+	}
+	if err := backend.CleanupWorktrees([]string{id}); err != nil {
+		t.Fatal(err)
+	}
+	if backend.ValidateIsolatedTask(id, dir) == nil {
+		t.Fatal("accepted a cleaned task as isolated")
+	}
+	for _, isolated := range []bool{true, false} {
+		target, err := backend.Create(context.Background(), orchestration.SessionRequest{Directory: dir, Isolated: isolated, Provider: "native"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "private.txt"), []byte("main only"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := backend.Merge(target, []string{id}); err == nil || !strings.Contains(err.Error(), "worktree") {
+			t.Errorf("accepted cleaned merge source (isolated target=%v): %v", isolated, err)
+		}
+		if isolated {
+			rec, _ := svc.Store().Meta(target)
+			if _, err := os.Stat(filepath.Join(rec.WorktreePath, "private.txt")); !os.IsNotExist(err) {
+				t.Error("main workspace edits leaked into the dependent task")
+			}
+			if err := backend.Merge(target, []string{target}); err == nil {
+				t.Error("accepted a worktree as its own merge source")
+			}
+		}
+	}
+}
+
 func TestConvoyCreateSessionRejectsInvalidBaseCommit(t *testing.T) {
 	repo := t.TempDir()
 	convoyTestGit(t, repo, "init", "-q", "-b", "main")

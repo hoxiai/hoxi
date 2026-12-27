@@ -1,5 +1,6 @@
 // web/src/i18n/locales/zh-CN/timeline-subtasks.ts
 export const timelineSubtasks = {
+  subtaskDependencyUnavailable: "原计划无法追加有依赖的子任务，请检查前置任务后重试",
   inlineSubtasksFinalizingBadge: "正在汇回主对话收口…",
   inlineSubtasksFinalizedBadge: "已自动汇回主对话",
   inlineSubtasksHandlingBadge: "主任务收口中…",

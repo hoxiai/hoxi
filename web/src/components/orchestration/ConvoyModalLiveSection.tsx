@@ -24,6 +24,8 @@ import {
   formatConvoyElapsed,
   formatConvoyScopeSummary,
   formatConvoyTaskTitle,
+  canMergeConvoyPlan,
+  isConvoyPlanSettled,
   isConvoyPlanAppendable,
   isConvoyPlanTerminal,
   resolveSessionDelegatedAgent,
@@ -198,9 +200,7 @@ export function ConvoyModalLiveSection(props: {
         <div class="ml-auto flex items-center gap-2">
           <Show
             when={
-              props.plan.status === "succeeded" &&
-              props.plan.isolated &&
-              (props.plan.mergedAt || (props.plan.finalizeStatus !== "pending" && props.targetSessionID))
+              props.plan.mergedAt || (canMergeConvoyPlan(props.plan) && props.targetSessionID)
             }
           >
             <Show
@@ -227,10 +227,7 @@ export function ConvoyModalLiveSection(props: {
           </Show>
           <Show
             when={
-              isConvoyPlanTerminal(props.plan.status) &&
-              props.plan.finalizeStatus !== "pending" &&
-              props.plan.finalizeTurnStatus !== "running" &&
-              props.targetSessionID
+              isConvoyPlanSettled(props.plan) && props.targetSessionID
             }
           >
             <button

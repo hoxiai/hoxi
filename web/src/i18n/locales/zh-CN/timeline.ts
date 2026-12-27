@@ -87,6 +87,7 @@ export const timeline: TimelineI18n = {
   goalInvalidMax: "--max 须为 1 至 {max} 的整数，且后面需要跟目标描述",
   goalCommandUsage: "用法：/goal [--max N] <目标> · /goal pause · /goal resume · /goal clear",
   goalRequiresSession: "请先打开一个会话再设置目标",
+  commandAttachmentsUnsupported: "此命令不支持附件，请移除附件或改用普通消息发送",
   inputPlaceholder:
     "提问或描述任务（Enter 发送，Shift+Enter 换行）",
   selectFolder: "选择文件夹",

@@ -10,7 +10,7 @@ import { t } from "../i18n";
 import { hoxiAPI } from "../services/api";
 import { appSettings, setAppSettings } from "../store/settings";
 import {
-  forgetSessionDiffReview, runIndependentDiffReview,
+  dispatchSessionPrompt, forgetSessionDiffReview, runIndependentDiffReview,
   setSurfaceMode, setWorkspace, setWorktreeVerifyState, startNewThreadDraft, toggleDiffFilesBatch, workspace, type MessageTurn,
 } from "../store/workspace";
 import { assertDeepEqual, assertEqual, assertTrue } from "./test-harness";
@@ -110,6 +110,33 @@ async function checkDraftIsolation(results: string[]) {
     assertDeepEqual(sends, [isolated, isolated, isolated]);
     assertTrue(!byText(t("tasks.draftUseShared")));
     results.push("late worktree provisioning cannot activate over or erase a newer draft in the same directory");
+    const originalFetch = window.fetch;
+    const originalStage = hoxiAPI.stageWorkspaceFile;
+    const url = `/api/hoxi/file/content?path=inputs%2Fclip.wav&directory=${encodeURIComponent(dir)}&raw=1`;
+    const attachments = [{ type: "file" as const, filename: "clip.wav", mime: "audio/wav", url }];
+    const nextURL = url.replace(encodeURIComponent(dir), encodeURIComponent(isolated));
+    try {
+      window.fetch = async (input) => String(input).includes("/api/hoxi/file/content?")
+        ? new Response("clip", { headers: { "Content-Type": "audio/wav" } }) : new Response("{}");
+      let sentURL = "";
+      hoxiAPI.createSession = async () => ({ ...peer, id: "ses_media", directory: isolated, managed: true, runtime: "native", sandboxMode: "worktree" });
+      hoxiAPI.sendPromptAsync = async (_, __, opts) => { sentURL = opts?.attachments?.[0].url ?? ""; };
+      hoxiAPI.stageWorkspaceFile = async (target, file) => {
+        assertEqual(target, isolated); assertEqual(await file.text(), "clip");
+        return { ok: true, path: "inputs/clip.wav", url: nextURL };
+      };
+      await dispatchSessionPrompt("Transcribe", null, { directory: dir, attachments, draftOrigin: { isolated: true, ownsDraft: () => !workspace.activeSessionID } });
+      assertEqual(sentURL, nextURL); assertEqual(attachments[0].url, url);
+      startNewThreadDraft(); sentURL = "";
+      hoxiAPI.createSession = async () => ({ ...peer, id: "ses_bad_media", directory: isolated, managed: true, runtime: "native", sandboxMode: "worktree" });
+      hoxiAPI.stageWorkspaceFile = async () => ({ ok: false, error: "cannot stage" });
+      let rejected = false;
+      try { await dispatchSessionPrompt("Transcribe", null, { directory: dir, attachments, draftOrigin: { isolated: true, ownsDraft: () => true } }); }
+      catch (e) { rejected = e instanceof Error && e.message === "cannot stage"; }
+      assertTrue(rejected && !sentURL && deleted.includes("ses_bad_media"));
+      assertEqual(workspace.activeSessionID, null);
+      results.push("isolated inputs are re-staged before send; failure preserves the source and prevents dispatch");
+    } finally { window.fetch = originalFetch; hoxiAPI.stageWorkspaceFile = originalStage; }
   } finally { dispose(); host.remove(); }
 }
 

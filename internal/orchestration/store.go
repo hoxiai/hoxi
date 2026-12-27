@@ -133,8 +133,7 @@ func (s *Service) pruneLocked(directory string) []string {
 		if run.plan.Directory == directory &&
 			terminal(run.plan.Status) &&
 			run.commitDone == nil &&
-			run.plan.FinalizeStatus != FinalizePending &&
-			run.plan.FinalizeTurnStatus != FinalizeTurnRunning {
+			!run.plan.finalizing() {
 			finished = append(finished, run)
 		}
 	}

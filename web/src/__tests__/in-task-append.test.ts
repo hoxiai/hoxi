@@ -144,6 +144,8 @@ describe("In-task non-interrupting task append & dynamic Convoy reuse", () => {
       })
     );
     assertEqual(findAppendableSessionConvoyPlan(sid, "/repo")?.id, "plan_live_42");
+    assertEqual(findAppendableSessionConvoyPlan(sid, `/repo/.hoxi/worktrees/${sid}`)?.id, "plan_live_42");
+    assertEqual(findAppendableSessionConvoyPlan(sid, `/other/.hoxi/worktrees/${sid}`), undefined);
 
     const originalFetch = globalThis.fetch;
     const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
@@ -191,7 +193,7 @@ describe("In-task non-interrupting task append & dynamic Convoy reuse", () => {
     }) as typeof fetch;
 
     try {
-      const appended = await spawnBackgroundSubtask("add unit tests", sid, "/repo", null, {
+      const appended = await spawnBackgroundSubtask("add unit tests", sid, `/repo/.hoxi/worktrees/${sid}`, null, {
         dependsOn: ["subtask-1"],
       });
       assertEqual(appended.id, "plan_live_42");
@@ -207,6 +209,10 @@ describe("In-task non-interrupting task append & dynamic Convoy reuse", () => {
 
       // On 409 Conflict (e.g. plan settled or nested repo isolation mismatch), fall back to create.
       failAppendWith409 = true;
+      let refused = false;
+      try { await spawnBackgroundSubtask("verify", sid, "/repo", null, { dependsOn: ["subtask-1"] }); }
+      catch { refused = true; }
+      assertTrue(refused && requests.every((r) => r.url.endsWith("/tasks")), "never drop a dependency to start a new plan");
       const fallback = await spawnBackgroundSubtask("nested repo task", sid, "/repo");
       assertEqual(fallback.id, "plan_fresh_fallback");
       assertTrue(

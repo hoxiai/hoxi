@@ -1,5 +1,6 @@
 // web/src/store/orchestration.ts
 import { createSignal } from "solid-js";
+import { t } from "../i18n";
 import { httpErrorStatus } from "../services/http";
 import {
   appendConvoyPlanTasks as apiAppendConvoyPlanTasks,
@@ -34,6 +35,7 @@ import { isOrchestratorModel, peekOrchestratorConcreteModel } from "./orchestrat
 import { removeQueuedPrompt, restoreQueuedPromptAt } from "./prompt-queue";
 import { resolveSessionModelForConvoy } from "./session-ai";
 import { isSessionDeleted, sessionDirectory } from "./session-query";
+import { stripWorktreePath } from "./workspace-folders";
 import { workspace, type QueuedPromptItem } from "./workspace-state";
 
 export type {
@@ -258,6 +260,15 @@ export function isConvoyPlanSettled(
   return terminal && plan.finalizeStatus !== "pending" && plan.finalizeTurnStatus !== "running";
 }
 
+export function canRetryConvoyPlan(plan?: ConvoyPlan | null): boolean {
+  return Boolean(plan && isConvoyPlanSettled(plan) && plan.status !== "succeeded" &&
+    plan.tasks.every((task) => task.status !== "running") && plan.tasks.some((task) => task.status !== "succeeded"));
+}
+
+export function canMergeConvoyPlan(plan?: ConvoyPlan | null): boolean {
+  return Boolean(plan && plan.isolated && plan.status === "succeeded" && !plan.mergedAt && isConvoyPlanSettled(plan));
+}
+
 export function handleOrchestrationUpdatedEvent(payload?: { planID?: string; parentSessionID?: string }): void {
   const id = (payload?.planID || "").trim();
   if (!id) return;
@@ -390,7 +401,8 @@ export function isConvoyPlanAppendable(plan: Pick<ConvoyPlan, "status" | "finali
 }
 
 function normalizeCompareDir(dir?: string | null): string {
-  return (dir || "").trim().replace(/[\\/]+$/, "").toLowerCase();
+  const root = stripWorktreePath(dir);
+  return /^[a-z]:/i.test(root) || root.startsWith("//") ? root.toLowerCase() : root;
 }
 
 export function findAppendableSessionConvoyPlan(
@@ -403,7 +415,7 @@ export function findAppendableSessionConvoyPlan(
   const candidates = getSessionSpawnedConvoyPlans(sid);
   return candidates.find((plan) => {
     if (!isConvoyPlanAppendable(plan)) return false;
-    if (wantDir && plan.directory && normalizeCompareDir(plan.directory) !== wantDir) return false;
+    if (wantDir && normalizeCompareDir(plan.directory) !== wantDir) return false;
     return true;
   });
 }
@@ -520,6 +532,8 @@ export async function spawnBackgroundSubtask(
     }
   }
 
+  // Dependencies belong to an existing DAG. A fallback plan cannot inherit them.
+  if (dependsOn.length) throw new Error(t("timeline.subtaskDependencyUnavailable"));
   const selected = resolveConvoyModelForSession(sid);
   const created = await apiCreateConvoyPlan({
     directory: dir,

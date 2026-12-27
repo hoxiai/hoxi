@@ -209,7 +209,11 @@ func (s *Service) AppendTasks(id string, req AppendTasksRequest) (Plan, error) {
 		if !s.canIsolatePlan(isoProbe) {
 			return Plan{}, ErrPlanIsolationIncompatible
 		}
-		appendBaseCommits = s.resolveBaseCommits(isoProbe.TargetWorkspaceDirs(), existingBaseCommits)
+		var err error
+		appendBaseCommits, err = s.resolveBaseCommits(isoProbe.TargetWorkspaceDirs(), existingBaseCommits)
+		if err != nil {
+			return Plan{}, err
+		}
 	}
 	cappedConcurrency := s.capConcurrency(probeReq, planIsolated)
 
@@ -309,7 +313,7 @@ func (s *Service) AppendTasks(id string, req AppendTasksRequest) (Plan, error) {
 // Service.mu on every return. No worker can observe a task before it is durable,
 // and a failed save never rolls back another writer's task/cancellation state.
 func (s *Service) commitPlanChangeLocked(run *planRun, plan Plan, reopen bool) (Plan, error) {
-	if s.closed || run.plan.RestartPending || (run.dispatchEpoch != 0 && run.dispatchEpoch == run.epoch) {
+	if s.closed || run.plan.RestartPending || run.dispatchDone != nil {
 		s.mu.Unlock()
 		return Plan{}, ErrPlanStopping
 	}

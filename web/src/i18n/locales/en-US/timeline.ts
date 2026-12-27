@@ -87,6 +87,7 @@ export const timeline = {
   goalInvalidMax: "Max continuations must be an integer between 1 and {max}, followed by the goal objective.",
   goalCommandUsage: "Usage: /goal [--max N] <objective> · /goal pause · /goal resume · /goal clear",
   goalRequiresSession: "Open a session before setting a goal.",
+  commandAttachmentsUnsupported: "This command does not accept attachments. Remove them or send a regular message.",
   inputPlaceholder:
     "Ask a question or describe a task (Enter to send, Shift+Enter for newline)",
   selectFolder: "Choose folder",

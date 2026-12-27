@@ -1,5 +1,6 @@
 // web/src/i18n/locales/en-US/timeline-subtasks.ts
 export const timelineSubtasks = {
+  subtaskDependencyUnavailable: "The original plan cannot accept this dependent task. Check its prerequisites before retrying.",
   inlineSubtasksFinalizingBadge: "Wrapping up in main chat…",
   inlineSubtasksFinalizedBadge: "Wrapped up in main chat",
   inlineSubtasksHandlingBadge: "Main task wrapping up…",

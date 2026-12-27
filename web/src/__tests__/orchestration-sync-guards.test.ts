@@ -10,6 +10,8 @@ import {
   bindInlineConvoyPlan,
   buildConvoyCompletionSummaryPrompt,
   buildConvoyConflictResolutionPrompt,
+  canMergeConvoyPlan,
+  canRetryConvoyPlan,
   clearBoundInlineConvoyPlan,
   clearInlineSubtaskCardDraft,
   clearSessionInterrupted,
@@ -645,6 +647,7 @@ describe("orchestration reload, cross-device sync, stale archive, and turn-scope
 
     const basePlan: ConvoyPlan = {
       id: "plan_turn_order",
+      baseCommits: { "/tmp/haodiaoyu": "abcdef123456" },
       parentSessionID: "ses_turn_order",
       title: "Declutter",
       directory: "/tmp/haodiaoyu",
@@ -668,12 +671,21 @@ describe("orchestration reload, cross-device sync, stale archive, and turn-scope
     };
     assertEqual(isMoreAdvancedConvoyPlan(completedPlan, basePlan), true, "completed wrap-up turn advances over running");
     assertEqual(isMoreAdvancedConvoyPlan(basePlan, completedPlan), false, "running wrap-up turn must not regress completed");
+    assertEqual(canRetryConvoyPlan(basePlan), false);
+    assertEqual(canRetryConvoyPlan(completedPlan), true);
+    assertEqual(canMergeConvoyPlan({ ...basePlan, status: "succeeded" }), false);
+    assertEqual(canMergeConvoyPlan({ ...completedPlan, status: "succeeded" }), true);
 
     const summaryPrompt = buildConvoyCompletionSummaryPrompt(basePlan);
     assertTrue(summaryPrompt.includes("git -C <worktree> diff"), "unmerged isolated summary prompt warns to diff-merge");
     assertTrue(summaryPrompt.includes("Never blindly copy"), "unmerged isolated summary prompt forbids blind file copy");
+    const refused = buildConvoyCompletionSummaryPrompt({ ...completedPlan, status: "succeeded", mergeError: "worktree missing" });
+    assertTrue(refused.includes("Do not manually integrate") && !refused.includes("diff <base>"));
 
     const conflictPrompt = buildConvoyConflictResolutionPrompt(basePlan, "merge conflict: FishingFooter.vue");
+    for (const prompt of [summaryPrompt, conflictPrompt]) {
+      assertTrue(prompt.includes("abcdef123456") && prompt.includes("diff <base> --") && prompt.includes("ls-files --others --exclude-standard"));
+    }
     assertTrue(conflictPrompt.includes("Never blindly overwrite"), "conflict prompt forbids overwriting newer workspace commits");
   });
 });

@@ -10,15 +10,19 @@ import { t } from "../i18n";
 import { setWorkspace, workspace, type MessageTurn } from "../store/workspace-state";
 import {
   clearLocalPromptHistory,
+  clearSessionGoal,
   clearSessionSideChat,
   closeSideChat,
   dispatchSessionPrompt,
   drainNextQueuedPrompt,
   enqueueSessionPrompt,
+  sessionGoal,
   setActiveAgent,
   setSessionPendingSteer,
   sideChatEntriesFor,
   sideChatOpen,
+  startNewThreadDraft,
+  submitSessionPrompt,
   submitSideChatQuestion,
   syncPendingQuestions,
 } from "../store/workspace";
@@ -195,6 +199,46 @@ async function testReferencedSend() {
     assertEqual(workspace.reviewCommentsBySession[sid].length, 1);
     assertEqual(workspace.reviewCommentsBySession[sid][0].id, "review_a_later", "only comments actually sent should be cleared");
   } finally { c.cleanup(); }
+}
+
+async function testDraftOwnership() {
+  const { sid, ref, reference } = fixture();
+  const request = deferred<MessageTurn[]>();
+  startNewThreadDraft();
+  setWorkspace("defaultAI", { model: { providerID: "probe", modelID: "mini" }, agent: "build", effort: "" });
+  hoxiAPI.getMessages = async (id) => id === ref ? request.promise : [];
+  let sends = 0;
+  hoxiAPI.sendPromptAsync = async () => { sends++; };
+  const c = composer();
+  try {
+    c.type(`Draft with @session:${ref}`); c.send(); await frame();
+    setWorkspace("activeSessionID", sid); await frame(); c.type("unrelated text");
+    request.resolve(reference); await frame(); await frame();
+    assertEqual(sends, 0);
+    assertEqual(workspace.queuedPromptsBySession[sid]?.length ?? 0, 0);
+    assertEqual(c.field().value, "unrelated text");
+  } finally { c.cleanup(); }
+}
+
+async function testCommandAttachmentDelivery() {
+  const { sid } = fixture();
+  const attachments = [{ type: "file" as const, filename: "note.txt", mime: "text/plain", url: "data:text/plain;base64,YQ==" }];
+  let received: string | undefined;
+  let refused = false;
+  try { await submitSessionPrompt("/subtask review", sid, { attachments }); }
+  catch (e) { refused = e instanceof Error && e.message === t("timeline.commandAttachmentsUnsupported"); }
+  assertTrue(refused, "cannot drop the attachment to spawn a task");
+  try {
+    hoxiAPI.sendPromptAsync = async () => { throw new Error("file rejected"); };
+    let rejected = false;
+    try { await submitSessionPrompt("/goal unsent", sid, { attachments }); }
+    catch (e) { rejected = e instanceof Error && e.message === "file rejected"; }
+    assertTrue(rejected && !sessionGoal(sid), "a rejected goal must not continue on the next idle event");
+    hoxiAPI.sendPromptAsync = async (_, __, opts) => { received = opts?.attachments?.[0].url; };
+    await submitSessionPrompt("/goal review", sid, { attachments });
+    assertEqual(received, attachments[0].url);
+    assertEqual(sessionGoal(sid)?.objective, "review");
+  } finally { clearSessionGoal(sid); }
 }
 
 async function testReferenceFailure() {
@@ -610,6 +654,8 @@ export async function runBrowserTest(): Promise<string[]> {
     ["failed sends restore the originating draft and error without touching another session", testInactiveFailure],
     ["a send that fails after unmount is restored on remount", testUnmountFailure],
     ["sending awaits context and keeps reviews bound to the originating session", testReferencedSend],
+    ["ordinary new drafts do not follow the active session during mention loading", testDraftOwnership],
+    ["goal carries the attachment and subtask refuses unsupported files", testCommandAttachmentDelivery],
     ["context failure prevents dispatch and immediate retry succeeds", testReferenceFailure],
     ["failed draft restoration preserves attachments and pasted blocks without duplicates", testDraftAttachments],
     ["a dispatched queued prompt replaces its bubble without blinking", testQueuedDispatchStaysVisible],

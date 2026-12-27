@@ -220,6 +220,11 @@ func TestNativeSteerAppendEndToEndWithoutInterruptingStep(t *testing.T) {
 	if !foundAppendTurn {
 		t.Fatal("expected persisted user turn with steerMode=append")
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if out, err := svc.WaitTurnOutcome(ctx, info.ID, rec.Turns[0].Info.ID); err != nil || out != "both tasks done" {
+		t.Fatalf("original turn lost its outcome after append: %q %v", out, err)
+	}
 }
 
 func TestNativeSteerAppendDoesNotAbortBusyCLISession(t *testing.T) {

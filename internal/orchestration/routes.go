@@ -132,8 +132,6 @@ func (s *Service) handlePlan(w http.ResponseWriter, r *http.Request) {
 				writeOrchestrationError(w, http.StatusNotFound, err.Error())
 			case errors.Is(err, ErrTargetSessionRequired), errors.Is(err, ErrTargetSessionMismatch):
 				writeOrchestrationError(w, http.StatusBadRequest, err.Error())
-			case errors.Is(err, ErrPlanNotSucceeded), errors.Is(err, ErrPlanNotIsolated):
-				writeOrchestrationError(w, http.StatusConflict, err.Error())
 			default:
 				writeOrchestrationError(w, http.StatusConflict, err.Error())
 			}

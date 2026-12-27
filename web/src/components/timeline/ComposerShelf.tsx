@@ -17,6 +17,8 @@ import {
 } from "lucide-solid";
 import {
   buildConvoyCompletionSummaryPrompt,
+  canMergeConvoyPlan,
+  canRetryConvoyPlan,
   clearReviewComments,
   collectCurrentTaskTurns,
   concurrentLocalPeerSessions,
@@ -446,11 +448,7 @@ export default function ComposerShelf(props: { sandbox?: ReturnType<typeof creat
                                 <div class="flex items-center gap-1 shrink-0">
                                   <Show
                                     when={
-                                      currentPlan().status === "succeeded" &&
-                                      currentPlan().isolated &&
-                                      !currentPlan().mergedAt &&
-                                      currentPlan().finalizeStatus !== "pending" &&
-                                      sessionID()
+                                      canMergeConvoyPlan(currentPlan()) && sessionID()
                                     }
                                   >
                                     <button
@@ -479,9 +477,7 @@ export default function ComposerShelf(props: { sandbox?: ReturnType<typeof creat
                                   />
                                   <Show
                                     when={
-                                      isConvoyPlanSettled(currentPlan()) &&
-                                      currentPlan().tasks.every((item) => item.status !== "running") &&
-                                      currentPlan().tasks.some((item) => item.status !== "succeeded")
+                                      canRetryConvoyPlan(currentPlan())
                                     }
                                   >
                                     <button

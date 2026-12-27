@@ -14,7 +14,7 @@ import {
   Workflow,
 } from "lucide-solid";
 import { t } from "../../i18n";
-import { isConvoyPlanTerminal, type ConvoyPlan, type ConvoyPlanCounts } from "../../store/workspace";
+import { canMergeConvoyPlan, isConvoyPlanSettled, isConvoyPlanTerminal, type ConvoyPlan, type ConvoyPlanCounts } from "../../store/workspace";
 import { ConvoyFinalizeBadge, convoyStatusColor, convoyStatusLabel } from "./inline-subtask-rows";
 
 export type InlinePlanRestoreState = "unbound" | "checking" | "awaiting-history" | "failed";
@@ -290,9 +290,7 @@ export function LiveSubtaskFooter(props: {
       <div class="flex items-center gap-1.5">
         <Show
           when={
-            props.plan.status === "succeeded" &&
-            props.plan.isolated &&
-            (props.plan.mergedAt || props.plan.finalizeStatus !== "pending") &&
+            (props.plan.mergedAt || canMergeConvoyPlan(props.plan)) &&
             props.hasSession
           }
         >
@@ -330,10 +328,7 @@ export function LiveSubtaskFooter(props: {
 
         <Show
           when={
-            isConvoyPlanTerminal(props.plan.status) &&
-            props.plan.finalizeStatus !== "pending" &&
-            props.plan.finalizeTurnStatus !== "running" &&
-            props.hasSession
+            isConvoyPlanSettled(props.plan) && props.hasSession
           }
         >
           <button

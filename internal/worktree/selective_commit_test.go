@@ -102,6 +102,124 @@ func TestCommitAndPushWorktreeFilesPreservesUnselectedAndPreStagedFiles(t *testi
 	}
 }
 
+func TestSelectiveCommitProtectsSelectedIndexVersion(t *testing.T) {
+	for _, file := range []string{"README.md", "new file.txt"} {
+		t.Run(file, func(t *testing.T) {
+			dir := initTempGitRepo(t)
+			mgr := NewManager(dir)
+			write := func(text string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			head := HeadCommit(dir)
+			write("staged only")
+			if _, err := runGit(dir, "add", "--", file); err != nil {
+				t.Fatal(err)
+			}
+			write("newer edit")
+			if _, err := mgr.CommitAndPushWorktreeFiles("__root__", "partial", false, []string{file}); err == nil || !strings.Contains(err.Error(), "staged") {
+				t.Fatalf("expected staged version refusal, got %v", err)
+			}
+			if staged, err := runGit(dir, "show", ":"+file); err != nil || staged != "staged only" || HeadCommit(dir) != head {
+				t.Fatalf("index or HEAD changed: %q %v", staged, err)
+			}
+			if contents, err := os.ReadFile(filepath.Join(dir, file)); err != nil || string(contents) != "newer edit" {
+				t.Fatalf("worktree changed: %q %v", contents, err)
+			}
+			write("staged only")
+			if _, err := mgr.CommitAndPushWorktreeFiles("__root__", "fully staged", false, []string{file}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestSelectiveCommitFirstCommitAndStagedDeletion(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := runGit(dir, "init", "-q"); err != nil {
+		t.Fatal(err)
+	}
+	configGitUser(dir)
+	file := filepath.Join(dir, "a.txt")
+	if err := os.WriteFile(file, []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(dir)
+	if _, err := mgr.CommitAndPushWorktreeFiles("__root__", "first", false, []string{"a.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if staged, err := runGit(dir, "show", ":a.txt"); err != nil || staged != "original" {
+		t.Fatalf("first commit index = %q, %v", staged, err)
+	}
+	head := HeadCommit(dir)
+	if _, err := runGit(dir, "rm", "--cached", "--", "a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("replacement"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.CommitAndPushWorktreeFiles("__root__", "replace", false, []string{"a.txt"}); err == nil || !strings.Contains(err.Error(), "staged") {
+		t.Fatalf("expected refusal for staged deletion, got %v", err)
+	}
+	if staged, err := runGit(dir, "ls-files", "--", "a.txt"); err != nil || staged != "" || HeadCommit(dir) != head {
+		t.Fatalf("staged deletion lost: %q, %v", staged, err)
+	}
+}
+
+func TestSelectiveCommitHonorsRealIndexLock(t *testing.T) {
+	dir := initTempGitRepo(t)
+	before := HeadCommit(dir)
+	lock := filepath.Join(dir, ".git", "index.lock")
+	if err := os.WriteFile(lock, []byte("other git writer"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("changed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := NewManager(dir).CommitAndPushWorktreeFiles("__root__", "locked", false, []string{"README.md"})
+	if err == nil || !strings.Contains(err.Error(), "index.lock") || res.Commit != "" || HeadCommit(dir) != before {
+		t.Fatalf("should refuse before publishing a commit: %+v, %v", res, err)
+	}
+	if data, err := os.ReadFile(lock); err != nil || string(data) != "other git writer" {
+		t.Fatalf("foreign lock changed: %q, %v", data, err)
+	}
+}
+
+func TestSelectiveCommitBlocksConcurrentStageDuringHook(t *testing.T) {
+	dir := initTempGitRepo(t)
+	hooks := t.TempDir()
+	if _, err := runGit(dir, "config", "core.hooksPath", hooks); err != nil {
+		t.Fatal(err)
+	}
+	// Match an IDE staging a newer edit through the real index during commit.
+	script := `#!/bin/sh
+echo newer > README.md
+unset GIT_INDEX_FILE
+if git add -- README.md; then exit 1; fi
+test -f .git/index.lock
+`
+	if err := os.WriteFile(filepath.Join(hooks, "pre-commit"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("selected\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewManager(dir).CommitAndPushWorktreeFiles("__root__", "selected", false, []string{"README.md"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := runGit(dir, "show", ":README.md"); err != nil || got != "selected" {
+		t.Fatalf("unexpected staged version: %q, %v", got, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "README.md")); err != nil || strings.TrimSpace(string(data)) != "newer" {
+		t.Fatalf("working copy edit not preserved: %q, %v", data, err)
+	}
+	if _, err := runGit(dir, "add", "--", "README.md"); err != nil {
+		t.Fatalf("lock leaked: %v", err)
+	}
+}
+
 func TestSelectiveCommitRejectsInvalidEmptyOrUnchangedPaths(t *testing.T) {
 	t.Parallel()
 	repoDir := initTempGitRepo(t)

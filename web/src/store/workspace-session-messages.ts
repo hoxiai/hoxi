@@ -74,8 +74,7 @@ export async function dispatchSessionPrompt(
     effort?: ReasoningEffort;
     fastMode?: boolean;
     directory?: string;
-    /** One-off isolation; the originating draft also owns activation after provisioning. */
-    isolatedDraft?: () => boolean;
+    draftOrigin?: { isolated: boolean; ownsDraft: () => boolean };
     attachments?: Array<{ type: "file"; mime: string; filename?: string; url: string }>;
     skillSelection?: import("../services/api").SkillSelection;
     imageOptions?: import("../services/api").PromptImageOptions;
@@ -98,7 +97,8 @@ export async function dispatchSessionPrompt(
 ): Promise<string> {
   let id = targetSessionID ?? workspace.activeSessionID;
   const isBrandNewSession = !id;
-  if (options?.isolatedDraft && (id || !options.isolatedDraft())) throw new Error(t("timeline.sessionUnavailable"));
+  const origin = options?.draftOrigin;
+  if (origin && (id || !origin.ownsDraft())) throw new Error(t("timeline.sessionUnavailable"));
   const requestedDir = normalizeFolderPath(options?.directory) || workspace.rootDir;
   if (id && isSessionDeleted(id)) throw new Error(t("timeline.sessionUnavailable"));
   if (id && hasPendingPrompt(id) && await recoverPendingPrompt(id)) {
@@ -120,7 +120,7 @@ export async function dispatchSessionPrompt(
     !options?.model && typeof agentDedicatedModelKey === "string" && agentDedicatedModelKey
       ? parseModelString(agentDedicatedModelKey)
       : null;
-  const attachments = options?.attachments ?? [];
+  const attachments = [...(options?.attachments ?? [])];
   const requiredModalities = detectRequiredAttachmentModalities(attachments);
   const hasImageAttachment = requiredModalities.includes("image");
   const turnIntent = evaluatePromptModalityIntent(promptText, {
@@ -353,10 +353,10 @@ export async function dispatchSessionPrompt(
       promptText || (effectiveSkill ? `/${effectiveSkill.name}` : t("timeline.imagePromptSessionTitle"))
     );
     id = await newIsolatedSession(isPlaceholderSessionTitle(fallbackTitle) ? undefined : fallbackTitle, {
-      directory: requestedDir,
-      ...(options?.isolatedDraft ? { isolated: true, shouldActivate: options.isolatedDraft } : {}),
+      directory: requestedDir, draftInputs: attachments,
+      isolated: origin?.isolated || undefined, shouldActivate: origin?.ownsDraft,
       onSessionCreated: (createdID) => {
-        if (isSessionDeleted(createdID) || (options?.isolatedDraft && !options.isolatedDraft())) return;
+        if (isSessionDeleted(createdID) || (origin && !origin.ownsDraft())) return;
         transferDraftComposerSkill(createdID, requestedDir);
         transferDraftComposerSubagent(createdID, requestedDir);
         stageOptimisticTurn(createdID);
@@ -367,7 +367,7 @@ export async function dispatchSessionPrompt(
   if (isSessionDeleted(id)) throw new Error(t("timeline.sessionUnavailable"));
   stageOptimisticTurn(id);
   initializeSessionAI(id, config);
-  if (isBrandNewSession && (!options?.isolatedDraft || workspace.activeSessionID === id)) {
+  if (isBrandNewSession && (!origin || workspace.activeSessionID === id)) {
     if (workspace.defaultAI.fastMode) setFastMode(false, null);
     if (workspace.defaultAI.orchestratorOverride) clearSessionOrchestratorOverride(null);
   }

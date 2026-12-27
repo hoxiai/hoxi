@@ -146,6 +146,13 @@ func (s *Service) releaseRunCancel(planID string, epoch int64) {
 	}
 }
 
+func (run *planRun) finishDispatchLocked() {
+	if run.dispatchDone != nil {
+		close(run.dispatchDone)
+		run.dispatchDone = nil
+	}
+}
+
 func (s *Service) recordFinalizeOutcome(planID string, epoch int64, status, errText string) {
 	s.lockPlanUpdates(planID)
 	run := s.plans[planID]
@@ -153,7 +160,7 @@ func (s *Service) recordFinalizeOutcome(planID string, epoch int64, status, errT
 		s.mu.Unlock()
 		return
 	}
-	run.dispatchEpoch = 0
+	run.finishDispatchLocked()
 	if run.plan.FinalizeStatus == FinalizeSkipped {
 		s.mu.Unlock()
 		return
@@ -183,7 +190,7 @@ func (s *Service) recordFinalizeDispatched(planID string, epoch int64, msgID str
 		s.mu.Unlock()
 		return
 	}
-	run.dispatchEpoch = 0
+	run.finishDispatchLocked()
 	if run.plan.FinalizeStatus == FinalizeSkipped {
 		s.mu.Unlock()
 		return
@@ -228,6 +235,10 @@ func (s *Service) recordFinalizeTurnOutcome(planID string, epoch int64, turnStat
 	_ = s.persistAndNotify(snap)
 }
 
+func (p Plan) finalizing() bool {
+	return p.FinalizeStatus == FinalizePending || p.FinalizeTurnStatus == FinalizeTurnRunning
+}
+
 // Merge folds the uncommitted changes of a succeeded isolated plan's leaf task
 // worktrees into targetSessionID (or the plan's ParentSessionID when omitted).
 func (s *Service) Merge(id, targetSessionID string) (Plan, error) {
@@ -264,6 +275,10 @@ func (s *Service) Merge(id, targetSessionID string) (Plan, error) {
 		plan := clonePlan(run.plan)
 		s.mu.Unlock()
 		return plan, nil
+	}
+	if run.plan.finalizing() {
+		s.mu.Unlock()
+		return Plan{}, ErrPlanActive
 	}
 	if run.merging {
 		s.mu.Unlock()
@@ -459,7 +474,7 @@ func (s *Service) finalizeParent(ctx context.Context, planID string, request Pla
 			s.mu.Unlock()
 			return
 		}
-		run.dispatchEpoch = epoch
+		run.dispatchDone = make(chan struct{})
 		planCopy := clonePlan(run.plan)
 		s.mu.Unlock()
 
@@ -474,17 +489,7 @@ func (s *Service) finalizeParent(ctx context.Context, planID string, request Pla
 		} else {
 			dispatched, err = finalizer.DispatchIfIdle(ctx, parentID, prompt, request)
 		}
-		if !dispatched || err != nil {
-			s.mu.Lock()
-			if run.dispatchEpoch == epoch {
-				run.dispatchEpoch = 0
-			}
-			s.mu.Unlock()
-		}
 		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return
-			}
 			if errors.Is(err, ErrParentSessionNotFound) {
 				s.recordFinalizeOutcome(planID, epoch, FinalizeSkipped, "")
 				return
@@ -493,6 +498,11 @@ func (s *Service) finalizeParent(ctx context.Context, planID string, request Pla
 			return
 		}
 		if !dispatched {
+			s.mu.Lock()
+			if run.epoch == epoch {
+				run.finishDispatchLocked()
+			}
+			s.mu.Unlock()
 			// The parent session became busy right before dispatch; wait and retry
 			// without interrupting the active turn.
 			timer := time.NewTimer(100 * time.Millisecond)
