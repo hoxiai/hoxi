@@ -34,21 +34,21 @@ type TurnTranslator struct {
 	geminiLastErrMsg   string
 	startedAtMs        int64
 
-	MsgInfo                 MessageInfo
-	partOrder               []string
-	partsByID               map[string]*MessagePart
-	partBuilders            map[string]*strings.Builder
-	stepStartMs             map[int]int64
+	MsgInfo                  MessageInfo
+	partOrder                []string
+	partsByID                map[string]*MessagePart
+	partBuilders             map[string]*strings.Builder
+	stepStartMs              map[int]int64
 	hasTextPart              bool
 	agyFinalResponseDone     bool
 	agyFinalResponseStep     int
 	agyTrailingEmptyResponse bool
 	turnFinished             bool
-	LookupThink             func(externalID string, stepIndex int) string
-	LookupStep              func(externalID string, stepIndex int) string
-	CheckAgyHookCurrent     func() bool
-	CheckAgyHookObservation func(stepIdx int) AgyHookObservation
-	editPayloads            *agyEditPayloadCursor
+	LookupThink              func(externalID string, stepIndex int) string
+	LookupStep               func(externalID string, stepIndex int) string
+	CheckAgyHookCurrent      func() bool
+	CheckAgyHookObservation  func(stepIdx int) AgyHookObservation
+	editPayloads             *agyEditPayloadCursor
 
 	// mu serialises stdout feeding against the subagent activity poller.
 	mu                sync.Mutex
