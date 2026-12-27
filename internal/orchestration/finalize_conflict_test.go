@@ -313,6 +313,109 @@ func TestParentTurnGuardsManualRetryAndMerge(t *testing.T) {
 	}
 }
 
+type blockedParentMerge struct {
+	*trackingFinalizeFakeSessions
+	started chan struct{}
+	release chan struct{}
+}
+
+func (f *blockedParentMerge) Merge(target string, sources []string) error {
+	err := f.trackingFinalizeFakeSessions.Merge(target, sources)
+	close(f.started)
+	<-f.release
+	return err
+}
+
+func TestRestartDuringParentMerge(t *testing.T) {
+	for _, timeout := range []bool{false, true} {
+		dir, plans := t.TempDir(), t.TempDir()
+		fake := &blockedParentMerge{newTrackingFinalizeFakeSessions(dir, strings.Repeat("a", 40)), make(chan struct{}), make(chan struct{})}
+		svc := NewService(fake, WithStore(NewStore(plans)))
+		defer svc.Close(time.Second)
+		release := sync.OnceFunc(func() { close(fake.release) })
+		defer release()
+		plan, err := svc.Create(PlanRequest{Directory: dir, ParentSessionID: "ses_parent", Tasks: []TaskSpec{{ID: "a", Prompt: "work"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-fake.started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("merge not started")
+		}
+		if timeout {
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			svc.prepareForRestart(ctx)
+		} else {
+			if _, err := svc.Cancel(plan.ID); !errors.Is(err, ErrPlanActive) {
+				t.Errorf("cancel during automatic merge: %v", err)
+			}
+			done := make(chan struct{})
+			go func() { svc.PrepareForRestart(); close(done) }()
+			select {
+			case <-done:
+				t.Error("restart did not wait for the merge result")
+			case <-time.After(50 * time.Millisecond):
+			}
+			release()
+			<-done
+		}
+		release()
+		svc.WaitIdle()
+		resumed := newTrackingFinalizeFakeSessions(dir, strings.Repeat("a", 40))
+		next := NewService(resumed, WithStore(NewStore(plans)))
+		defer next.Close(time.Second)
+		next.ResumeAfterRestart(t.Context())
+		next.WaitIdle()
+		got, _ := next.Get(plan.ID)
+		if len(resumed.merges) != 0 || got.RestartPending {
+			t.Errorf("replayed merge after restart: %+v", got)
+		}
+		if timeout {
+			if got.FinalizeStatus != FinalizeFailed || !strings.Contains(got.MergeError, "unknown") || len(resumed.dispatchedList()) != 0 {
+				t.Errorf("ambiguous merge not stopped: %+v", got)
+			}
+		} else if got.MergedAt == 0 {
+			t.Error("lost successful merge result")
+		}
+	}
+}
+
+func TestCancelDuringParentDispatchPreservesReceipt(t *testing.T) {
+	dir := t.TempDir()
+	fake := newTrackingFinalizeFakeSessions(dir, strings.Repeat("a", 40))
+	fake.accepted, fake.returnReceipt = make(chan string, 1), make(chan struct{})
+	fake.turnGate, fake.turnStarted = make(chan struct{}), make(chan string, 1)
+	svc := NewService(fake)
+	defer svc.Close(time.Second)
+	p, err := svc.Create(PlanRequest{Directory: dir, ParentSessionID: "ses_parent", AutoMerge: boolPtr(false), Tasks: []TaskSpec{{ID: "a", Prompt: "work"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var msg string
+	select {
+	case msg = <-fake.accepted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("parent not dispatched")
+	}
+	if _, err := svc.Cancel(p.ID); !errors.Is(err, ErrPlanActive) {
+		t.Errorf("cancel during dispatch: %v", err)
+	}
+	close(fake.returnReceipt)
+	select {
+	case <-fake.turnStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("lost parent tracker")
+	}
+	got, _ := svc.Get(p.ID)
+	if got.FinalizeMessageID != msg || got.FinalizeTurnStatus != FinalizeTurnRunning {
+		t.Fatalf("lost dispatch receipt: %+v", got)
+	}
+	close(fake.turnGate)
+	svc.WaitIdle()
+}
+
 func TestRestartDuringParentDispatchTracksAcceptedTurn(t *testing.T) {
 	dir, plans := t.TempDir(), t.TempDir()
 	fake := newTrackingFinalizeFakeSessions(dir, strings.Repeat("a", 40))

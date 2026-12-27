@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,8 @@ import (
 const (
 	maxWorkspaceUploadBytes     = 15 << 20 // 15 MiB decoded file size ceiling
 	maxWorkspaceUploadJSONBytes = 22 << 20 // 15 MiB base64-encoded JSON + metadata headroom
+	// The encrypted JSON body is itself base64 encoded in the envelope.
+	maxWorkspaceUploadEnvelopeBytes = (maxWorkspaceUploadJSONBytes+2)/3*4 + (4 << 10)
 )
 
 var (
@@ -62,7 +65,7 @@ func (g *Gateway) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusForbidden, "path is outside the workspace")
 		return
 	}
-	if isSensitiveCredentialPath(baseDir) || hoxipaths.IsProtectedWorkStatePath(baseDir) {
+	if protectedWorkspacePath(baseDir) {
 		writeJSONError(w, http.StatusForbidden, "uploading into a sensitive directory is forbidden")
 		return
 	}
@@ -86,7 +89,7 @@ func (g *Gateway) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusForbidden, "path is outside the workspace")
 		return
 	}
-	if isSensitiveCredentialPath(targetDir) || hoxipaths.IsProtectedWorkStatePath(targetDir) ||
+	if protectedWorkspacePath(targetDir) ||
 		(cleanRelDir != "" && hoxipaths.IsDeniedDocOrSpreadsheetPath(cleanRelDir)) {
 		writeJSONError(w, http.StatusForbidden, "uploading into a protected directory is forbidden")
 		return
@@ -181,7 +184,7 @@ func (g *Gateway) validateWorkspaceUploadDestination(baseDir, targetDir, destPat
 	if !isPathWithinDir(targetDir, destPath) || !isPathWithinDir(baseDir, destPath) || !g.tunnelFilePathAllowed(destPath, sessionID) {
 		return errors.New("path is outside the workspace")
 	}
-	if isSensitiveCredentialPath(destPath) || hoxipaths.IsProtectedWorkStatePath(destPath) || hoxipaths.IsDeniedDocOrSpreadsheetPath(relPath) {
+	if protectedWorkspacePath(destPath) || isProtectedDroppedFile(destPath, baseDir) || hoxipaths.IsDeniedDocOrSpreadsheetPath(relPath) {
 		return errors.New("uploading to a protected file path is forbidden")
 	}
 	return nil
@@ -191,19 +194,26 @@ func (g *Gateway) commitWorkspaceUploadFile(
 	baseDir, targetDir, cleanRelDir, safeName, sessionID, conflict string,
 	data []byte,
 ) (string, bool, error) {
-	tmpFile, err := os.CreateTemp(targetDir, ".hoxi-upload-*.tmp")
+	// Pin the directory across staging and publication, including the fallback
+	// for volumes without hard links. Only single-component names reach Root.
+	root, err := os.OpenRoot(targetDir)
+	if err != nil {
+		return "", false, errors.New("failed to open upload directory")
+	}
+	defer root.Close()
+	pinned, err := root.Stat(".")
+	if err != nil || protectedWorkspacePath(targetDir) || !isPathWithinDir(baseDir, targetDir) || !g.tunnelFilePathAllowed(targetDir, sessionID) {
+		return "", false, errors.New("upload directory unavailable")
+	}
+	if current, err := os.Stat(targetDir); err != nil || !os.SameFile(pinned, current) {
+		return "", false, errors.New("upload directory changed")
+	}
+	tmpPath := ".hoxi-upload-" + rand.Text() + ".tmp"
+	tmpFile, err := root.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return "", false, errors.New("failed to create temporary upload file")
 	}
-	tmpPath := tmpFile.Name()
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	_ = tmpFile.Chmod(0o644)
+	defer root.Remove(tmpPath)
 	if _, err := tmpFile.Write(data); err != nil {
 		_ = tmpFile.Close()
 		return "", false, errors.New("failed to write uploaded file")
@@ -217,23 +227,21 @@ func (g *Gateway) commitWorkspaceUploadFile(
 	}
 
 	if conflict == "overwrite" {
-		destPath := filepath.Join(targetDir, safeName)
-		if info, statErr := os.Lstat(destPath); statErr == nil && (info.IsDir() || info.Mode()&os.ModeSymlink != 0) {
+		if info, statErr := root.Lstat(safeName); statErr == nil && !info.Mode().IsRegular() {
 			return "", false, errUploadFileExists
+		} else if statErr != nil && !os.IsNotExist(statErr) {
+			return "", false, errors.New("failed to inspect upload destination")
 		}
-		if err := os.Rename(tmpPath, destPath); err != nil {
+		if err := root.Rename(tmpPath, safeName); err != nil {
 			return "", false, errors.New("failed to save uploaded file")
 		}
-		cleanupTmp = false
 		return safeName, false, nil
 	}
 
 	if conflict == "fail" {
-		destPath := filepath.Join(targetDir, safeName)
-		if err := linkOrCreateExclusive(tmpPath, destPath); err != nil {
+		if err := linkOrCreateExclusive(root, tmpPath, safeName); err != nil {
 			return "", false, err
 		}
-		cleanupTmp = false
 		return safeName, false, nil
 	}
 
@@ -253,9 +261,8 @@ func (g *Gateway) commitWorkspaceUploadFile(
 		if err := g.validateWorkspaceUploadDestination(baseDir, targetDir, candPath, candRel, sessionID); err != nil {
 			return "", false, err
 		}
-		err := linkOrCreateExclusive(tmpPath, candPath)
+		err := linkOrCreateExclusive(root, tmpPath, candName)
 		if err == nil {
-			cleanupTmp = false
 			return candName, i > 1, nil
 		}
 		if errors.Is(err, errUploadFileExists) {
@@ -264,23 +271,6 @@ func (g *Gateway) commitWorkspaceUploadFile(
 		return "", false, err
 	}
 	return "", false, errors.New("too many files with the same name in directory")
-}
-
-func linkOrCreateExclusive(tmpPath, destPath string) error {
-	if err := os.Link(tmpPath, destPath); err == nil {
-		_ = os.Remove(tmpPath)
-		return nil
-	} else if errors.Is(err, os.ErrExist) {
-		return errUploadFileExists
-	}
-	// Fallback for filesystems that do not support hardlinks (e.g. FAT32/exFAT).
-	if _, statErr := os.Lstat(destPath); statErr == nil {
-		return errUploadFileExists
-	}
-	if err := os.Rename(tmpPath, destPath); err != nil {
-		return errors.New("failed to save uploaded file")
-	}
-	return nil
 }
 
 func parseWorkspaceUploadRequest(w http.ResponseWriter, r *http.Request) (workspaceUploadRequest, int, error) {

@@ -100,7 +100,11 @@ func (s *Service) handlePlan(w http.ResponseWriter, r *http.Request) {
 	case action == "cancel" && r.Method == http.MethodPost:
 		plan, err := s.Cancel(id)
 		if err != nil {
-			writeOrchestrationError(w, http.StatusNotFound, err.Error())
+			status := http.StatusNotFound
+			if errors.Is(err, ErrPlanActive) {
+				status = http.StatusConflict
+			}
+			writeOrchestrationError(w, status, err.Error())
 			return
 		}
 		writeOrchestrationJSON(w, http.StatusOK, plan)

@@ -148,9 +148,13 @@ func (g *Gateway) unwrapRemoteE2EERequest(w http.ResponseWriter, r *http.Request
 			writeJSONError(w, http.StatusBadRequest, "missing e2ee request body")
 			return w, func() {}, false
 		}
-		rawEnv, readErr := io.ReadAll(io.LimitReader(r.Body, maxE2EEEnvelopeBody+1))
+		limit := maxE2EEEnvelopeBody
+		if r.Method == http.MethodPost && cleanPath == "/api/hoxi/file/upload" {
+			limit = maxWorkspaceUploadEnvelopeBytes
+		}
+		rawEnv, readErr := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
 		_ = r.Body.Close()
-		if readErr != nil || len(rawEnv) > maxE2EEEnvelopeBody {
+		if readErr != nil || len(rawEnv) > limit {
 			writeJSONError(w, http.StatusRequestEntityTooLarge, "e2ee request body too large")
 			return w, func() {}, false
 		}
@@ -175,7 +179,8 @@ func (g *Gateway) unwrapRemoteE2EERequest(w http.ResponseWriter, r *http.Request
 		}
 	} else if r.Body != nil && r.Body != http.NoBody {
 		ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
-		if !(tunnelMultipartBodyRoute(cleanPath) && strings.HasPrefix(ct, "multipart/")) {
+		// Only legacy attachments allow plaintext multipart with a bodyless header.
+		if !(cleanPath == "/api/hoxi/attachments" && strings.HasPrefix(ct, "multipart/")) {
 			probe, readErr := io.ReadAll(io.LimitReader(r.Body, 1))
 			_ = r.Body.Close()
 			if readErr != nil || len(probe) > 0 {

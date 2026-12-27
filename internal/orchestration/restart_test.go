@@ -206,6 +206,27 @@ func TestCancelledPlanRestoresStoppingTasksAndAllowsRetry(t *testing.T) {
 	}
 }
 
+func TestCancelBeforeResumeAllowsRetry(t *testing.T) {
+	store := NewStore(t.TempDir())
+	plan := Plan{ID: "plan_waiting", Directory: t.TempDir(), Epoch: 1, Status: StatusRunning,
+		RestartPending: true, UpdatedAt: time.Now().UnixMilli(), Concurrency: 1,
+		Tasks: []TaskState{{ID: "a", Prompt: "retry", Status: StatusRunning, SessionID: "ses_old"}},
+	}
+	if err := store.Save(plan); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(newFakeSessions(false), WithStore(store))
+	defer svc.Close(time.Second)
+	if got, err := svc.Cancel(plan.ID); err != nil || got.RestartPending {
+		t.Fatalf("cancelled plan retained checkpoint: %+v, %v", got, err)
+	}
+	svc.ResumeAfterRestart(t.Context())
+	if _, err := svc.Retry(plan.ID); err != nil {
+		t.Fatal(err)
+	}
+	svc.WaitIdle()
+}
+
 func TestSkippedFinalizeDoesNotStrandRetryAfterRestart(t *testing.T) {
 	for _, action := range []string{"cancel", "forget", "restore"} {
 		t.Run(action, func(t *testing.T) {

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -11,7 +13,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
@@ -216,6 +220,106 @@ func TestTunnelFileUploadE2EEJsonAndConflict(t *testing.T) {
 	})
 	if status2 != http.StatusConflict || out2["code"] != "file_exists" || out2["path"] != "shot.png" {
 		t.Fatalf("E2EE conflict = %d %#v, want 409 file_exists", status2, out2)
+	}
+	if !testing.Short() {
+		status, out = sendE2EE("req_upload_e2ee_limit", map[string]any{
+			"directory": ws, "filename": "limit.bin",
+			"contentBase64": base64.StdEncoding.EncodeToString(make([]byte, maxWorkspaceUploadBytes)),
+		})
+		if status != http.StatusOK || out["size"] != float64(maxWorkspaceUploadBytes) {
+			t.Fatalf("E2EE limit = %d %#v", status, out)
+		}
+	}
+}
+
+func TestTunnelFileUploadProtectedDestinations(t *testing.T) {
+	ws := t.TempDir()
+	t.Setenv("HOXI_HOME", t.TempDir())
+	g := New(0, "test", ws, nil, nil)
+	defer g.CloseBrowser()
+	git := filepath.Join(ws, ".git")
+	if err := os.Mkdir(git, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	check := func(dir, rel, name string) {
+		t.Helper()
+		req := buildMultipartUploadReq(t, "/api/hoxi/file/upload", map[string]string{
+			"directory": dir, "path": rel, "conflict": "overwrite",
+		}, "file", name, []byte("updated"))
+		rec := httptest.NewRecorder()
+		g.serveTunnelRequest(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("%s/%s/%s: expected 403, got %d", dir, rel, name, rec.Code)
+		}
+	}
+	check(ws, "", "hoxi.json")
+	check(ws, "", "HOXI.JSON")
+	check(git, "", "config")
+	if os.Symlink(git, filepath.Join(ws, "alias")) == nil {
+		check(ws, "alias", "config")
+	}
+}
+
+func TestUploadExclusiveFallback(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := copyExclusive(root, iotest.ErrReader(io.ErrUnexpectedEOF), "partial"); err == nil {
+		t.Fatal("expected failed copy")
+	}
+	if _, err := root.Lstat("partial"); !os.IsNotExist(err) {
+		t.Fatalf("left partial file: %v", err)
+	}
+	var wg sync.WaitGroup
+	winners := make(chan string, 8)
+	for i := range 8 {
+		wg.Go(func() {
+			data := strconv.Itoa(i)
+			err := copyExclusive(root, strings.NewReader(data), "same")
+			if err == nil {
+				winners <- data
+			} else if !errors.Is(err, errUploadFileExists) {
+				t.Errorf("unexpected error: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if len(winners) != 1 {
+		t.Fatalf("got %d writers", len(winners))
+	}
+	if got, err := root.ReadFile("same"); err != nil || string(got) != <-winners {
+		t.Fatalf("winner overwritten: %q, %v", got, err)
+	}
+}
+
+func TestUploadBodyLimitsAndPlaintextRejection(t *testing.T) {
+	t.Setenv("HOXI_HOME", t.TempDir())
+	ws := t.TempDir()
+	g := New(0, "test", ws, nil, nil)
+	defer g.CloseBrowser()
+	const route = "/api/hoxi/file/upload"
+	client, err := g.pairing.Cipher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := buildMultipartUploadReq(t, route, map[string]string{"directory": ws}, "file", "plain.txt", []byte("data"))
+	req.Header.Set(pairing.E2EEHeader, client.BuildRequestHeader(http.MethodPost, route, "req_plain_upload", time.Now().Unix(), false))
+	w := httptest.NewRecorder()
+	g.serveTunnelRequest(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("plaintext sent with E2EE header: %d", w.Code)
+	}
+	if testing.Short() {
+		return
+	}
+	big := base64.StdEncoding.EncodeToString(make([]byte, maxWorkspaceUploadBytes+1))
+	if _, _, status, _ := decodeWorkspaceUploadBytes(big, ""); status != http.StatusRequestEntityTooLarge {
+		t.Fatalf("decoded size limit: %d", status)
+	}
+	if _, ok := readTunnelRequestBody(localRequest(http.MethodPost, "/api/hoxi/sessions", strings.NewReader(big))); ok {
+		t.Fatal("expanded limit on unrelated route")
 	}
 }
 

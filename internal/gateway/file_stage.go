@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +21,29 @@ const (
 	stageInputsSubdir = "inputs"
 )
 
+// DesktopStageDirectoryExtension confirms an exact, existing draft directory
+// before its first session. This does not register a workspace, grant access
+// to descendants, or change the tunnel, skills or file-open policies.
+type DesktopStageDirectoryExtension interface {
+	AllowsDesktopFileStage(canonicalDir string) bool
+}
+
+func (g *Gateway) desktopStageDirectory(raw string) (string, bool) {
+	if dir, _, ok := g.isRegisteredWorkspaceOrSandbox(raw, g.allowedWorkspaceRoots()); ok {
+		return dir, true
+	}
+	dir, ok := canonicalDirectory(raw)
+	if !ok {
+		return "", false
+	}
+	for _, ext := range g.extensions {
+		if owner, ok := ext.(DesktopStageDirectoryExtension); ok && owner.AllowsDesktopFileStage(dir) {
+			return dir, true
+		}
+	}
+	return "", false
+}
+
 // handleFileStage streams a desktop-selected or dropped local file directly into
 // <workspace>/inputs/<sanitized-filename> so large media assets (video, audio,
 // archives) can be referenced via @inputs/<filename> without base64-inlining.
@@ -38,13 +62,12 @@ func (g *Gateway) handleFileStage(w http.ResponseWriter, r *http.Request) {
 	if rawDir == "" {
 		rawDir = g.rootDir
 	}
-	allowedRoots := g.allowedWorkspaceRoots()
-	cDir, _, ok := g.isRegisteredWorkspaceOrSandbox(rawDir, allowedRoots)
+	cDir, ok := g.desktopStageDirectory(rawDir)
 	if !ok {
 		writeJSONError(w, http.StatusForbidden, "directory is not a registered workspace")
 		return
 	}
-	if isSensitiveCredentialPath(cDir) {
+	if protectedWorkspacePath(cDir) {
 		writeJSONError(w, http.StatusForbidden, "staging into a sensitive directory is forbidden")
 		return
 	}
@@ -76,11 +99,18 @@ func (g *Gateway) handleFileStage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	inputsDir := filepath.Join(cDir, stageInputsSubdir)
-	if err := os.MkdirAll(inputsDir, 0o755); err != nil {
+	workspaceRoot, err := os.OpenRoot(cDir)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to open workspace directory")
+		return
+	}
+	defer workspaceRoot.Close()
+	if err := workspaceRoot.Mkdir(stageInputsSubdir, 0o755); err != nil && !os.IsExist(err) {
 		writeJSONError(w, http.StatusInternalServerError, "failed to prepare workspace inputs directory")
 		return
 	}
-	if !isPathWithinDir(cDir, inputsDir) {
+	inputsInfo, err := workspaceRoot.Lstat(stageInputsSubdir)
+	if err != nil || !inputsInfo.IsDir() || inputsInfo.Mode()&os.ModeSymlink != 0 || canonicalPath(inputsDir) != inputsDir {
 		writeJSONError(w, http.StatusForbidden, "inputs directory escapes workspace")
 		return
 	}
@@ -90,23 +120,28 @@ func (g *Gateway) handleFileStage(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if !isPathWithinDir(inputsDir, destPath) {
+	if !isPathWithinDir(inputsDir, destPath) || protectedWorkspacePath(destPath) || isProtectedDroppedFile(destPath, cDir) {
 		writeJSONError(w, http.StatusForbidden, "target file escapes workspace inputs directory")
 		return
 	}
 
-	tmpFile, err := os.CreateTemp(inputsDir, ".stage-*.tmp")
+	root, err := workspaceRoot.OpenRoot(stageInputsSubdir)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to open inputs directory")
+		return
+	}
+	defer root.Close()
+	if pinned, err := root.Stat("."); err != nil || !os.SameFile(inputsInfo, pinned) {
+		writeJSONError(w, http.StatusForbidden, "inputs directory changed")
+		return
+	}
+	tmpPath := ".stage-" + rand.Text() + ".tmp"
+	tmpFile, err := root.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to create staging file")
 		return
 	}
-	tmpPath := tmpFile.Name()
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			_ = os.Remove(tmpPath)
-		}
-	}()
+	defer root.Remove(tmpPath)
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxStageFileBytes)
 	written, copyErr := io.Copy(tmpFile, r.Body)
@@ -136,11 +171,13 @@ func (g *Gateway) handleFileStage(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "empty file upload body")
 		return
 	}
-	if err := os.Rename(tmpPath, destPath); err != nil {
+	if err := linkOrCreateExclusive(root, tmpPath, finalName); errors.Is(err, errUploadFileExists) {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	} else if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to commit staged file")
 		return
 	}
-	cleanupTmp = false
 
 	relPath := stageInputsSubdir + "/" + finalName
 	mimeType := attachment.DetectFileMimeType(destPath, nil)

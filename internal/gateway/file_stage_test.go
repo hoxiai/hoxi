@@ -12,6 +12,30 @@ import (
 	"testing"
 )
 
+func TestFileStageRejectsProtectedInputs(t *testing.T) {
+	t.Setenv("HOXI_HOME", t.TempDir())
+	dir := t.TempDir()
+	g := New(0, "pass", dir, nil, nil)
+	defer g.CloseBrowser()
+	stage := func(name string) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, "/api/hoxi/file/stage?filename="+name, strings.NewReader("data"))
+		w := httptest.NewRecorder()
+		g.handleFileStage(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("stage %q: %d %s", name, w.Code, w.Body)
+		}
+	}
+	stage("hoxi.json")
+	inputs := filepath.Join(dir, stageInputsSubdir)
+	if err := os.Remove(inputs); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), inputs); err == nil {
+		stage("ordinary.txt")
+	}
+}
+
 func TestFileStageIntegrityAndVideoRangeStreaming(t *testing.T) {
 	t.Setenv("HOXI_HOME", t.TempDir())
 	root := t.TempDir()

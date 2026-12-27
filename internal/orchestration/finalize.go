@@ -564,7 +564,7 @@ func (s *Service) resumeParentFinalizeTurn(ctx context.Context, planID, parentID
 func (s *Service) autoMergeLeafWorktrees(ctx context.Context, planID, parentID string, epoch int64) (cont bool, mergeBusy bool) {
 	s.lockPlanUpdates(planID)
 	run := s.plans[planID]
-	if run == nil || run.epoch != epoch || run.plan.Status != StatusSucceeded {
+	if run == nil || run.epoch != epoch || run.plan.Status != StatusSucceeded || run.plan.FinalizeStatus != FinalizePending || ctx.Err() != nil {
 		s.mu.Unlock()
 		return false, false
 	}
@@ -579,6 +579,8 @@ func (s *Service) autoMergeLeafWorktrees(ctx context.Context, planID, parentID s
 	run.merging = true
 	run.mergeToken++
 	mergeToken := run.mergeToken
+	done := make(chan struct{})
+	run.autoMergeDone = done
 	sources := leafSessionIDs(run.plan)
 	s.mu.Unlock()
 
@@ -588,6 +590,7 @@ func (s *Service) autoMergeLeafWorktrees(ctx context.Context, planID, parentID s
 	}
 
 	s.mu.Lock()
+	close(done)
 	run = s.plans[planID]
 	if run == nil {
 		s.mu.Unlock()
@@ -595,6 +598,7 @@ func (s *Service) autoMergeLeafWorktrees(ctx context.Context, planID, parentID s
 	}
 	if run.mergeToken == mergeToken {
 		run.merging = false
+		run.autoMergeDone = nil
 	}
 	if run.epoch != epoch || ctx.Err() != nil {
 		s.mu.Unlock()

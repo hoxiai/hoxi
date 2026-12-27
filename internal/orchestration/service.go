@@ -96,6 +96,8 @@ type planRun struct {
 	// A wrap-up being submitted outside mu must settle before a restart
 	// checkpoint can decide whether to dispatch or track it.
 	dispatchDone chan struct{}
+	// The merger owns this channel until it records or discards its result.
+	autoMergeDone chan struct{}
 	// merging guards manual and automatic worktree merges for this plan.
 	merging    bool
 	mergeToken uint64
@@ -313,10 +315,17 @@ func (s *Service) Cancel(id string) (Plan, error) {
 		s.mu.Unlock()
 		return Plan{}, ErrPlanNotFound
 	}
+	// Neither the worktree merge nor parent dispatch can be rolled back by
+	// cancelling the scheduler. Preserve the receipt while either is in flight.
+	if run.dispatchDone != nil || run.autoMergeDone != nil {
+		s.mu.Unlock()
+		return Plan{}, ErrPlanActive
+	}
 	var snap planSnapshot
 	var cancel context.CancelFunc
 	if !terminal(run.plan.Status) {
 		run.plan.Status = StatusCancelled
+		run.plan.RestartPending = false
 		if run.plan.FinalizeStatus == FinalizePending {
 			run.plan.FinalizeStatus = FinalizeSkipped
 		}

@@ -247,9 +247,13 @@ func readTunnelRequestBody(r *http.Request) ([]byte, bool) {
 		b.Reader.Reset(b.raw)
 		return b.raw, true
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxTunnelInspectedBody+1))
+	limit := maxTunnelInspectedBody
+	if r.Method == http.MethodPost && r.URL.Path == "/api/hoxi/file/upload" && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "multipart/") {
+		limit = maxWorkspaceUploadJSONBytes
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
 	_ = r.Body.Close()
-	if err != nil || len(raw) > maxTunnelInspectedBody {
+	if err != nil || len(raw) > limit {
 		return nil, false
 	}
 	r.Body = &bufferedTunnelBody{Reader: bytes.NewReader(raw), raw: raw}

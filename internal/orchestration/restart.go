@@ -136,14 +136,20 @@ func (s *Service) PrepareForRestart() {
 }
 
 func (s *Service) prepareForRestart(ctx context.Context) {
-	// Wait for acceptance, not for the parent turn. Recheck all plans with mu
-	// held so another dispatch cannot start between the drain and checkpoint.
+	// Wait for merge results and dispatch acceptance, not for the parent turn.
+	// Recheck under mu so neither can start between the drain and checkpoint.
 	for {
 		s.lockPlanUpdates("")
 		var pending <-chan struct{}
 		for _, run := range s.plans {
-			if run != nil && run.plan.FinalizeStatus == FinalizePending && run.dispatchDone != nil {
+			if run == nil || run.plan.FinalizeStatus != FinalizePending {
+				continue
+			}
+			pending = run.autoMergeDone
+			if pending == nil {
 				pending = run.dispatchDone
+			}
+			if pending != nil {
 				break
 			}
 		}
@@ -179,7 +185,14 @@ func (s *Service) prepareForRestart(ctx context.Context) {
 		run.epoch++
 		run.plan.Epoch = run.epoch
 		run.plan.RestartPending = true
-		if pendingFinalize && run.dispatchDone != nil {
+		if pendingFinalize && run.autoMergeDone != nil {
+			// The merge may already have changed the parent workspace. Don't
+			// replay it or dispatch a wrap-up claiming a known result.
+			run.plan.RestartPending = false
+			run.plan.FinalizeStatus = FinalizeFailed
+			run.plan.MergeError = "automatic merge outcome unknown at restart; inspect the parent workspace before retrying"
+			run.plan.FinalizeError = run.plan.MergeError
+		} else if pendingFinalize && run.dispatchDone != nil {
 			// An unacknowledged request may already have taken effect. Never
 			// automatically replay it if shutdown cannot wait for its receipt.
 			run.finishDispatchLocked()
