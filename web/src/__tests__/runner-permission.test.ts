@@ -234,11 +234,11 @@ describe("permission policy shared fixture", () => {
 
   it("groups approval file paths by shared parent directory and counts patch diff stats", () => {
     const grouped = groupApprovalFilePaths([
-      "/Users/hugh/code/hoxi/shopark/plugins/app/Wechat/Service/Payment/AutoChargeService.php",
-      "/Users/hugh/code/hoxi/shopark/plugins/app/Wechat/Tests/AutoChargeTest.php",
-      "/Users/hugh/code/hoxi/shopark/plugins/app/Wechat/CONTRACTS.md",
+      "/Users/dev/code/commerce-app/plugins/app/Wechat/Service/Payment/AutoChargeService.php",
+      "/Users/dev/code/commerce-app/plugins/app/Wechat/Tests/AutoChargeTest.php",
+      "/Users/dev/code/commerce-app/plugins/app/Wechat/CONTRACTS.md",
     ]);
-    assertEqual(grouped.commonDir, "/Users/hugh/code/hoxi/shopark/plugins/app/Wechat");
+    assertEqual(grouped.commonDir, "/Users/dev/code/commerce-app/plugins/app/Wechat");
     assertDeepEqual(
       grouped.items.map((item) => [item.fileName, item.subDir]),
       [

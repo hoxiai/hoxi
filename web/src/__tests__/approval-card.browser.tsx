@@ -365,13 +365,13 @@ export async function runBrowserTest(): Promise<string[]> {
 
   // Multi-file external patch groups shared directory cleanly without gluing filepath onto reason text
   const extFiles = [
-    "/Users/dev/code/shopark/plugins/app/Wechat/Service/Payment/AutoChargeService.php",
-    "/Users/dev/code/shopark/plugins/app/Wechat/Tests/AutoChargeTest.php",
-    "/Users/dev/code/shopark/plugins/app/Wechat/CONTRACTS.md",
+    "/Users/dev/code/commerce-app/plugins/app/Wechat/Service/Payment/AutoChargeService.php",
+    "/Users/dev/code/commerce-app/plugins/app/Wechat/Tests/AutoChargeTest.php",
+    "/Users/dev/code/commerce-app/plugins/app/Wechat/CONTRACTS.md",
   ];
   const extPatchText = [
     "*** Begin Patch",
-    "*** Update File: ../shopark/plugins/app/Wechat/CONTRACTS.md",
+    "*** Update File: ../commerce-app/plugins/app/Wechat/CONTRACTS.md",
     "@@",
     "-old",
     "+new",
@@ -406,7 +406,7 @@ export async function runBrowserTest(): Promise<string[]> {
     const list = extEl.querySelector<HTMLElement>('[data-approval-file-list="true"]');
     check(list, "grouped file list card is missing");
     check(
-      list.textContent?.includes("/Users/dev/code/shopark/plugins/app/Wechat"),
+      list.textContent?.includes("/Users/dev/code/commerce-app/plugins/app/Wechat"),
       "shared parent directory missing from file list header"
     );
     check(
