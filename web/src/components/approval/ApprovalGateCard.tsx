@@ -1,10 +1,13 @@
 // web/src/components/approval/ApprovalGateCard.tsx
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import {
+  AlertTriangle,
   Bot,
   Clock,
   Folder,
+  FolderPlus,
   Info,
+  Lock,
   ShieldAlert,
   Terminal,
 } from "lucide-solid";
@@ -43,7 +46,10 @@ import { confirmAction } from "../settings/confirm-dialog";
 import { ApprovalCardActions, type ApprovalBusyState } from "./ApprovalCardActions";
 import {
   ApprovalDiffList,
+  ApprovalPatchPreview,
   ApprovalRuleAccordion,
+  ApprovalTargetFileList,
+  PathWithSlashBreaks,
   formatApprovalCountdown,
 } from "./ApprovalCardPreviews";
 import {
@@ -116,6 +122,23 @@ export default function ApprovalGateCard(props: {
     return typeof text === "string" && text.trim() ? text : "";
   };
   const missingPatch = () => Boolean(patchReason()) && (!patchBody() || !props.request.patterns?.length);
+  const patchFilepath = () =>
+    typeof props.request.metadata?.filepath === "string"
+      ? props.request.metadata.filepath.trim()
+      : "";
+  const isFilePatternList = () =>
+    Boolean(patchReason()) ||
+    props.request.permission === "edit" ||
+    props.request.permission === "write";
+  const patchFilepathInPatterns = () => {
+    const fp = patchFilepath();
+    return Boolean(fp) && (props.request.patterns ?? []).includes(fp);
+  };
+  const highlightedPatchFile = () => {
+    const reason = patchReason();
+    if (!reason || reason === "patch_external" || reason === "patch_remove") return undefined;
+    return patchFilepath() || undefined;
+  };
   const externalEditScope = () =>
     typeof props.request.metadata?.externalEditScope === "string"
       ? props.request.metadata.externalEditScope.trim()
@@ -170,6 +193,14 @@ export default function ApprovalGateCard(props: {
   const approvalReason = createMemo(() =>
     explainPermissionRequest(props.request, { worktree: sessionWorktree() })
   );
+  const reasonBannerSeverity = createMemo<"danger" | "warn" | "info">(() => {
+    const reason = patchReason();
+    if (reason === "patch_secret" || reason === "patch_protected" || reason === "patch_remove") {
+      return "danger";
+    }
+    if (reason === "patch_external") return "warn";
+    return approvalReason().severity;
+  });
   const oneTimePathScope = createMemo(() => props.request.metadata?.hoxiApprovalOnceReason === "path_scope");
   const sessionClasses = createMemo(() => grantableClasses(props.request));
   const dev = createMemo(() => developmentGrantOffer(props.request));
@@ -507,44 +538,55 @@ export default function ApprovalGateCard(props: {
 
         <Show when={!isDoomLoop()}>
           <div
-            class={`flex items-start gap-1.5 rounded-md px-2.5 py-1.5 text-[11.5px] leading-snug ${
-              approvalReason().severity === "danger"
-                ? "bg-[var(--danger-surface)]/55 text-[var(--danger-text)]"
-                : approvalReason().severity === "warn"
-                  ? "bg-[var(--warn-surface)]/80 text-[var(--warn-text)]"
-                  : "bg-[var(--bg-inset)]/70 text-[var(--text-secondary)]"
+            class={`rounded-lg border px-2.5 py-2 text-[11.5px] leading-relaxed ${
+              reasonBannerSeverity() === "danger"
+                ? "border-[var(--danger-border)]/60 bg-[var(--danger-surface)]/55 text-[var(--danger-text)]"
+                : reasonBannerSeverity() === "warn"
+                  ? "border-[var(--warn-border)]/65 bg-[var(--warn-surface)]/75 text-[var(--warn-text)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-inset)]/70 text-[var(--text-secondary)]"
             }`}
           >
-            <Info size={12} class="mt-0.5 shrink-0 opacity-80" />
-            <span class="min-w-0">
-              <span class="font-medium">{t("approval.reasonPrefix")}</span>
-              {approvalReasonText()}
-              <Show
-                when={
-                  patchReason() &&
-                  patchReason() !== "patch_remove" &&
-                  props.request.metadata.patchRemoves === true
-                }
-              >
-                {" · "}
-                {t("approval.patchRemovesFile")}
-              </Show>
-              <Show when={patchReason() && props.request.metadata.filepath}>
-                <code class="ml-1 break-all">{String(props.request.metadata.filepath)}</code>
-              </Show>
-            </span>
+            <div class="flex items-start gap-1.5">
+              <Info size={12.5} class="mt-0.5 shrink-0 opacity-80" />
+              <div class="min-w-0 flex-1 space-y-1.5">
+                <p class="min-w-0">
+                  <span class="font-semibold">{t("approval.reasonPrefix")}</span>
+                  {approvalReasonText()}
+                </p>
+                <Show
+                  when={
+                    patchReason() &&
+                    patchReason() !== "patch_remove" &&
+                    props.request.metadata.patchRemoves === true
+                  }
+                >
+                  <div class="inline-flex items-center gap-1 rounded-md border border-[var(--danger-border)]/70 bg-[var(--danger-surface)]/80 px-1.5 py-0.5 text-[11px] font-medium text-[var(--danger-text)]">
+                    <AlertTriangle size={11} class="shrink-0" />
+                    <span>{t("approval.patchRemovesFile")}</span>
+                  </div>
+                </Show>
+                <Show when={patchReason() && patchFilepath() && !patchFilepathInPatterns()}>
+                  <div class="rounded-md bg-[var(--bg-panel)]/75 px-2 py-1 font-mono text-[11px] leading-snug text-[var(--text-primary)] selectable-text">
+                    <PathWithSlashBreaks path={patchFilepath()} />
+                  </div>
+                </Show>
+              </div>
+            </div>
+            <Show when={patchWorkspace()}>
+              {(project) => (
+                <div class="mt-1.5 flex items-center border-t border-current/10 pt-1.5">
+                  <button
+                    type="button"
+                    class="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-panel)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent-primary)] shadow-[0_1px_1px_rgba(15,23,42,0.03)] hover:bg-[var(--accent-surface)] hover:border-[var(--accent-border)] transition-colors cursor-pointer"
+                    onClick={() => openEditWorkspaceModal(project())}
+                  >
+                    <FolderPlus size={12} class="shrink-0" />
+                    <span>{t("approval.managePatchFolders")}</span>
+                  </button>
+                </div>
+              )}
+            </Show>
           </div>
-          <Show when={patchWorkspace()}>
-            {(project) => (
-              <button
-                type="button"
-                class="text-xs underline text-[var(--accent-primary)] cursor-pointer"
-                onClick={() => openEditWorkspaceModal(project())}
-              >
-                {t("approval.managePatchFolders")}
-              </button>
-            )}
-          </Show>
         </Show>
         <Show when={description()}>
           <p
@@ -571,18 +613,26 @@ export default function ApprovalGateCard(props: {
                 !(props.request.permission === "hoxi_computer" && toolArgsText())
               }
             >
-              <div class="space-y-1">
-                <For each={props.request.patterns}>
-                  {(pattern) => (
-                    <pre
-                      class="overflow-auto rounded-lg bg-[var(--bg-code)] px-2.5 py-1.5 font-mono leading-relaxed text-[var(--text-primary)] selectable-text whitespace-pre-wrap break-all"
-                      style={{ "font-size": "var(--app-code-text-size)" }}
-                    >
-                      {pattern}
-                    </pre>
-                  )}
-                </For>
-              </div>
+              <Show
+                when={isFilePatternList()}
+                fallback={
+                  <div class="space-y-1">
+                    <For each={props.request.patterns}>
+                      {(pattern) => (
+                        <pre class="overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-1.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-primary)] selectable-text whitespace-pre-wrap break-all">
+                          {pattern}
+                        </pre>
+                      )}
+                    </For>
+                  </div>
+                }
+              >
+                <ApprovalTargetFileList
+                  paths={props.request.patterns ?? []}
+                  highlightedPath={highlightedPatchFile()}
+                  highlightTone={reasonBannerSeverity() === "danger" ? "danger" : "warn"}
+                />
+              </Show>
             </Show>
           }
         >
@@ -598,17 +648,7 @@ export default function ApprovalGateCard(props: {
         </Show>
 
         <Show when={patchReason()}>
-          <Show
-            when={!missingPatch()}
-            fallback={<p role="alert">{t("approval.patchPreviewUnavailable")}</p>}
-          >
-            <details>
-              <summary class="cursor-pointer text-xs">{t("approval.patchPreview")}</summary>
-              <pre class="overflow-auto whitespace-pre-wrap break-all selectable-text">
-                {patchBody()}
-              </pre>
-            </details>
-          </Show>
+          <ApprovalPatchPreview patchBody={patchBody()} missingPatch={missingPatch()} />
         </Show>
         <Show when={mcpLoop()} keyed>
           {({ targeted, hasCursor }) => (
@@ -684,8 +724,9 @@ export default function ApprovalGateCard(props: {
           )}
         </Show>
         <Show when={!dev() && grantUnavailableHint()}>
-          <div class="text-[11px] leading-relaxed text-[var(--text-muted)]">
-            {grantUnavailableHint()}
+          <div class="flex items-start gap-1.5 pt-0.5 text-[11px] leading-relaxed text-[var(--text-muted)]">
+            <Lock size={11} class="mt-0.5 shrink-0 opacity-70" />
+            <span>{grantUnavailableHint()}</span>
           </div>
         </Show>
 

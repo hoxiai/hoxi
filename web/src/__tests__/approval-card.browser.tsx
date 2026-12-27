@@ -363,6 +363,118 @@ export async function runBrowserTest(): Promise<string[]> {
   dispose(); multi.remove();
   results.push("multi-file grant shows count and exact scope");
 
+  // Multi-file external patch groups shared directory cleanly without gluing filepath onto reason text
+  const extFiles = [
+    "/Users/dev/code/shopark/plugins/app/Wechat/Service/Payment/AutoChargeService.php",
+    "/Users/dev/code/shopark/plugins/app/Wechat/Tests/AutoChargeTest.php",
+    "/Users/dev/code/shopark/plugins/app/Wechat/CONTRACTS.md",
+  ];
+  const extPatchText = [
+    "*** Begin Patch",
+    "*** Update File: ../shopark/plugins/app/Wechat/CONTRACTS.md",
+    "@@",
+    "-old",
+    "+new",
+    "+more",
+    "*** End Patch",
+  ].join("\n");
+  const extEl = document.createElement("div");
+  document.body.appendChild(extEl);
+  const disposeExt = render(
+    () => (
+      <ApprovalGateCard
+        request={{
+          id: "per_rnr_ext_group",
+          sessionID: "ses_patch",
+          permission: "edit",
+          patterns: extFiles,
+          always: [],
+          metadata: {
+            tool: "apply_patch",
+            nativePatchReason: "patch_external",
+            patchWorkspace: "local",
+            filepath: extFiles[2],
+            args: { patch: extPatchText },
+          },
+        }}
+      />
+    ),
+    extEl
+  );
+  try {
+    await frame();
+    const list = extEl.querySelector<HTMLElement>('[data-approval-file-list="true"]');
+    check(list, "grouped file list card is missing");
+    check(
+      list.textContent?.includes("/Users/dev/code/shopark/plugins/app/Wechat"),
+      "shared parent directory missing from file list header"
+    );
+    check(
+      list.textContent?.includes(t("approval.patchFileCountPlural", { count: 3 })),
+      "file count badge missing"
+    );
+    check(
+      list.textContent?.includes("AutoChargeService.php") &&
+        list.textContent?.includes("Service/Payment") &&
+        list.textContent?.includes("AutoChargeTest.php") &&
+        list.textContent?.includes("CONTRACTS.md"),
+      "grouped file rows missing filename or relative subdir"
+    );
+    const reasonParagraph = extEl.querySelector("p");
+    check(
+      reasonParagraph && !reasonParagraph.textContent?.includes(extFiles[2]),
+      "reason paragraph must not concatenate filepath already shown in target list"
+    );
+    check(extEl.querySelector("details pre")?.textContent === extPatchText, "colorized patch preview altered exact patch text");
+    check(
+      extEl.querySelector("details summary")?.textContent?.includes("+2") &&
+        extEl.querySelector("details summary")?.textContent?.includes("-1"),
+      "patch disclosure summary missing diff line counts"
+    );
+    results.push("multi-file external patch groups shared directory and preserves exact patch text");
+  } finally {
+    disposeExt();
+    extEl.remove();
+  }
+
+  // Multi-file protected patch highlights the specific file that triggered the gate
+  const protEl = document.createElement("div");
+  document.body.appendChild(protEl);
+  const disposeProt = render(
+    () => (
+      <ApprovalGateCard
+        request={{
+          id: "per_rnr_prot_trigger",
+          sessionID: "ses_patch",
+          permission: "edit",
+          patterns: ["/repo/src/app.ts", "/repo/.git/config"],
+          always: [],
+          metadata: {
+            tool: "apply_patch",
+            nativePatchReason: "patch_protected",
+            filepath: "/repo/.git/config",
+            args: { patch: "*** Update File: .git/config\n" },
+          },
+        }}
+      />
+    ),
+    protEl
+  );
+  try {
+    await frame();
+    const rows = Array.from(protEl.querySelectorAll('[data-approval-file-list="true"] li'));
+    check(rows.length === 2, "expected 2 grouped file rows");
+    const triggeredRow = rows.find((r) => r.textContent?.includes("config"));
+    check(
+      triggeredRow?.textContent?.includes(t("approval.patchTriggerBadge")),
+      "protected file row missing triggered badge"
+    );
+    results.push("multi-file protected patch highlights triggering file");
+  } finally {
+    disposeProt();
+    protEl.remove();
+  }
+
   // Isolated worktree edit to configured sibling workspace folder offers workspace-dir session grant
   const sibEl = document.createElement("div");
   document.body.appendChild(sibEl);

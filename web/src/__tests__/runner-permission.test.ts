@@ -1,6 +1,11 @@
 import { hoxiAPI, isRunnerPermissionID } from "../services/api";
 import type { PermissionRequest } from "../services/sse-types";
 import {
+  classifyPatchLine,
+  countPatchDiffStats,
+  groupApprovalFilePaths,
+} from "../components/approval/approval-helpers";
+import {
   decidePermission,
   isDestructivePermissionRequest,
 } from "../policy/permission-policy.js";
@@ -225,5 +230,69 @@ describe("permission policy shared fixture", () => {
     });
     assertEqual(explicitAskCmd.code, "explicit_project_rule");
     assertEqual(explicitAskCmd.severity, "warn");
+  });
+
+  it("groups approval file paths by shared parent directory and counts patch diff stats", () => {
+    const grouped = groupApprovalFilePaths([
+      "/Users/hugh/code/hoxi/shopark/plugins/app/Wechat/Service/Payment/AutoChargeService.php",
+      "/Users/hugh/code/hoxi/shopark/plugins/app/Wechat/Tests/AutoChargeTest.php",
+      "/Users/hugh/code/hoxi/shopark/plugins/app/Wechat/CONTRACTS.md",
+    ]);
+    assertEqual(grouped.commonDir, "/Users/hugh/code/hoxi/shopark/plugins/app/Wechat");
+    assertDeepEqual(
+      grouped.items.map((item) => [item.fileName, item.subDir]),
+      [
+        ["AutoChargeService.php", "Service/Payment"],
+        ["AutoChargeTest.php", "Tests"],
+        ["CONTRACTS.md", ""],
+      ]
+    );
+
+    const disjoint = groupApprovalFilePaths(["/repo/src/a.ts", "/etc/hosts"]);
+    assertEqual(disjoint.commonDir, "");
+    assertDeepEqual(
+      disjoint.items.map((item) => [item.fileName, item.subDir]),
+      [
+        ["a.ts", "/repo/src"],
+        ["hosts", "/etc"],
+      ]
+    );
+
+    const windows = groupApprovalFilePaths([
+      "C:\\Users\\dev\\proj\\src\\a.ts",
+      "C:\\Users\\dev\\proj\\tests\\b.ts",
+    ]);
+    assertEqual(windows.commonDir, "C:\\Users\\dev\\proj");
+    assertDeepEqual(
+      windows.items.map((item) => [item.fileName, item.subDir]),
+      [
+        ["a.ts", "src"],
+        ["b.ts", "tests"],
+      ]
+    );
+
+    const bare = groupApprovalFilePaths(["Makefile"]);
+    assertEqual(bare.commonDir, "");
+    assertDeepEqual(bare.items, [{ fullPath: "Makefile", fileName: "Makefile", subDir: "" }]);
+
+    const patch = [
+      "*** Begin Patch",
+      "*** Update File: Service/Payment/AutoChargeService.php",
+      "@@ function charge()",
+      "--- a/old",
+      "+++ b/new",
+      " unchanged",
+      "-oldLine();",
+      "+newLine();",
+      "+extraLine();",
+      "*** End Patch",
+    ].join("\n");
+    assertDeepEqual(countPatchDiffStats(patch), { additions: 2, deletions: 1 });
+    assertEqual(classifyPatchLine("*** Update File: a.php"), "file");
+    assertEqual(classifyPatchLine("*** Begin Patch"), "meta");
+    assertEqual(classifyPatchLine("@@ function charge()"), "hunk");
+    assertEqual(classifyPatchLine("+newLine();"), "add");
+    assertEqual(classifyPatchLine("-oldLine();"), "del");
+    assertEqual(classifyPatchLine(" unchanged"), "context");
   });
 });

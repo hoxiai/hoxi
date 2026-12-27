@@ -52,21 +52,27 @@ export function ApprovalCardActions(props: {
       }`}
     >
       <Show when={props.sessionClasses.length > 1 && props.sessionClasses.every(isFileGrantClass)}>
-        <div class="w-full break-all text-xs text-[var(--text-secondary)]">
-          {t("approval.sessionFileScope")}
-          <ul>
-            <For each={props.sessionClasses}>{(cls) => <li>{grantClassLabel(cls)}</li>}</For>
+        <div class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)]/80 px-2.5 py-1.5 text-[11px] leading-snug text-[var(--text-secondary)]">
+          <div>{t("approval.sessionFileScope")}</div>
+          <ul class="mt-1 space-y-0.5 font-mono text-[10.5px] text-[var(--text-primary)]">
+            <For each={props.sessionClasses}>
+              {(cls) => <li class="truncate" title={grantClassLabel(cls)}>{grantClassLabel(cls)}</li>}
+            </For>
           </ul>
         </div>
       </Show>
       <Show
         when={props.sessionClasses.length > 0 && props.sessionClasses.every(isWorkspaceDirGrantClass)}
       >
-        <div class="w-full break-all text-xs text-[var(--text-secondary)]">
-          {t("approval.sessionWorkspaceDirScope")}
-          <ul class="mt-0.5 font-mono text-[11px] text-[var(--text-primary)]">
+        <div class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)]/80 px-2.5 py-1.5 text-[11px] leading-snug text-[var(--text-secondary)]">
+          <div>{t("approval.sessionWorkspaceDirScope")}</div>
+          <ul class="mt-1 space-y-0.5 font-mono text-[10.5px] text-[var(--text-primary)]">
             <For each={props.sessionClasses}>
-              {(cls) => <li>{workspaceDirGrantPath(cls)}</li>}
+              {(cls) => (
+                <li class="truncate" title={workspaceDirGrantPath(cls)}>
+                  {workspaceDirGrantPath(cls)}
+                </li>
+              )}
             </For>
           </ul>
         </div>

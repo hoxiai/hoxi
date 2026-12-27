@@ -1,11 +1,26 @@
 // web/src/components/approval/ApprovalCardPreviews.tsx
-import { For, Show } from "solid-js";
-import { ChevronDown, ChevronUp, ExternalLink, SlidersHorizontal } from "lucide-solid";
+import { createMemo, For, Show } from "solid-js";
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  ExternalLink,
+  FileCode2,
+  Folder,
+  SlidersHorizontal,
+} from "lucide-solid";
 import { openChangedFileInInspector } from "../../store/workspace";
 import { DiffChanges, FileIcon } from "../icons";
 import FileDiffBlock from "../inspector/LazyFileDiffBlock";
 import { t } from "../../i18n";
-import type { ExtractedPermissionDiff } from "./approval-helpers";
+import {
+  classifyPatchLine,
+  countPatchDiffStats,
+  groupApprovalFilePaths,
+  type ExtractedPermissionDiff,
+  type PatchLineKind,
+} from "./approval-helpers";
 
 /** Formats remaining approval seconds in a compact human-readable form. */
 export function formatApprovalCountdown(totalSeconds: number): string {
@@ -19,6 +34,207 @@ export function formatApprovalCountdown(totalSeconds: number): string {
     return t("approval.expiresInMin", { minutes });
   }
   return t("approval.expiresInMinSec", { minutes, seconds });
+}
+
+/** Inserts zero-width break opportunities after path separators so long paths wrap cleanly without splitting filenames. */
+export function PathWithSlashBreaks(props: { path: string }) {
+  const segments = createMemo(() => props.path.split(/([/\\])/));
+  return (
+    <For each={segments()}>
+      {(part) =>
+        part === "/" || part === "\\" ? (
+          <>
+            {part}
+            <wbr />
+          </>
+        ) : (
+          part
+        )
+      }
+    </For>
+  );
+}
+
+/**
+ * Compact, scannable target-file list for apply_patch and file-edit approvals.
+ * Factors out the shared parent directory into a single header row so repeated
+ * prefixes never drown out the actual filenames.
+ */
+export function ApprovalTargetFileList(props: {
+  paths: readonly string[];
+  highlightedPath?: string;
+  highlightTone?: "danger" | "warn";
+}) {
+  const grouped = createMemo(() => groupApprovalFilePaths(props.paths));
+  const countLabel = createMemo(() => {
+    const count = grouped().items.length;
+    return count === 1
+      ? t("approval.patchFileCountSingle")
+      : t("approval.patchFileCountPlural", { count });
+  });
+
+  return (
+    <Show when={grouped().items.length > 0}>
+      <div
+        data-approval-file-list="true"
+        class="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)]"
+      >
+        <div class="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-inset)]/70 px-2.5 py-1.5 text-[11px] text-[var(--text-muted)]">
+          <div class="flex items-start gap-1.5 min-w-0 flex-1">
+            <Folder size={12} class="mt-[2px] shrink-0 opacity-75" />
+            <Show
+              when={grouped().commonDir}
+              fallback={<span class="font-medium text-[var(--text-secondary)]">{t("approval.patchTargetFilesTitle")}</span>}
+            >
+              {(dir) => (
+                <span
+                  class="font-mono leading-snug text-[var(--text-secondary)] selectable-text min-w-0"
+                  title={dir()}
+                >
+                  <PathWithSlashBreaks path={dir()} />
+                </span>
+              )}
+            </Show>
+          </div>
+          <span class="shrink-0 whitespace-nowrap rounded-md bg-[var(--bg-panel)]/90 px-1.5 py-0.5 font-mono text-[10.5px] leading-none tabular-nums text-[var(--text-muted)] border border-[var(--border-subtle)]">
+            {countLabel()}
+          </span>
+        </div>
+
+        <ul class="divide-y divide-[var(--border-subtle)]/70 max-h-[180px] overflow-y-auto">
+          <For each={grouped().items}>
+            {(item) => {
+              const isHighlighted = () =>
+                Boolean(props.highlightedPath) &&
+                grouped().items.length > 1 &&
+                item.fullPath === props.highlightedPath;
+              const isDanger = () => props.highlightTone === "danger";
+              return (
+                <li
+                  title={item.fullPath}
+                  class={`flex items-center gap-2 px-2.5 py-1.5 min-w-0 transition-colors ${
+                    isHighlighted()
+                      ? isDanger()
+                        ? "bg-[var(--danger-surface)]/45"
+                        : "bg-[var(--warn-surface)]/45"
+                      : "hover:bg-[var(--bg-hover)]/60"
+                  }`}
+                >
+                  <FileIcon
+                    node={{ path: item.fullPath, type: "file" }}
+                    class="h-3.5 w-3.5 shrink-0"
+                  />
+                  <div class="flex items-baseline gap-1.5 min-w-0 flex-1 selectable-text">
+                    <span
+                      class={`font-mono text-[11.5px] font-medium text-[var(--text-primary)] truncate ${
+                        item.subDir ? "shrink-0 max-w-[70%]" : "min-w-0"
+                      }`}
+                    >
+                      {item.fileName}
+                    </span>
+                    <Show when={item.subDir}>
+                      <span class="font-mono text-[11px] text-[var(--text-muted)] truncate min-w-0">
+                        {item.subDir}
+                      </span>
+                    </Show>
+                  </div>
+                  <Show when={isHighlighted()}>
+                    <span
+                      class={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-medium border ${
+                        isDanger()
+                          ? "border-[var(--danger-border)]/70 bg-[var(--danger-surface)] text-[var(--danger-text)]"
+                          : "border-[var(--warn-border)]/70 bg-[var(--warn-surface)] text-[var(--warn-text)]"
+                      }`}
+                    >
+                      {t("approval.patchTriggerBadge")}
+                    </span>
+                  </Show>
+                </li>
+              );
+            }}
+          </For>
+        </ul>
+      </div>
+    </Show>
+  );
+}
+
+const MAX_COLORIZED_PATCH_LINES = 500;
+
+function patchLineClass(kind: PatchLineKind): string {
+  switch (kind) {
+    case "file":
+      return "font-semibold text-[var(--accent-text)]";
+    case "meta":
+      return "text-[var(--text-faint)]";
+    case "hunk":
+      return "text-[var(--violet-text)]";
+    case "add":
+      return "text-[var(--ok-text)]";
+    case "del":
+      return "text-[var(--danger-text)]";
+    default:
+      return "text-[var(--text-secondary)]";
+  }
+}
+
+/**
+ * Styled native `<details>` disclosure for apply_patch payloads. Preserves the
+ * exact `<details><pre>` DOM structure and character-for-character `textContent`
+ * contract while providing diff stats, smooth styling, and line coloring.
+ */
+export function ApprovalPatchPreview(props: { patchBody: string; missingPatch: boolean }) {
+  const stats = createMemo(() => countPatchDiffStats(props.patchBody));
+  const lines = createMemo(() => props.patchBody.split("\n"));
+
+  return (
+    <Show
+      when={!props.missingPatch}
+      fallback={
+        <div
+          role="alert"
+          class="flex items-start gap-1.5 rounded-lg border border-[var(--danger-border)]/70 bg-[var(--danger-surface)]/65 px-2.5 py-2 text-[11.5px] leading-snug text-[var(--danger-text)]"
+        >
+          <AlertTriangle size={12.5} class="mt-0.5 shrink-0" />
+          <span>{t("approval.patchPreviewUnavailable")}</span>
+        </div>
+      }
+    >
+      <details class="group overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)]">
+        <summary class="flex cursor-pointer list-none items-center justify-between gap-2 px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] select-none [&::-webkit-details-marker]:hidden">
+          <span class="inline-flex items-center gap-1.5 min-w-0">
+            <FileCode2 size={12} class="shrink-0 text-[var(--text-muted)]" />
+            <span>{t("approval.patchPreview")}</span>
+          </span>
+          <span class="inline-flex items-center gap-1.5 shrink-0">
+            <Show when={stats().additions > 0 || stats().deletions > 0}>
+              <DiffChanges changes={stats()} />
+            </Show>
+            <ChevronRight
+              size={12}
+              class="text-[var(--text-muted)] transition-transform duration-150 group-open:rotate-90"
+            />
+          </span>
+        </summary>
+        <div class="border-t border-[var(--border-subtle)] bg-[var(--bg-code)]">
+          <pre class="max-h-[220px] overflow-auto px-2.5 py-2 font-mono text-[11px] leading-[1.55] text-[var(--text-primary)] selectable-text whitespace-pre">
+            <Show when={lines().length <= MAX_COLORIZED_PATCH_LINES} fallback={props.patchBody}>
+              <For each={lines()}>
+                {(line, index) => (
+                  <>
+                    <Show when={line.length > 0}>
+                      <span class={patchLineClass(classifyPatchLine(line))}>{line}</span>
+                    </Show>
+                    {index() < lines().length - 1 ? "\n" : ""}
+                  </>
+                )}
+              </For>
+            </Show>
+          </pre>
+        </div>
+      </details>
+    </Show>
+  );
 }
 
 export function ApprovalDiffList(props: { diffs: ExtractedPermissionDiff[] }) {

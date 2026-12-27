@@ -302,3 +302,152 @@ export function extractGlobalPermissionRules(
   }
   return rules.sort((a, b) => a.tool.localeCompare(b.tool) || a.pattern.localeCompare(b.pattern));
 }
+
+export interface GroupedApprovalFile {
+  fullPath: string;
+  fileName: string;
+  subDir: string;
+}
+
+export interface GroupedApprovalFileList {
+  commonDir: string;
+  items: GroupedApprovalFile[];
+}
+
+interface ParsedApprovalPath {
+  fullPath: string;
+  sep: "/" | "\\";
+  prefix: string;
+  dirSegments: string[];
+  fileName: string;
+}
+
+function parseApprovalPath(raw: string): ParsedApprovalPath {
+  const sep: "/" | "\\" = raw.includes("\\") && !raw.includes("/") ? "\\" : "/";
+  const trimmed = sep === "\\" ? raw.replace(/\\+$/g, "") : raw.replace(/\/+$/g, "");
+  let prefix = "";
+  let segments: string[] = [];
+
+  if (sep === "\\") {
+    const unc = trimmed.match(/^(\\\\[^\\]+\\[^\\]+)(?:\\(.*))?$/);
+    if (unc) {
+      prefix = unc[1];
+      segments = unc[2] ? unc[2].split("\\").filter(Boolean) : [];
+    } else {
+      const drive = trimmed.match(/^([A-Za-z]:)(?:\\(.*))?$/);
+      if (drive) {
+        prefix = `${drive[1]}\\`;
+        segments = drive[2] ? drive[2].split("\\").filter(Boolean) : [];
+      } else {
+        segments = trimmed.split("\\").filter(Boolean);
+      }
+    }
+  } else {
+    const isAbs = trimmed.startsWith("/");
+    prefix = isAbs ? "/" : "";
+    const body = isAbs ? trimmed.slice(1) : trimmed;
+    segments = body ? body.split("/").filter(Boolean) : [];
+  }
+
+  const fileName = segments.length > 0 ? segments[segments.length - 1] : raw;
+  const dirSegments = segments.length > 1 ? segments.slice(0, -1) : [];
+  return { fullPath: raw, sep, prefix, dirSegments, fileName };
+}
+
+function formatDirSegments(prefix: string, segments: string[], sep: "/" | "\\"): string {
+  if (segments.length === 0) return prefix;
+  if (!prefix) return segments.join(sep);
+  if (prefix.endsWith(sep)) return `${prefix}${segments.join(sep)}`;
+  return `${prefix}${sep}${segments.join(sep)}`;
+}
+
+/**
+ * Groups approval target file paths by their longest shared parent directory so
+ * long repeated prefixes stay in one header instead of burying filenames.
+ */
+export function groupApprovalFilePaths(paths: readonly string[]): GroupedApprovalFileList {
+  const parsed = paths.map((p) => parseApprovalPath(String(p)));
+  if (parsed.length === 0) return { commonDir: "", items: [] };
+
+  const first = parsed[0];
+  let commonLen = first.dirSegments.length;
+  for (let i = 1; i < parsed.length; i++) {
+    const cur = parsed[i];
+    if (cur.sep !== first.sep || cur.prefix !== first.prefix) {
+      commonLen = 0;
+      break;
+    }
+    const limit = Math.min(commonLen, cur.dirSegments.length);
+    let matched = 0;
+    while (matched < limit && first.dirSegments[matched] === cur.dirSegments[matched]) {
+      matched++;
+    }
+    commonLen = matched;
+    if (commonLen === 0) break;
+  }
+
+  const commonDir =
+    commonLen > 0
+      ? formatDirSegments(first.prefix, first.dirSegments.slice(0, commonLen), first.sep)
+      : "";
+
+  const items: GroupedApprovalFile[] = parsed.map((p) => {
+    const subDir =
+      commonLen > 0
+        ? p.dirSegments.slice(commonLen).join(p.sep)
+        : formatDirSegments(p.prefix, p.dirSegments, p.sep);
+    return {
+      fullPath: p.fullPath,
+      fileName: p.fileName,
+      subDir,
+    };
+  });
+
+  return { commonDir, items };
+}
+
+export interface PatchDiffStats {
+  additions: number;
+  deletions: number;
+}
+
+/** Counts added/removed lines in an apply_patch or unified diff payload for summary preview. */
+export function countPatchDiffStats(patch: string): PatchDiffStats {
+  let additions = 0;
+  let deletions = 0;
+  for (const line of patch.split("\n")) {
+    if (line.startsWith("+") && !line.startsWith("+++")) {
+      additions++;
+    } else if (line.startsWith("-") && !line.startsWith("---")) {
+      deletions++;
+    }
+  }
+  return { additions, deletions };
+}
+
+export type PatchLineKind = "meta" | "file" | "hunk" | "add" | "del" | "context";
+
+export function classifyPatchLine(line: string): PatchLineKind {
+  if (
+    line.startsWith("*** Update File:") ||
+    line.startsWith("*** Add File:") ||
+    line.startsWith("*** Delete File:") ||
+    line.startsWith("*** Move to:") ||
+    line.startsWith("+++ ") ||
+    line.startsWith("--- ") ||
+    line.startsWith("diff --git ")
+  ) {
+    return "file";
+  }
+  if (
+    line.startsWith("*** Begin Patch") ||
+    line.startsWith("*** End Patch") ||
+    line.startsWith("*** End of File")
+  ) {
+    return "meta";
+  }
+  if (line.startsWith("@@")) return "hunk";
+  if (line.startsWith("+")) return "add";
+  if (line.startsWith("-")) return "del";
+  return "context";
+}
