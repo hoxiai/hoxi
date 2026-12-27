@@ -171,6 +171,14 @@ function initialWorkWorkspaceDirs(): string[] {
 }
 
 const [workWorkspaceDirs, setWorkWorkspaceDirs] = createSignal<string[]>(initialWorkWorkspaceDirs());
+const [extraWorkSurfaceDirs, setExtraWorkSurfaceDirs] = createSignal<string[]>([]);
+
+export function syncExtraWorkSurfaceDirs(dirs: ReadonlyArray<string | null | undefined>): void {
+  const next = Array.from(new Set(dirs.map((d) => stripWorktreePath(d)).filter((p) => Boolean(p) && !isInvalidProjectPath(p) && !isDefaultWorkspacePath(p)))).sort();
+  const prev = extraWorkSurfaceDirs();
+  if (prev.length === next.length && prev.every((v, i) => v === next[i])) return;
+  setExtraWorkSurfaceDirs(next);
+}
 
 export function recordWorkWorkspaceDir(pathOrDir?: string | null): void {
   const norm = stripWorktreePath(pathOrDir);
@@ -220,6 +228,7 @@ interface SavedProfileSnap {
 let cachedLookup: FolderLookup | null = null;
 let cachedDefDir = "";
 let cachedWorkDirs: string[] | null = null;
+let cachedExtraWorkDirs: string[] | null = null;
 let cachedSessRev = -1;
 let cachedSessMutVer = -1;
 let cachedRawSessionIndex: Record<string, SessionIndexEntry> | null = null;
@@ -306,6 +315,7 @@ function savedProfileMatchesSnap(w: WorkspaceProfile | undefined, snap: SavedPro
 function getFolderLookup(): FolderLookup {
   const defDir = normalizeFolderPath(defaultWorkspaceDir());
   const wDirs = workWorkspaceDirs();
+  const extraDirs = extraWorkSurfaceDirs();
   const sessRev = sessionSurfaceRevision();
   const sessMutVer = getSessionIndexMutationVersion();
   trackFolderLookupSources();
@@ -342,6 +352,7 @@ function getFolderLookup(): FolderLookup {
     cachedLookup !== null &&
     defDir === cachedDefDir &&
     wDirs === cachedWorkDirs &&
+    extraDirs === cachedExtraWorkDirs &&
     sessionIndexSame &&
     rawSaved.length === cachedSavedSnaps.length &&
     rawDismissed.length === cachedDismissedItems.length;
@@ -418,6 +429,7 @@ function getFolderLookup(): FolderLookup {
 
   cachedDefDir = defDir;
   cachedWorkDirs = wDirs;
+  cachedExtraWorkDirs = extraDirs;
   cachedSavedSnaps = rawSaved.map((w) => ({
     ref: w,
     id: w?.id,
@@ -439,7 +451,7 @@ function getFolderLookup(): FolderLookup {
     visibleProfileByDir: buildProfileDirMap(visibleList),
     nonHiddenProfileByDir: buildProfileDirMap(nonHiddenList),
     anyProfileByDir: buildProfileDirMap(allList),
-    workDirsSet: new Set(wDirs),
+    workDirsSet: new Set([...wDirs, ...extraDirs]),
     sessionSurfaceByDir: cachedSessionSurfaceByDir,
     workSurfaceByDir: new Map<string, boolean>(),
   };
