@@ -11,12 +11,7 @@ import { reconcileSessionsInPlace, replaceSessionFromEvent } from "../store/work
 import { exitSessionWorktree } from "../store/session-lifecycle";
 import { setWorkspace, workspace } from "../store/workspace";
 import { assertEqual, assertTrue, describe, it } from "./test-harness";
-import {
-  dismissSharedBranchNotice,
-  isSharedBranchNoticeDismissed,
-  markSessionDeleted,
-  sessionDirectory,
-} from "../store/session-query";
+import { sessionDirectory } from "../store/session-query";
 import { cancelScheduledWorktreeStatus } from "../store/session-diffs";
 
 async function withFixture(run: () => Promise<void>) {
@@ -330,15 +325,6 @@ describe("local CLI sandbox settings", () => {
       // New thread draft in /runner-project also sees ses_local_a as active local peer
       const peersForDraft = concurrentLocalPeerSessions(null);
       assertEqual(peersForDraft.map((s) => s.id).join(","), "ses_local_a");
-
-      // Dismissing for ["ses_local_a"] hides notice until a new peer becomes active, and cleans up on delete
-      assertEqual(isSharedBranchNoticeDismissed("ses_local_b", ["ses_local_a"]), false);
-      dismissSharedBranchNotice("ses_local_b", ["ses_local_a"]);
-      assertEqual(isSharedBranchNoticeDismissed("ses_local_b", ["ses_local_a"]), true);
-      assertEqual(isSharedBranchNoticeDismissed("ses_local_b", ["ses_local_a", "ses_local_d"]), false);
-
-      markSessionDeleted("ses_local_b");
-      assertEqual(isSharedBranchNoticeDismissed("ses_local_b", ["ses_local_a"]), false);
     });
   });
 

@@ -54,25 +54,52 @@ async function checkDraftIsolation(results: string[]) {
   document.body.append(host);
   const dispose = render(() => <Composer />, host);
   const byText = (label: string) => Array.from(host.querySelectorAll("button")).find((el) => el.textContent?.trim() === label);
+  const sandboxTrigger = () => host.querySelector<HTMLButtonElement>('[data-testid="sandbox-pill-trigger"]');
+  const sandboxPopover = () => host.querySelector<HTMLElement>('[data-testid="sandbox-popover"]');
+  const isSandboxMenuOpen = () => {
+    const el = sandboxPopover();
+    return Boolean(el && el.dataset.state !== "exit" && el.dataset.state !== "closed");
+  };
+  const peersDot = () => host.querySelector('[data-testid="sandbox-concurrent-peers-dot"]');
+  const peersNotice = () => host.querySelector('[data-testid="sandbox-concurrent-peers-notice"]');
+  const shelfHasSharedBranchText = () =>
+    Array.from(host.querySelectorAll("*")).some(
+      (el) =>
+        el.children.length === 0 &&
+        !el.closest('[data-testid="sandbox-popover"]') &&
+        (el.textContent || "").includes(t("timeline.sharedBranchActivePill", { count: 1 }))
+    );
+  const openSandboxMenu = () => {
+    if (!isSandboxMenuOpen()) sandboxTrigger()!.click();
+  };
+  const clickDraftIsolate = () => {
+    openSandboxMenu();
+    byText(t("tasks.draftIsolate"))!.click();
+  };
   const send = () => Array.from(host.querySelectorAll("button")).find((el) => el.title.startsWith(`${t("timeline.send")} (`))!.click();
   try {
     await frame();
-    byText(t("tasks.draftIsolate"))!.click();
+    assertTrue(!shelfHasSharedBranchText() && !isSandboxMenuOpen(), "concurrent peer notice must stay folded out of ComposerShelf");
+    assertTrue(!!peersDot(), "sandbox pill should show a compact dot for concurrent local peers");
+    assertTrue(sandboxTrigger()!.title.includes(t("timeline.sharedBranchActiveTooltip", { titles: peer.title })));
+    clickDraftIsolate();
     assertEqual(appSettings.defaultSandboxMode, "local");
     assertEqual(creates.length, 0);
+    assertTrue(!peersDot());
     byText(t("tasks.draftUseShared"))!.click();
-    byText(t("tasks.draftIsolate"))!.click();
+    assertTrue(!!peersDot());
+    clickDraftIsolate();
     startNewThreadDraft();
-    assertTrue(!!byText(t("tasks.draftIsolate")), "new drafts must not inherit an earlier choice");
-    byText(t("tasks.draftIsolate"))!.click();
+    assertTrue(!byText(t("tasks.draftUseShared")) && !!peersDot(), "new drafts must not inherit an earlier choice");
+    clickDraftIsolate();
     setWorkspace("rootDir", "/different");
-    assertTrue(!byText(t("tasks.draftUseShared")) && !byText(t("tasks.draftIsolate")));
+    assertTrue(!byText(t("tasks.draftUseShared")) && !peersDot() && !byText(t("tasks.draftIsolate")));
     setWorkspace("rootDir", dir);
-    byText(t("tasks.draftIsolate"))!.click();
+    clickDraftIsolate();
     setWorkspace("statusBySession", peer.id, { type: "idle" });
     assertTrue(!!byText(t("tasks.draftUseShared")));
     assertEqual(sends.length, 0);
-    results.push("one-off isolation is reversible, draft-scoped and never changes settings or creates a session on click");
+    results.push("one-off isolation is folded into the sandbox pill, reversible, draft-scoped and never changes settings or creates a session on click");
     const field = host.querySelector("textarea")!;
     field.value = "Update tests";
     field.dispatchEvent(new Event("input", { bubbles: true }));
@@ -96,7 +123,7 @@ async function checkDraftIsolation(results: string[]) {
     results.push("setup and transport failures preserve the draft without a local fallback, and retry sends only to the worktree");
     startNewThreadDraft();
     setWorkspace("statusBySession", peer.id, { type: "busy" });
-    byText(t("tasks.draftIsolate"))!.click();
+    clickDraftIsolate();
     field.value = "Isolate this one";
     field.dispatchEvent(new Event("input", { bubbles: true }));
     send(); await frame();
@@ -110,6 +137,19 @@ async function checkDraftIsolation(results: string[]) {
     assertDeepEqual(sends, [isolated, isolated, isolated]);
     assertTrue(!byText(t("tasks.draftUseShared")));
     results.push("late worktree provisioning cannot activate over or erase a newer draft in the same directory");
+    const busyLocal = { id: "ses_busy_local", directory: dir, title: "Current", sandboxMode: "local" as const, time: { created: 2, updated: 3 } };
+    setWorkspace("sessions", [peer, busyLocal]);
+    setWorkspace("activeSessionID", busyLocal.id);
+    setWorkspace("statusBySession", busyLocal.id, { type: "busy" });
+    await frame();
+    assertTrue(!shelfHasSharedBranchText() && !isSandboxMenuOpen());
+    assertTrue(!!peersDot());
+    openSandboxMenu();
+    assertTrue(!!peersNotice() && !byText(t("timeline.sharedBranchIsolateBtn")), "busy sessions keep concurrent peer details inside the sandbox menu without an unavailable switch button");
+    sandboxTrigger()!.click();
+    setWorkspace("statusBySession", busyLocal.id, { type: "idle" });
+    setWorkspace("activeSessionID", null);
+    setWorkspace("sessions", [peer]);
     const originalFetch = window.fetch;
     const originalStage = hoxiAPI.stageWorkspaceFile;
     const url = `/api/hoxi/file/content?path=inputs%2Fclip.wav&directory=${encodeURIComponent(dir)}&raw=1`;

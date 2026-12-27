@@ -216,7 +216,7 @@ export function ComposerBottomToolbar(props: {
   onOpenSkills: () => void;
   onOpenCodeSearch: () => void;
   onOpenConvoy: () => void;
-  onSwitchSandbox: (mode: "local" | "worktree") => void;
+  onSwitchSandbox: (mode: "local" | "worktree", onlyHere?: boolean) => void;
   onToggleEngine?: () => void;
   onEnhance: () => void;
   onChooseFolder: () => void;
@@ -275,11 +275,12 @@ export function ComposerBottomToolbar(props: {
               <ComposerSandboxPill
                 mode={props.sandboxMode}
                 switching={props.switchingSandbox}
+                sending={props.sending}
                 busy={props.busy}
                 sessionID={props.sessionID}
                 directory={props.directory}
                 forking={props.forking}
-                onToggle={(m) => props.onSwitchSandbox(m)}
+                onToggle={(m, onlyHere) => props.onSwitchSandbox(m, onlyHere)}
                 onFork={props.onFork}
               />
             </Show>

@@ -1,5 +1,5 @@
 // web/src/components/timeline/ComposerSandboxPill.tsx
-import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, on, onCleanup, Show } from "solid-js";
 import { Presence } from "../motion/Presence";
 import {
   Check,
@@ -13,11 +13,15 @@ import {
 } from "lucide-solid";
 import {
   canForkSession,
+  concurrentLocalPeerSessions,
   fetchSandboxSession,
+  isSessionTaskActive,
   openDiffInInspector,
   refreshWorktreeStatus,
+  sessionDockRequests,
   workspace,
 } from "../../store/workspace";
+import { isWorkSurface } from "../layout/surface-extension";
 import { t } from "../../i18n";
 import { collectCycleChangedFiles } from "./tool-card-state";
 import { WorktreeVerifySection } from "./worktree-verify-section";
@@ -27,8 +31,9 @@ import SandboxLifecycleSection from "./SandboxLifecycleSection";
 export function ComposerSandboxPill(props: {
   mode: "local" | "worktree";
   switching: boolean;
+  sending?: boolean;
   busy: boolean;
-  onToggle: (target: "local" | "worktree") => void;
+  onToggle: (target: "local" | "worktree", onlyHere?: boolean) => void;
   sessionID?: string | null;
   directory?: string | null;
   forking?: boolean;
@@ -61,6 +66,14 @@ export function ComposerSandboxPill(props: {
       stale = true;
     });
   });
+
+  createEffect(
+    on(
+      [() => props.sessionID, () => props.directory],
+      () => setOpen(false),
+      { defer: true }
+    )
+  );
 
   createEffect(() => {
     if (!open()) return;
@@ -102,21 +115,42 @@ export function ComposerSandboxPill(props: {
   });
 
   const isDefaultLocal = () => props.mode === "local";
+  const concurrentLocalPeers = createMemo(() => {
+    if (isWorkSurface() || props.mode !== "local") return [];
+    return concurrentLocalPeerSessions(props.sessionID ?? null, props.directory);
+  });
+  const concurrentPeerTitles = createMemo(() =>
+    concurrentLocalPeers()
+      .map((p) => p.title?.trim() || p.id)
+      .slice(0, 4)
+      .join(", ")
+  );
+  const hasConcurrentLocalPeers = () => concurrentLocalPeers().length > 0;
+  const dockWaiting = createMemo(() => sessionDockRequests(props.sessionID ?? null).waiting);
+  const canIsolateFromNotice = () => !props.busy && !dockWaiting();
+  const isolateDisabled = () =>
+    props.switching || Boolean(props.sending) || isSessionTaskActive(props.sessionID ?? null);
   const hasCompactBadges = () =>
     changedFilesCount() > 0 ||
     commandSandboxOn() ||
+    hasConcurrentLocalPeers() ||
     activeWorktree()?.setupStatus === "failed" ||
     activeWorktree()?.runStatus === "running";
-  const pillTooltip = () =>
-    props.mode === "worktree"
-      ? `${t("timeline.sandboxWorktreeMode")} · ${t("timeline.sandboxWorktreeTooltip")}`
-      : `${t("timeline.sandboxLocalMode")} · ${t("timeline.sandboxLocalTooltip")}`;
+  const pillTooltip = () => {
+    if (props.mode === "worktree") {
+      return `${t("timeline.sandboxWorktreeMode")} · ${t("timeline.sandboxWorktreeTooltip")}`;
+    }
+    const base = `${t("timeline.sandboxLocalMode")} · ${t("timeline.sandboxLocalTooltip")}`;
+    if (!hasConcurrentLocalPeers()) return base;
+    return `${base} · ${t("timeline.sharedBranchActiveTooltip", { titles: concurrentPeerTitles() })}`;
+  };
 
   return (
     <div class="relative inline-block shrink-0 select-none">
       <button
         ref={buttonRef}
         type="button"
+        data-testid="sandbox-pill-trigger"
         onClick={() => {
           setErrorMsg(null);
           setOpen((v) => !v);
@@ -159,6 +193,14 @@ export function ComposerSandboxPill(props: {
           </span>
         </Show>
 
+        <Show when={hasConcurrentLocalPeers()}>
+          <span
+            data-testid="sandbox-concurrent-peers-dot"
+            class="h-1.5 w-1.5 rounded-full bg-[var(--warn)] shrink-0"
+            aria-hidden="true"
+          />
+        </Show>
+
         <Show when={activeWorktree()?.setupStatus === "failed"}>
           <span
             class="h-1.5 w-1.5 rounded-full bg-rose-500 shrink-0"
@@ -195,6 +237,7 @@ export function ComposerSandboxPill(props: {
         {(state) => (
         <div
           ref={menuRef}
+          data-testid="sandbox-popover"
           data-state={state()}
           style={{ "--hoxi-origin": "bottom left" }}
           class="hoxi-popover absolute bottom-full left-0 mb-2 w-[304px] max-h-[min(70vh,640px)] overflow-y-auto rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5 z-50"
@@ -276,6 +319,44 @@ export function ComposerSandboxPill(props: {
               </Show>
             </button>
           </div>
+
+          <Show when={hasConcurrentLocalPeers()}>
+            <div
+              data-testid="sandbox-concurrent-peers-notice"
+              class="mt-1.5 rounded-xl border border-[var(--warn-border)]/70 bg-[var(--warn-surface)] px-2.5 py-2 text-[11.5px]"
+            >
+              <div class="flex items-start gap-2">
+                <GitBranch size={12.5} class="mt-0.5 shrink-0 text-[var(--warn)]" />
+                <div class="min-w-0 flex-1 space-y-1">
+                  <div class="font-medium text-[var(--warn-text)] leading-snug">
+                    {t("timeline.sharedBranchActivePill", { count: concurrentLocalPeers().length })}
+                  </div>
+                  <Show when={concurrentPeerTitles()}>
+                    <div
+                      class="text-[11px] leading-snug text-[var(--text-secondary)] truncate"
+                      title={concurrentPeerTitles()}
+                    >
+                      {concurrentPeerTitles()}
+                    </div>
+                  </Show>
+                  <Show when={canIsolateFromNotice()}>
+                    <button
+                      type="button"
+                      disabled={isolateDisabled()}
+                      title={t("tasks.isolationHint")}
+                      onClick={() => {
+                        props.onToggle("worktree", true);
+                        setOpen(false);
+                      }}
+                      class="mt-1 inline-flex items-center gap-1 rounded-lg bg-[var(--accent-surface)] px-2 py-1 text-[11px] font-medium text-[var(--accent-text)] hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      {props.sessionID ? t("timeline.sharedBranchIsolateBtn") : t("tasks.draftIsolate")}
+                    </button>
+                  </Show>
+                </div>
+              </div>
+            </div>
+          </Show>
 
           {/* OS-level Command Confinement */}
           <CommandSandboxToggle

@@ -754,7 +754,7 @@ export default function Composer() {
             onOpenSkills={() => openSkillsBrowser(selectedSkill()?.key)}
             onOpenCodeSearch={() => setCodeSearchOpen(true)}
             onOpenConvoy={() => setConvoyOpen(true)}
-            onSwitchSandbox={(m) => void sandbox.toggle(m)}
+            onSwitchSandbox={(m, onlyHere) => void sandbox.toggle(m, onlyHere)}
             onToggleEngine={() => void switchActiveSessionEngine(sessionRuntimeForID(sessionID()) === "native" ? "opencode" : "native")}
             onEnhance={() => void onEnhance()}
             onChooseFolder={() => void chooseFolder()}

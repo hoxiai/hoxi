@@ -21,10 +21,8 @@ import {
   canRetryConvoyPlan,
   clearReviewComments,
   collectCurrentTaskTurns,
-  concurrentLocalPeerSessions,
   currentTaskHistoryScope,
   dismissSessionSpawnedConvoyPlan,
-  dismissSharedBranchNotice,
   forgetSessionTaskHistory,
   formatConvoyElapsed,
   formatConvoyTaskTitle,
@@ -33,14 +31,12 @@ import {
   isConvoyPlanTerminal,
   isSessionBusy,
   isSessionDeleted,
-  isSharedBranchNoticeDismissed,
   hasOlderSessionHistory,
   loadCurrentTaskHistory,
   mergeConvoyPlan,
   openFileInInspector,
   recordSessionConvoyPlan,
   removeReviewComment,
-  resolveEffectiveSandboxMode,
   retryConvoyPlan,
   selectSession,
   sessionDockRequests,
@@ -53,7 +49,6 @@ import {
   type ConvoyPlan,
   type ConvoyTaskState,
 } from "../../store/workspace";
-import { isWorkSurface } from "../layout/surface-extension";
 import ApprovalDockStack from "../approval/ApprovalDockStack";
 import QuestionDock from "../approval/QuestionDock";
 import { FileIcon } from "../icons";
@@ -63,7 +58,6 @@ import { ConvoyAppendBar } from "./ConvoyAppendBar";
 import { ConvoyFinalizeBadge, ConvoyStatusIcon, convoyStatusLabel, PlanProgressBar } from "./inline-subtask-rows";
 import PendingRequestRecoveryBanner from "./PendingRequestRecoveryBanner";
 import PlanFollowupBar from "./PlanFollowupBar";
-import AwaitingReplyBanner from "./AwaitingReplyBanner";
 import RevertBanner from "./RevertBanner";
 import TaskProgressCard from "./TaskProgressCard";
 import { collectCycleChangedFiles } from "./tool-card-state";
@@ -80,19 +74,6 @@ export default function ComposerShelf(props: { sandbox?: ReturnType<typeof creat
   let subtasksContainerRef: HTMLDivElement | undefined;
 
   const sessionID = () => workspace.activeSessionID;
-
-  const concurrentLocalPeers = createMemo(() => {
-    if (isWorkSurface()) return [];
-    const sid = sessionID();
-    if ((props.sandbox?.mode() ?? resolveEffectiveSandboxMode(sid)) !== "local") return [];
-    return concurrentLocalPeerSessions(sid);
-  });
-  const concurrentPeerIDs = createMemo(() => concurrentLocalPeers().map((p) => p.id));
-  const showSharedBranchPill = createMemo(
-    () =>
-      concurrentPeerIDs().length > 0 &&
-      !isSharedBranchNoticeDismissed(sessionID(), concurrentPeerIDs())
-  );
 
   const spawnedPlans = createMemo(() => getSessionSpawnedConvoyPlans(sessionID()));
   const spawnedPlanByID = createMemo(() => {
@@ -319,7 +300,6 @@ export default function ComposerShelf(props: { sandbox?: ReturnType<typeof creat
       {/* Context chips share one shelf with the compact task entry on the right. */}
       <div class="flex items-center gap-2">
         <div class="mb-2 flex min-w-0 flex-1 items-center justify-center gap-2 flex-wrap empty:hidden">
-          <Show when={!requests().waiting}><AwaitingReplyBanner /></Show>
           <RevertBanner />
           <PlanFollowupBar />
           <ChangedFilesSummary files={changedFiles()} variant="pill" resetKey={sessionID()} />
@@ -330,41 +310,6 @@ export default function ComposerShelf(props: { sandbox?: ReturnType<typeof creat
               {t("tasks.draftIsolated")}
               <button type="button" disabled={props.sandbox?.disabled()} onClick={() => void props.sandbox?.toggle("local", true)}
                 class="cursor-pointer underline disabled:opacity-50">{t("tasks.draftUseShared")}</button>
-            </div>
-          </Show>
-          <Show when={showSharedBranchPill()}>
-            <div
-              title={t("timeline.sharedBranchActiveTooltip", {
-                titles: concurrentLocalPeers()
-                  .map((p) => p.title?.trim() || p.id)
-                  .slice(0, 4)
-                  .join(", "),
-              })}
-              class="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/85 px-2.5 py-1 text-[12px] text-[var(--text-secondary)]"
-            >
-              <GitBranch size={12} class="shrink-0 text-[var(--accent-primary)]" />
-              <span class="truncate max-w-[340px]">
-                {t("timeline.sharedBranchActivePill", { count: concurrentLocalPeers().length })}
-              </span>
-              <Show when={props.sandbox && !isSessionBusy(sessionID()) && !requests().waiting}>
-                <button
-                  type="button"
-                  disabled={props.sandbox?.disabled()}
-                  title={t("tasks.isolationHint")}
-                  onClick={() => void props.sandbox?.toggle("worktree", true)}
-                  class="rounded bg-[var(--accent-surface)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent-primary)] hover:opacity-90 cursor-pointer shrink-0"
-                >
-                  {sessionID() ? t("timeline.sharedBranchIsolateBtn") : t("tasks.draftIsolate")}
-                </button>
-              </Show>
-              <button
-                type="button"
-                aria-label={t("common.close")}
-                onClick={() => dismissSharedBranchNotice(sessionID(), concurrentPeerIDs())}
-                class="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
-              >
-                <X size={11} />
-              </button>
             </div>
           </Show>
 
