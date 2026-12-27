@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -231,6 +232,13 @@ func TestNativeSteerAppendDoesNotAbortBusyCLISession(t *testing.T) {
 	repoDir := initTestGitRepo(t)
 	stateRoot := t.TempDir()
 	t.Setenv("HOME", stateRoot)
+	// Discovery runs before busy admission. Provide an executable placeholder
+	// that cannot launch a real CLI, even on a developer's machine.
+	bin := filepath.Join(stateRoot, "agy.exe")
+	if err := os.WriteFile(bin, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGY_BIN", bin)
 
 	wtMgr := worktree.NewManager(repoDir)
 	svc := NewService(repoDir, wtMgr, statusbar.NewTracker(), filepath.Join(stateRoot, "sessions"))

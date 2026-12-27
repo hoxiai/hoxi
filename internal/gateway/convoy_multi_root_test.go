@@ -10,6 +10,7 @@ import (
 
 	"github.com/hoxiai/hoxi/internal/orchestration"
 	"github.com/hoxiai/hoxi/internal/runner"
+	"github.com/hoxiai/hoxi/internal/sandbox"
 	"github.com/hoxiai/hoxi/internal/worktree"
 )
 
@@ -39,6 +40,30 @@ func (s stubConvoyWorkspaceResolver) CanonicalProjectID(projectID string) (strin
 
 func (s stubConvoyWorkspaceResolver) ProjectRoots(projectID string) []string {
 	return append([]string(nil), s.rootsBy[projectID]...)
+}
+
+func restrictedConvoyParent(t *testing.T, svc *runner.Service, dir string) string {
+	t.Helper()
+	parent, _, err := svc.CreateConversation(context.Background(), runner.CreateSessionRequest{
+		Title: "Restricted", Directory: dir, Runtime: string(runner.RuntimeNative),
+		SandboxMode: "local", CommandSandbox: true,
+	}, dir)
+	if !sandbox.Available() {
+		// Unsupported hosts must reject provisioning, but still enforce the
+		// cross-root restriction on a previously persisted sandbox session.
+		if err == nil || !strings.Contains(err.Error(), sandbox.UnavailableReason()) {
+			t.Fatalf("expected unavailable sandbox refusal, got %v", err)
+		}
+		rec := runner.SessionRecord{ID: "ses_restricted", ProjectDir: dir, WorktreePath: dir, Runtime: string(runner.RuntimeNative), CommandSandbox: true}
+		if err := svc.Store().Put(rec); err != nil {
+			t.Fatal(err)
+		}
+		return rec.ID
+	}
+	if err != nil {
+		t.Fatalf("create restricted parent: %v", err)
+	}
+	return parent.ID
 }
 
 func initCommittedGitRepo(t *testing.T, dir, filename, content string) string {
@@ -385,26 +410,17 @@ func TestConvoyMultiFolderRestrictedAndIsolatedParentBoundaries(t *testing.T) {
 
 	// 3. Restricted sessions (CommandSandbox, WorktreeWritesOnly, PathScope) and
 	//    unattended mode MUST be blocked from cross-root WorkspaceFolders, Create, and Merge.
-	cmdSandboxed, _, err := svc.CreateConversation(ctx, runner.CreateSessionRequest{
-		Title:          "Cmd Sandboxed",
-		Directory:      repoA,
-		Runtime:        string(runner.RuntimeNative),
-		SandboxMode:    "local",
-		CommandSandbox: true,
-	}, repoA)
-	if err != nil {
-		t.Fatalf("create command-sandboxed parent: %v", err)
-	}
-	if folders := backend.WorkspaceFolders(repoA, cmdSandboxed.ID); len(folders) != 0 {
+	cmdSandboxed := restrictedConvoyParent(t, svc, repoA)
+	if folders := backend.WorkspaceFolders(repoA, cmdSandboxed); len(folders) != 0 {
 		t.Fatalf("CommandSandbox parent must get no cross-root WorkspaceFolders, got %v", folders)
 	}
 	if _, err := backend.Create(ctx, orchestration.SessionRequest{
-		Directory: repoB, PlanDirectory: repoA, ParentSessionID: cmdSandboxed.ID,
+		Directory: repoB, PlanDirectory: repoA, ParentSessionID: cmdSandboxed,
 		Title: "Convoy · blocked-cmd", Isolated: true,
 	}); err == nil || !strings.Contains(err.Error(), "restricted session") {
 		t.Fatalf("CommandSandbox parent must reject cross-root Create, got %v", err)
 	}
-	if err := backend.Merge(cmdSandboxed.ID, []string{sesB}); err == nil || !strings.Contains(err.Error(), "different project") {
+	if err := backend.Merge(cmdSandboxed, []string{sesB}); err == nil || !strings.Contains(err.Error(), "different project") {
 		t.Fatalf("CommandSandbox parent must reject cross-root Merge, got %v", err)
 	}
 

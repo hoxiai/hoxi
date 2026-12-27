@@ -172,7 +172,7 @@ func TestComputerHUDLifecycleActionsBeaconAndEmergencyStop(t *testing.T) {
 	gw.setComputerOverlayHost(host)
 	defer gw.closeComputerHUD()
 
-	scope := computer.Scope{SessionID: "ses_hud1", Directory: "/tmp"}
+	scope := computer.Scope{SessionID: "ses_hud1", Directory: t.TempDir()}
 	if _, err := svc.Authorize(context.Background(), scope, desktop.app.ID); err != nil {
 		t.Fatalf("Authorize failed: %v", err)
 	}

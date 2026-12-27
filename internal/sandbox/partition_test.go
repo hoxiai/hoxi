@@ -168,9 +168,18 @@ func TestPartitionSeatbeltNetworkLocalRenderAndRejection(t *testing.T) {
 	}
 
 	// 2. NetworkLocal partition without listenPort keeps network-bind denied.
-	localNoPort, err := partitionProfile(NetworkLocal, scratch, root, leaf)
-	if err != nil {
-		t.Fatal(err)
+	var localNoPort Profile
+	if BackendName() == "" {
+		// Exercise the Seatbelt renderer without requiring macOS netstat on
+		// hosts where the OS sandbox cannot run. Never execute this fixture.
+		localNoPort = cloneProfile(denyProf)
+		localNoPort.Network.Mode = NetworkLocal
+		localNoPort.partition = &partitionView{root: root, leaf: leaf}
+	} else {
+		localNoPort, err = partitionProfile(NetworkLocal, scratch, root, leaf)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	localNoPortText, err := ProfileText(localNoPort)
 	if err != nil {

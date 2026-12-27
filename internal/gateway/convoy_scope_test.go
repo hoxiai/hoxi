@@ -80,19 +80,10 @@ func TestGatewayConvoyScopeClassificationAndRecovery(t *testing.T) {
 	}
 
 	// 3. Restricted parent session (CommandSandbox) returns restricted_session even when folder is added.
-	restrictedParent, _, err := svc.CreateConversation(ctx, runner.CreateSessionRequest{
-		Title:          "Restricted",
-		Directory:      repoHoxi,
-		Runtime:        string(runner.RuntimeNative),
-		SandboxMode:    "local",
-		CommandSandbox: true,
-	}, repoHoxi)
-	if err != nil {
-		t.Fatalf("create restricted parent: %v", err)
-	}
+	restrictedParent := restrictedConvoyParent(t, svc, repoHoxi)
 	_, err = orch.Create(orchestration.PlanRequest{
 		Directory:       repoHoxi,
-		ParentSessionID: restrictedParent.ID,
+		ParentSessionID: restrictedParent,
 		Tasks:           []orchestration.TaskSpec{{ID: "billing-r", Directory: repoPeer, Prompt: "Audit"}},
 	})
 	scopeErr = nil

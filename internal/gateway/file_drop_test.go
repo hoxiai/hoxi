@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -109,7 +110,8 @@ func TestFileInspectDroppedSecurityAndClassification(t *testing.T) {
 	}
 
 	// 4. Inspect mixed valid, external, file, missing, and blocked paths.
-	outsideFileURL := (&url.URL{Scheme: "file", Path: filepath.ToSlash(outside)}).String()
+	// A Windows drive letter belongs in the URL path (file:///C:/...), not the host.
+	outsideFileURL := (&url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(outside), "/")}).String()
 	reqPaths := []string{
 		filepath.Join(primary, "src"),
 		filepath.Join(secondary, "pkg"),
@@ -123,7 +125,7 @@ func TestFileInspectDroppedSecurityAndClassification(t *testing.T) {
 		filepath.Join(primary, ".hoxi"),
 		hoxiHome,
 		sshDir,
-		filepath.Dir(primary[:1]), // "/" on unix
+		filepath.VolumeName(primary) + string(filepath.Separator),
 		filepath.Join(fakeHome, "does-not-exist"),
 	}
 	if runtime.GOOS != "windows" {
