@@ -241,6 +241,20 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			key = scopeKey{directory: callerDir, session: callerSession}
 		}
 	}
+	liveInput := isLiveInputAction(action.Action)
+	readOnlyProbe := action.Action == "snapshot" || action.Action == "screenshot" || action.Action == "diagnostics"
+	canColdStart := action.Action == "navigate" || action.Action == "tab_new"
+	autoBackground := false
+	if path == "action" && agent && canColdStart &&
+		strings.HasPrefix(key.session, "workstore_") && callerSession != "" && key.session != callerSession &&
+		s.DefaultMode() == DefaultModeWindow && !s.hasActiveScope(key) {
+		// No desktop browser or attached tab is open for this store/session:
+		// lazy-launch a session-level background headless Chrome inheriting the
+		// Work App isolated profile (e.g. store-<app>-*) instead of blocking
+		// or popping up an unwanted desktop window.
+		key = scopeKey{directory: callerDir, session: callerSession}
+		autoBackground = true
+	}
 	reqTimeout := 30 * time.Second
 	if action.Action == "wait" && action.TimeoutMs > 25000 {
 		reqTimeout = time.Duration(action.TimeoutMs)*time.Millisecond + 5*time.Second
@@ -262,9 +276,6 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	// Pointer input only reaches a page the inspector already shows; read-only
 	// probes (snapshot/screenshot) only inspect an already-open browser. Neither
 	// reserves a scope nor cold-starts Chrome at about:blank.
-	liveInput := isLiveInputAction(action.Action)
-	readOnlyProbe := action.Action == "snapshot" || action.Action == "screenshot" || action.Action == "diagnostics"
-	canColdStart := action.Action == "navigate" || action.Action == "tab_new"
 	reserveScope := path == "action" && (canColdStart || action.Action == "control" || action.Action == "mode" || action.Action == "resize" || action.Action == "pair")
 	sc, err := s.acquire(ctx, key, reserveScope)
 	if err != nil {
@@ -384,9 +395,19 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if action.Window != nil && sc.browser == nil && !sc.background {
 			sc.setMode(*action.Window, false)
+		} else if autoBackground && sc.browser == nil && !sc.background {
+			sc.setMode(false, sc.canAutoBackground())
 		}
 		wasStopped := sc.browser == nil
 		if err = sc.start(ctx); err != nil {
+			if autoBackground && sc.background && (errors.Is(err, errKeychainLocked) || errors.Is(err, errKeychainUnavailable) || errors.Is(err, errBackgroundBusy)) {
+				// Fallback to temporary headless Chrome if persistent background
+				// profile cannot acquire keychain/lock during agent cold start.
+				sc.setMode(false, false)
+				err = sc.start(ctx)
+			}
+		}
+		if err != nil {
 			if errors.Is(err, errKeychainLocked) || errors.Is(err, errKeychainUnavailable) {
 				// No browser was launched. Preserve the selected mode and any
 				// manual lock so an explicit retry cannot change ownership.
@@ -436,8 +457,10 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	opctx, opcancel := context.WithCancel(sc.browser)
 	stop := context.AfterFunc(ctx, opcancel)
-	defer stop()
-	defer opcancel()
+	defer func() {
+		stop()
+		opcancel()
+	}()
 	if path != "action" && agent {
 		if _, ok := sc.resolveCallerAction(opctx, callerSession, Action{Action: "snapshot"}, true); !ok {
 			if path == "frame" {
@@ -480,6 +503,32 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var extra map[string]any
 	if path == "action" && action.Action != "control" && action.Action != "mode" {
+		// Recover from a windowless Chrome instance (e.g., macOS Chrome left
+		// running with 0 open tabs after its window closed) so navigate/tab_new
+		// never fails with "no browser tab open" or CDP -32000 "no browser is open".
+		if canColdStart && !coldStarted && sc.browser != nil {
+			if preState, preErr := sc.state(opctx); preErr != nil || len(preState.Tabs) == 0 {
+				sc.resetBrowser()
+				if agent && sc.window && sc.stream == nil && !sc.manual {
+					sc.setMode(false, sc.canAutoBackground())
+				}
+				if startErr := sc.start(ctx); startErr != nil {
+					if agent && sc.background && (errors.Is(startErr, errKeychainLocked) || errors.Is(startErr, errKeychainUnavailable) || errors.Is(startErr, errBackgroundBusy)) {
+						sc.setMode(false, false)
+						startErr = sc.start(ctx)
+					}
+					if startErr != nil {
+						fail(w, 502, startErr)
+						return
+					}
+				}
+				stop()
+				opcancel()
+				opctx, opcancel = context.WithCancel(sc.browser)
+				stop = context.AfterFunc(ctx, opcancel)
+				coldStarted = true
+			}
+		}
 		if coldStarted && action.Action == "tab_new" {
 			action.Action = "navigate"
 			if strings.TrimSpace(action.URL) == "" {
@@ -515,6 +564,27 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		extra, err = sc.performInDir(opctx, callerDir, action)
+		if err != nil && canColdStart && isNoBrowserOpenCDPError(err) {
+			sc.resetBrowser()
+			if agent && sc.window && sc.stream == nil && !sc.manual {
+				sc.setMode(false, sc.canAutoBackground())
+			}
+			if startErr := sc.start(ctx); startErr == nil {
+				stop()
+				opcancel()
+				opctx, opcancel = context.WithCancel(sc.browser)
+				stop = context.AfterFunc(ctx, opcancel)
+				retryAct := action
+				retryAct.Action = "navigate"
+				if strings.TrimSpace(retryAct.URL) == "" {
+					retryAct.URL = "about:blank"
+				}
+				extra, err = sc.performInDir(opctx, callerDir, retryAct)
+				if err == nil {
+					action = retryAct
+				}
+			}
+		}
 		// Never replay an action on state()'s fallback tab. It may belong to
 		// another conversation, and the first action may already have executed.
 		if err != nil {

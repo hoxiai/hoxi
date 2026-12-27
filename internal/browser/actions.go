@@ -249,6 +249,16 @@ func (sc *scope) bindCallerTab(callerSession, tabID string) {
 	}
 }
 
+func isNoBrowserOpenCDPError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no browser is open") ||
+		strings.Contains(msg, "no open tab") ||
+		strings.Contains(msg, "failed to open new tab")
+}
+
 func isLiveInputAction(action string) bool {
 	switch action {
 	case "pointer", "wheel", "zoom", "stop_loading", "context", "copy", "paste", "upload_cancel", "zoom_reset", "focus", "viewport_reset":
@@ -334,7 +344,7 @@ func (sc *scope) resolveCallerAction(ctx context.Context, callerSession string, 
 	}
 	state, err := sc.state(ctx)
 	if err != nil || len(state.Tabs) == 0 {
-		return a, !agent || (err == nil && a.Action == "tab_new")
+		return a, !agent || (err == nil && (a.Action == "tab_new" || a.Action == "navigate"))
 	}
 	if agent && (a.Action == "tab_select" || a.Action == "tab_close") &&
 		(!sc.agentTabAllowed(a.TabID, callerSession) || sc.tabOwnedByOtherSession(a.TabID, callerSession)) {

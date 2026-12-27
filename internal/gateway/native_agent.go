@@ -58,6 +58,7 @@ type gatewayNativeAgent struct {
 	mcpConfig        func() map[string]any
 	directoryConfig  func(string) map[string]any
 	sessionMCP       func(sessionID, directory string) map[string]any
+	workflowMCP      func(sessionID, directory, mode string) (map[string]any, func())
 	hostInvoke       agent.HostInvokeHook
 	cloudTools       func() bool
 	generatedAudio   func() bool
@@ -375,14 +376,33 @@ func (g *gatewayNativeAgent) RunTurn(ctx context.Context, req runner.NativeTurnR
 	if g.directoryConfig != nil {
 		baseConfig = func() map[string]any { return g.directoryConfig(req.WorktreeDir) }
 	}
+	var wfEntry map[string]any
+	if g.workflowMCP != nil && strings.TrimSpace(req.SessionID) != "" {
+		var cleanupWF func()
+		wfEntry, cleanupWF = g.workflowMCP(req.SessionID, req.WorktreeDir, req.Mode)
+		if cleanupWF != nil {
+			defer cleanupWF()
+		}
+	}
 	config := baseConfig
-	if g.sessionMCP != nil {
+	if g.sessionMCP != nil || len(wfEntry) > 0 {
 		config = func() map[string]any {
 			var doc map[string]any
 			if baseConfig != nil {
 				doc = baseConfig()
 			}
-			extra := g.sessionMCP(req.SessionID, req.WorktreeDir)
+			var extra map[string]any
+			if g.sessionMCP != nil {
+				extra = g.sessionMCP(req.SessionID, req.WorktreeDir)
+			}
+			if len(wfEntry) > 0 {
+				cp := make(map[string]any, len(extra)+1)
+				for k, v := range extra {
+					cp[k] = v
+				}
+				cp[runner.BuiltInWorkflowMCPServerName] = wfEntry
+				extra = cp
+			}
 			if len(extra) == 0 {
 				return doc
 			}

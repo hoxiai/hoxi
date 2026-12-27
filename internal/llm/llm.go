@@ -17,6 +17,29 @@ import (
 // ErrUnavailable reports that no model with an HTTP endpoint is configured.
 var ErrUnavailable = errors.New("no model is available")
 
+// MediaQuotaError represents an upstream HTTP 402 / quota / balance rejection
+// during media generation, preserving any structured balance, cost, currency,
+// or plan tier metadata returned by the provider gateway.
+type MediaQuotaError struct {
+	StatusCode    int
+	Code          string
+	Message       string
+	Currency      string
+	Tier          string
+	Balance       *float64
+	EstimatedCost *float64
+}
+
+func (e *MediaQuotaError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Message != "" {
+		return e.Message
+	}
+	return "HTTP 402: Insufficient balance"
+}
+
 // Client issues one bounded, non-streaming completion.
 type Client interface {
 	// Resolve maps request hints (empty or "auto" IDs, optional baseURL and

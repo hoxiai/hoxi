@@ -3,11 +3,14 @@ package provider
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/hoxiai/hoxi/internal/llm"
 )
 
 type testProviderModelRequest struct {
@@ -247,4 +250,116 @@ func extractAPIErrorMessage(statusCode int, raw []byte) string {
 		return "HTTP " + strconv.Itoa(statusCode) + ": " + snippet
 	}
 	return "HTTP " + strconv.Itoa(statusCode)
+}
+
+func buildMediaAPIError(statusCode int, raw []byte, apiKey string) error {
+	baseMsg := redactSecretInText(extractAPIErrorMessage(statusCode, raw), apiKey)
+	lower := strings.ToLower(baseMsg)
+	isQuota := statusCode == http.StatusPaymentRequired ||
+		strings.Contains(lower, "insufficient balance") ||
+		strings.Contains(lower, "insufficient_balance") ||
+		strings.Contains(lower, "insufficient credit") ||
+		strings.Contains(lower, "payment required")
+	if !isQuota {
+		return errors.New(baseMsg)
+	}
+	code, balance, cost, currency, tier := parseUpstreamBillingDetails(raw)
+	if code == "" {
+		code = "insufficient_balance"
+	}
+	fullMsg := baseMsg
+	var details []string
+	if balance != nil {
+		details = append(details, formatBillingAmount("balance", *balance, currency))
+	}
+	if cost != nil {
+		details = append(details, formatBillingAmount("estimated cost", *cost, currency))
+	}
+	if tier != "" {
+		details = append(details, "tier: "+tier)
+	}
+	if len(details) > 0 {
+		fullMsg = fmt.Sprintf("%s (%s)", baseMsg, strings.Join(details, ", "))
+	}
+	return &llm.MediaQuotaError{
+		StatusCode:    statusCode,
+		Code:          code,
+		Message:       fullMsg,
+		Currency:      currency,
+		Tier:          tier,
+		Balance:       balance,
+		EstimatedCost: cost,
+	}
+}
+
+func formatBillingAmount(label string, val float64, currency string) string {
+	num := strconv.FormatFloat(val, 'f', -1, 64)
+	if currency != "" {
+		return fmt.Sprintf("%s: %s %s", label, num, currency)
+	}
+	return fmt.Sprintf("%s: %s", label, num)
+}
+
+func parseUpstreamBillingDetails(raw []byte) (code string, balance, cost *float64, currency, tier string) {
+	if len(raw) == 0 {
+		return "", nil, nil, "", ""
+	}
+	var root map[string]any
+	if json.Unmarshal(raw, &root) != nil || root == nil {
+		return "", nil, nil, "", ""
+	}
+	scopes := []map[string]any{root}
+	for _, k := range []string{"error", "data", "details", "billing", "quota"} {
+		if m, ok := root[k].(map[string]any); ok && m != nil {
+			scopes = append(scopes, m)
+		}
+	}
+	findStr := func(keys ...string) string {
+		for _, m := range scopes {
+			for _, k := range keys {
+				if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
+					return strings.TrimSpace(s)
+				}
+			}
+		}
+		return ""
+	}
+	findFloat := func(keys ...string) *float64 {
+		for _, m := range scopes {
+			for _, k := range keys {
+				if v, ok := m[k]; ok && v != nil {
+					if f, ok := parseLooseFloat(v); ok {
+						cp := f
+						return &cp
+					}
+				}
+			}
+		}
+		return nil
+	}
+	code = findStr("code", "error_code", "errorCode", "type")
+	balance = findFloat("balance", "remaining_balance", "remainingBalance", "available_balance", "availableBalance", "remaining_credits", "remainingCredits", "credits", "remaining")
+	cost = findFloat("required", "required_balance", "requiredBalance", "estimated_cost", "estimatedCost", "cost", "price", "needed", "minimum_balance", "minimumBalance")
+	currency = findStr("currency", "unit")
+	tier = findStr("tier", "required_tier", "requiredTier", "plan", "required_plan")
+	return code, balance, cost, currency, tier
+}
+
+func parseLooseFloat(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case json.Number:
+		f, err := n.Float64()
+		return f, err == nil
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(n), 64)
+		return f, err == nil
+	default:
+		return 0, false
+	}
 }

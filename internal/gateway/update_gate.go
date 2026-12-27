@@ -7,11 +7,34 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/hoxiai/hoxi/internal/runner"
 )
+
+const defaultRestartDrainTimeout = 20 * time.Second
+
+// InflightBridgeCall describes one active MCP/tool bridge HTTP request
+// currently executing through Gateway or an attached host Extension.
+type InflightBridgeCall struct {
+	Kind      string
+	ServerID  string
+	SessionID string
+	ToolName  string
+	CallID    string
+	StartedAt time.Time
+}
+
+// RestartDrainExtension may be implemented by an Extension to report and drain
+// in-flight tool/MCP calls before Gateway tears down subprocesses on restart.
+type RestartDrainExtension interface {
+	InflightToolCalls() []InflightBridgeCall
+	WaitToolCallsDrained(ctx context.Context, maxWait time.Duration) bool
+}
 
 // updateGateState coordinates mutation draining and active directory tracking
 // before an in-place desktop update.
@@ -22,6 +45,7 @@ type updateGateState struct {
 	updateMutations   int
 	updateDirectories map[string]bool
 	restartOnce       sync.Once
+	drainTimeout      time.Duration
 }
 
 func isInFlightRunnerHookPath(p string) bool {
@@ -36,10 +60,28 @@ func isInFlightRunnerHookPath(p string) bool {
 	}
 }
 
+// isInFlightToolBridgePath identifies loopback MCP/tool bridge endpoints that
+// belong to already-running agent turns and must be allowed to finish their
+// current step during a graceful restart drain window instead of failing with 503.
+func isInFlightToolBridgePath(p string) bool {
+	if p == browserMCPPath || p == "/api/hoxi/workflow/mcp" {
+		return true
+	}
+	const workPrefix = "/api/hoxi/work/apps/"
+	if strings.HasPrefix(p, workPrefix) {
+		rest := strings.TrimPrefix(p, workPrefix)
+		_, tail, ok := strings.Cut(rest, "/")
+		if ok && (tail == "mcp" || strings.HasPrefix(tail, "remote-mcp/")) {
+			return true
+		}
+	}
+	return false
+}
+
 func updateMutation(r *http.Request) bool {
 	return r.Method != http.MethodGet && r.Method != http.MethodOptions &&
 		r.URL.Path != "/api/hoxi/updater" && !strings.HasPrefix(r.URL.Path, "/api/hoxi/updater/") &&
-		!isInFlightRunnerHookPath(r.URL.Path)
+		!isInFlightRunnerHookPath(r.URL.Path) && !isInFlightToolBridgePath(r.URL.Path)
 }
 
 func (g *Gateway) admitUpdateRequest(w http.ResponseWriter, r *http.Request) bool {
@@ -101,7 +143,8 @@ func (g *Gateway) updateLocallyIdle() bool {
 	}
 	st := g.status.Snapshot()
 	return st.Available && st.Running == 0 && st.PendingApprovals == 0 &&
-		(g.runner == nil || g.runner.ActiveProcessCount() == 0)
+		(g.runner == nil || g.runner.ActiveProcessCount() == 0) &&
+		g.InflightBridgeCallCount() == 0
 }
 
 func (g *Gateway) isAnySessionBusy() bool {
@@ -344,19 +387,169 @@ func (g *Gateway) UpdateDraining() bool {
 	return g.updateDraining
 }
 
-// PrepareForRestart drains any fast in-flight tool step and checkpoints active
-// convoy plans and conversation turns so the next Hoxi launch resumes them.
-// Safe to invoke from both the self-updater and host shutdown.
+// RestartDrainTimeout returns the configured graceful drain window for
+// in-flight MCP/tool calls before shutdown or restart (default 20s, overridable
+// via HOXI_RESTART_DRAIN_TIMEOUT_SEC in [1, 60] seconds).
+func (g *Gateway) RestartDrainTimeout() time.Duration {
+	if g != nil {
+		g.updateMu.Lock()
+		custom := g.drainTimeout
+		g.updateMu.Unlock()
+		if custom > 0 {
+			return custom
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("HOXI_RESTART_DRAIN_TIMEOUT_SEC")); raw != "" {
+		if sec, err := strconv.Atoi(raw); err == nil && sec > 0 {
+			if sec > 60 {
+				sec = 60
+			}
+			return time.Duration(sec) * time.Second
+		}
+	}
+	return defaultRestartDrainTimeout
+}
+
+// RestartDrainBudget returns the total context timeout budget for
+// PrepareForRestart (drain window + 5s for checkpoint persistence and teardown).
+func (g *Gateway) RestartDrainBudget() time.Duration {
+	return g.RestartDrainTimeout() + 5*time.Second
+}
+
+// SetRestartDrainTimeout overrides the graceful drain window (primarily for tests).
+func (g *Gateway) SetRestartDrainTimeout(d time.Duration) {
+	if g == nil {
+		return
+	}
+	g.updateMu.Lock()
+	g.drainTimeout = d
+	g.updateMu.Unlock()
+}
+
+// InflightBridgeToolCalls returns all currently active tool/MCP calls across
+// built-in MCP bridges and attached host extensions.
+func (g *Gateway) InflightBridgeToolCalls() []InflightBridgeCall {
+	if g == nil {
+		return nil
+	}
+	out := g.browserMCP.activeCalls()
+	out = append(out, g.workflowMCP.activeCalls()...)
+	for _, ext := range g.extensions {
+		if drainExt, ok := ext.(RestartDrainExtension); ok {
+			out = append(out, drainExt.InflightToolCalls()...)
+		}
+	}
+	return out
+}
+
+// InflightBridgeCallCount returns the number of active MCP/tool bridge calls.
+func (g *Gateway) InflightBridgeCallCount() int {
+	return len(g.InflightBridgeToolCalls())
+}
+
+// WaitBridgeCallsDrained waits up to maxWait for all in-flight MCP/tool bridge
+// calls (remote/local Work MCP, browser MCP) to finish cleanly.
+func (g *Gateway) WaitBridgeCallsDrained(ctx context.Context, maxWait time.Duration) bool {
+	if g == nil {
+		return true
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	deadline := time.Now().Add(maxWait)
+	if maxWait > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
+	rem := func() time.Duration {
+		if maxWait <= 0 {
+			return 0
+		}
+		d := time.Until(deadline)
+		if d < 0 {
+			return 0
+		}
+		return d
+	}
+	if !g.browserMCP.waitDrained(ctx, rem()) {
+		return false
+	}
+	if !g.workflowMCP.waitDrained(ctx, rem()) {
+		return false
+	}
+	for _, ext := range g.extensions {
+		if drainExt, ok := ext.(RestartDrainExtension); ok {
+			if !drainExt.WaitToolCallsDrained(ctx, rem()) {
+				return false
+			}
+		}
+	}
+	return g.InflightBridgeCallCount() == 0
+}
+
+// PrepareForRestart drains in-flight MCP/tool bridge calls and fast runner tool
+// steps up to RestartDrainTimeout, then checkpoints active schedules, convoy
+// plans, and conversation turns (including any remaining interrupted tool calls)
+// so the next Hoxi launch resumes smoothly. Safe to invoke from both the
+// self-updater and host shutdown.
 func (g *Gateway) PrepareForRestart(ctx context.Context) {
 	if g == nil {
 		return
 	}
 	g.restartOnce.Do(func() {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		// Reject new external mutations while allowing already-active tool bridges to finish.
+		g.updateMu.Lock()
+		g.updateDraining = true
+		g.updateMu.Unlock()
+
+		drainWindow := g.RestartDrainTimeout()
+		drainDeadline := time.Now().Add(drainWindow)
+		drainCtx, drainCancel := context.WithDeadline(ctx, drainDeadline)
+
+		// Drain MCP/tool bridge calls first (and wait concurrently for runner steps)
+		// so remote writes receive their response before any subprocess is stopped.
+		g.WaitBridgeCallsDrained(drainCtx, time.Until(drainDeadline))
+		if g.runner != nil {
+			if rem := time.Until(drainDeadline); rem > 0 {
+				g.runner.WaitForToolStepDrain(drainCtx, rem)
+			}
+			// Re-check bridge calls in case a new call started right as the runner flushed.
+			if rem := time.Until(drainDeadline); rem > 0 && g.InflightBridgeCallCount() > 0 {
+				g.WaitBridgeCallsDrained(drainCtx, rem)
+			}
+		}
+		drainCancel()
+
+		// Snapshot any MCP/tool bridge calls that are STILL in flight after the
+		// drain window so they are persisted into the session recovery prompt.
+		remainingBySession := make(map[string][]runner.InterruptedToolCall)
+		for _, call := range g.InflightBridgeToolCalls() {
+			sid := strings.TrimSpace(call.SessionID)
+			if sid == "" {
+				continue
+			}
+			remainingBySession[sid] = append(remainingBySession[sid], runner.InterruptedToolCall{
+				Tool:      call.ToolName,
+				CallID:    call.CallID,
+				Server:    call.ServerID,
+				Uncertain: true,
+			})
+		}
+
+		if g.scheduler != nil {
+			g.scheduler.PrepareForRestart(ctx)
+		}
 		if g.orchestration != nil {
 			g.orchestration.PrepareForRestart()
 		}
 		if g.runner != nil {
-			g.runner.PrepareForRestart(ctx)
+			drainedCtx, cancelDrained := context.WithCancel(ctx)
+			cancelDrained()
+			g.runner.PrepareForRestartWithExternalInflight(drainedCtx, remainingBySession)
 		}
 	})
 }

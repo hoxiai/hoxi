@@ -236,6 +236,9 @@ func (s *Service) decideClaudeHookCall(r *http.Request, cred hookCredential, p c
 		return "deny", reason
 	}
 
+	if isBuiltInHoxiQuestionMCPCall(p.ToolName, argsMap) {
+		return "allow", ""
+	}
 	if isQuestionToolName(lowerTool) {
 		return s.gateQuestion(r, cred, rec, p.ToolName, argsMap, p.ToolUseID)
 	}

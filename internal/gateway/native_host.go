@@ -35,6 +35,7 @@ type nativeHostState struct {
 	mcpGuard       *mcpguard.Service
 	lspMgr         *lsp.Manager
 	browserMCP     browserMCPState
+	workflowMCP    workflowMCPState
 	remoteHostMgr  interface {
 		RegisterRoutes(mux *http.ServeMux, isRemote func(*http.Request) bool)
 	}
@@ -561,6 +562,7 @@ func (g *Gateway) registerNativeHostRoutes() {
 		g.dataProfileMgr.RegisterRoutes(g.mux, isRemoteRequest)
 	}
 	g.mux.HandleFunc(browserMCPPath, g.handleBrowserMCP)
+	g.mux.HandleFunc(workflowMCPPath, g.handleWorkflowMCP)
 	g.registerMCPGuardRoutes()
 	registerRemoteHostRoutes(g)
 }

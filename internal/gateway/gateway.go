@@ -262,9 +262,11 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 	nativeEngine.lspEnabled = func() bool { return g.getLSPManager() != nil }
 	nativeEngine.directoryConfig = providers.LoadNativeConfigDoc
 	nativeEngine.sessionMCP = g.extensionSessionMCPServers
+	nativeEngine.workflowMCP = g.issueNativeWorkflowMCPEntry
 	runnerSvc.SetNativeEngine(nativeEngine)
 	runnerSvc.SetSessionMCPResolver(g.extensionSessionMCPServers)
 	runnerSvc.SetBrowserMCPProvider(g.issueBrowserMCPEntry)
+	runnerSvc.SetWorkflowMCPProvider(g.issueWorkflowMCPEntry)
 	runnerSvc.SetSkillResolver(func(ctx context.Context, directory, sessionID string, sel runner.SkillSelection) (runner.ResolvedSkill, error) {
 		detail, err := g.skills.ResolveSelection(ctx, directory, sessionID, skills.SkillSelection{
 			Key:     sel.Key,

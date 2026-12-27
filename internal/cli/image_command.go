@@ -193,12 +193,23 @@ func runImageCommand(
 		"outputPath":  outPath,
 	}
 	var res struct {
-		OK         bool   `json:"ok"`
-		Error      string `json:"error"`
-		ProviderID string `json:"providerID"`
-		ModelID    string `json:"modelID"`
-		Text       string `json:"text"`
-		Images     []struct {
+		OK                bool     `json:"ok"`
+		Error             string   `json:"error"`
+		ErrorCode         string   `json:"errorCode"`
+		HTTPStatus        int      `json:"httpStatus"`
+		ProviderID        string   `json:"providerID"`
+		ModelID           string   `json:"modelID"`
+		RequestedSize     string   `json:"requestedSize"`
+		RequestedCount    int      `json:"requestedCount"`
+		Balance           *float64 `json:"balance"`
+		EstimatedCost     *float64 `json:"estimatedCost"`
+		Currency          string   `json:"currency"`
+		Tier              string   `json:"tier"`
+		SuggestedSize     string   `json:"suggestedSize"`
+		AlternativeModels []string `json:"alternativeModels"`
+		FallbackHint      string   `json:"fallbackHint"`
+		Text              string   `json:"text"`
+		Images            []struct {
 			Filename string `json:"filename"`
 			Mime     string `json:"mime"`
 			URL      string `json:"url"`
@@ -210,7 +221,47 @@ func runImageCommand(
 		return 1
 	}
 	if !res.OK {
-		fmt.Fprintf(stderr, "Error generating image: %s\n", firstNonEmpty(res.Error, "unknown error"))
+		errMsg := firstNonEmpty(res.Error, "unknown error")
+		fmt.Fprintf(stderr, "Error generating image: %s\n", errMsg)
+		if res.HTTPStatus == http.StatusPaymentRequired || res.ErrorCode == "insufficient_balance" {
+			targetModel := strings.Trim(res.ProviderID+"/"+res.ModelID, "/")
+			tierLabel := firstNonEmpty(res.RequestedSize, imageSize, "1K")
+			fmt.Fprintf(stderr, "  Cause: upstream billing/tier rejection (HTTP %d, code=%s) for model=%s size=%s count=%d\n",
+				max(res.HTTPStatus, http.StatusPaymentRequired),
+				firstNonEmpty(res.ErrorCode, "insufficient_balance"),
+				firstNonEmpty(targetModel, "default"),
+				tierLabel,
+				max(res.RequestedCount, count),
+			)
+			if res.Balance != nil || res.EstimatedCost != nil {
+				unit := strings.TrimSpace(res.Currency)
+				if unit != "" {
+					unit = " " + unit
+				}
+				var parts []string
+				if res.Balance != nil {
+					parts = append(parts, fmt.Sprintf("remaining balance=%g%s", *res.Balance, unit))
+				}
+				if res.EstimatedCost != nil {
+					parts = append(parts, fmt.Sprintf("estimated cost=%g%s", *res.EstimatedCost, unit))
+				}
+				if strings.TrimSpace(res.Tier) != "" {
+					parts = append(parts, "required tier="+strings.TrimSpace(res.Tier))
+				}
+				fmt.Fprintf(stderr, "  Billing: %s\n", strings.Join(parts, ", "))
+			} else if strings.EqualFold(tierLabel, "2K") || strings.EqualFold(tierLabel, "4K") {
+				fmt.Fprintf(stderr, "  Billing: upstream gateway did not include numeric balance; higher resolution tiers (%s) often cost more per image or require a higher plan tier even when remaining balance > 0 and --size 1K succeeds.\n", tierLabel)
+			}
+			if strings.TrimSpace(res.FallbackHint) != "" {
+				fmt.Fprintf(stderr, "  Next step: %s\n", strings.TrimSpace(res.FallbackHint))
+			}
+			if strings.TrimSpace(res.SuggestedSize) != "" {
+				fmt.Fprintf(stderr, "  Try lower tier: hoxi image generate %q --size %s\n", prompt, strings.TrimSpace(res.SuggestedSize))
+			}
+			if len(res.AlternativeModels) > 0 {
+				fmt.Fprintf(stderr, "  Alternative configured models: %s (or run `hoxi image models`)\n", strings.Join(res.AlternativeModels, ", "))
+			}
+		}
 		return 1
 	}
 
@@ -234,8 +285,12 @@ Flags:
   -o, --out <path>       Workspace-relative output file path (e.g. public/banner.png)
       --in <path>        Reference image inside workspace (repeatable for image editing)
       --aspect <ratio>   Aspect ratio: 1:1 (default) | 16:9 | 9:16 | 4:3 | 3:4
-      --size <tier>      Resolution tier: 1K (default) | 2K | 4K
+      --size <tier>      Resolution tier: 1K (default) | 2K | 4K (if 2K/4K hits HTTP 402 balance/tier limits, retry with --size 1K or another --model)
       --count <n>        Number of images to generate (1-4)
   -m, --model <id>       Image model override (provider/model or model-id)
-      --dir <path>       Workspace directory (defaults to current working directory)`)
+      --dir <path>       Workspace directory (defaults to current working directory)
+
+Notes:
+  - Hoxi routes image generation directly to your configured provider/model (never silently switching to an unselected provider).
+  - Inside Native Agent sessions, use the built-in hoxi_image tool; inside external CLI sessions, use this command.`)
 }

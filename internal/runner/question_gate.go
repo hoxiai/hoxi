@@ -1,6 +1,8 @@
 package runner
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -195,7 +197,47 @@ func formatQuestionAnswers(questions []map[string]interface{}, answers [][]strin
 		}
 		parts = append(parts, fmt.Sprintf("%q=%q", qText, ansText))
 	}
-	return questionAnsweredPrefix + strings.Join(parts, ", ") + ". You can now continue with the user's answers in mind."
+	return questionAnsweredPrefix + strings.Join(parts, ", ") + ". [ANSWER_RECEIVED — NOT AN ERROR: Do not retry ask_question; proceed immediately with the user's answers.]"
+}
+
+// AskInteractiveQuestion executes an interactive user-question round directly
+// (used by the non-error hoxi_ask_question MCP tool) and returns the formatted
+// answer text and answer matrix over a normal non-error result channel.
+func (s *Service) AskInteractiveQuestion(
+	ctx context.Context,
+	sessionID, runtime, messageID string,
+	rawArgs map[string]interface{},
+) (output string, answers [][]string, rejected bool, err error) {
+	if s == nil || s.store == nil {
+		return "", nil, true, errors.New("runner service is unavailable")
+	}
+	sid := strings.TrimSpace(sessionID)
+	rec, ok := s.store.Meta(sid)
+	if !ok {
+		return "", nil, true, errors.New("Hoxi session no longer exists")
+	}
+	questions := normalizeRunnerQuestions(rawArgs)
+	if len(questions) == 0 {
+		return "", nil, true, errors.New("at least one question with options is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	callID := "call_" + firstNonEmptyStr(strings.TrimSpace(messageID), "msg") + "_hoxi_q_" + randomHex(4)
+	fakeHTTP, _ := http.NewRequestWithContext(ctx, http.MethodPost, "/", nil)
+	cred := hookCredential{
+		runtime:   firstNonEmptyStr(strings.TrimSpace(runtime), rec.Runtime),
+		sessionID: sid,
+		messageID: strings.TrimSpace(messageID),
+	}
+	_, reason := s.gateQuestion(fakeHTTP, cred, rec, BuiltInQuestionMCPToolName, rawArgs, callID)
+	if resolved, ok := s.lookupSessionQuestion(sid, callID); ok {
+		if resolved.rejected {
+			return firstNonEmptyStr(resolved.reason, questionDismissedReason), nil, true, nil
+		}
+		return firstNonEmptyStr(resolved.output, reason), resolved.answers, false, nil
+	}
+	return reason, nil, false, nil
 }
 
 func normalizeAnswerMatrix(raw [][]string, questionCount int) [][]string {

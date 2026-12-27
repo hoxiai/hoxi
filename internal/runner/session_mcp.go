@@ -251,11 +251,75 @@ func sanitizeSessionMCPPathToken(raw, fallback string) string {
 	return cleaned
 }
 
-func createSessionMCPDir(sessionID, messageID string) (string, error) {
-	baseDir := filepath.Join(hoxipaths.Home(), "sandbox")
-	if strings.TrimSpace(hoxipaths.Home()) == "" {
-		baseDir = os.TempDir()
+func sessionMCPSandboxBaseDir() string {
+	if strings.TrimSpace(hoxipaths.Home()) != "" {
+		return filepath.Join(hoxipaths.Home(), "sandbox")
 	}
+	return os.TempDir()
+}
+
+// sessionMCPCanonicalDir returns the single stable sandbox directory mounted
+// via --add-dir for an Antigravity session so multi-turn conversations never
+// accumulate duplicate timestamped session-mcp-* entries in Active Workspaces.
+func sessionMCPCanonicalDir(sessionID string) string {
+	token := sanitizeSessionMCPPathToken(sessionID, "session")
+	return filepath.Join(sessionMCPSandboxBaseDir(), "session-mcp-"+token)
+}
+
+// sessionSharedScratchDir returns the parent/subagent shared scratch directory
+// inside a session's canonical MCP sandbox.
+func sessionSharedScratchDir(sessionID string) string {
+	return filepath.Join(sessionMCPCanonicalDir(sessionID), "shared")
+}
+
+// sweepLegacySessionMCPDirs removes stale per-turn session-mcp-<sessionID>-*
+// directories created before canonical per-session sandboxes were introduced.
+func sweepLegacySessionMCPDirs(sessionID string) {
+	baseDir := sessionMCPSandboxBaseDir()
+	legacyPrefix := "session-mcp-" + sanitizeSessionMCPPathToken(sessionID, "session") + "-"
+	entries, err := os.ReadDir(baseDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && strings.HasPrefix(entry.Name(), legacyPrefix) {
+			_ = os.RemoveAll(filepath.Join(baseDir, entry.Name()))
+		}
+	}
+}
+
+// ensureCanonicalAgySessionMCPDir creates (or reuses) the single canonical
+// sandbox directory for sessionID, prepares its shared/ scratch folder, and
+// sweeps any legacy duplicate per-turn directories for the same session.
+func ensureCanonicalAgySessionMCPDir(sessionID string) (string, error) {
+	baseDir := sessionMCPSandboxBaseDir()
+	if err := os.MkdirAll(baseDir, 0o700); err != nil {
+		return "", err
+	}
+	sweepLegacySessionMCPDirs(sessionID)
+	dir := sessionMCPCanonicalDir(sessionID)
+	if err := os.MkdirAll(filepath.Join(dir, "shared"), 0o700); err != nil {
+		return "", err
+	}
+	_ = os.Chmod(dir, 0o700)
+	_ = os.Chmod(filepath.Join(dir, "shared"), 0o700)
+	return dir, nil
+}
+
+// cleanupSessionMCPDirs deletes canonical and legacy session-mcp sandbox
+// directories when sessions are permanently removed.
+func cleanupSessionMCPDirs(seen map[string]bool) {
+	for sid := range seen {
+		if strings.TrimSpace(sid) == "" {
+			continue
+		}
+		_ = os.RemoveAll(sessionMCPCanonicalDir(sid))
+		sweepLegacySessionMCPDirs(sid)
+	}
+}
+
+func createSessionMCPDir(sessionID, messageID string) (string, error) {
+	baseDir := sessionMCPSandboxBaseDir()
 	if err := os.MkdirAll(baseDir, 0o700); err != nil {
 		return "", err
 	}
@@ -290,21 +354,30 @@ func (s *Service) prepareSessionMCPForTurnWithMode(
 	noop := func() {}
 	extRaw := s.resolveSessionMCPServers(rec.ID, rec.WorktreePath)
 	browserEntry, cleanupBrowser := s.resolveBrowserMCPEntry(rec, mode, asstMsgID)
+	workflowEntry, cleanupWorkflow := s.resolveWorkflowMCPEntry(rec, mode, asstMsgID)
 
 	var raw map[string]any
-	if len(extRaw) > 0 || len(browserEntry) > 0 {
-		raw = make(map[string]any, len(extRaw)+1)
+	if len(extRaw) > 0 || len(browserEntry) > 0 || len(workflowEntry) > 0 {
+		raw = make(map[string]any, len(extRaw)+2)
 		for k, v := range extRaw {
 			raw[k] = v
 		}
 		if len(browserEntry) > 0 {
 			raw[BuiltInBrowserMCPServerName] = browserEntry
 		}
+		if len(workflowEntry) > 0 {
+			raw[BuiltInWorkflowMCPServerName] = workflowEntry
+		}
+	}
+
+	cleanupBuiltins := func() {
+		cleanupWorkflow()
+		cleanupBrowser()
 	}
 
 	servers, suppressed := parseSessionMCPDirectives(raw)
 	if len(servers) == 0 && len(suppressed) == 0 {
-		cleanupBrowser()
+		cleanupBuiltins()
 		return nil, nil, nil, noop
 	}
 	chainCleanup := func(inner func()) func() {
@@ -312,7 +385,7 @@ func (s *Service) prepareSessionMCPForTurnWithMode(
 			if inner != nil {
 				inner()
 			}
-			cleanupBrowser()
+			cleanupBuiltins()
 		}
 	}
 
@@ -324,12 +397,12 @@ func (s *Service) prepareSessionMCPForTurnWithMode(
 	switch {
 	case rec.Runtime == string(RuntimeAntigravity) || (rec.Runtime == string(RuntimeGeminiCLI) && geminiUsesAgy):
 		if len(servers) == 0 {
-			cleanupBrowser()
+			cleanupBuiltins()
 			return nil, nil, nil, noop
 		}
 		args, cleanup, err := writeAgySessionMCPConfig(rec.ID, asstMsgID, servers)
 		if err != nil {
-			cleanupBrowser()
+			cleanupBuiltins()
 			return nil, nil, nil, noop
 		}
 		return args, extraEnv, nil, chainCleanup(cleanup)
@@ -338,12 +411,12 @@ func (s *Service) prepareSessionMCPForTurnWithMode(
 		rec.Runtime == string(RuntimeCodeBuddy),
 		rec.Runtime == string(RuntimeQoder):
 		if len(servers) == 0 {
-			cleanupBrowser()
+			cleanupBuiltins()
 			return nil, nil, nil, noop
 		}
 		args, cleanup, err := writeClaudeSessionMCPConfig(rec.ID, asstMsgID, servers)
 		if err != nil {
-			cleanupBrowser()
+			cleanupBuiltins()
 			return nil, nil, nil, noop
 		}
 		return args, extraEnv, nil, chainCleanup(cleanup)
@@ -359,26 +432,25 @@ func (s *Service) prepareSessionMCPForTurnWithMode(
 	case rec.Runtime == string(RuntimeOpenCode):
 		ocEnv, err := buildOpenCodeSessionMCPEnv(os.Getenv("OPENCODE_CONFIG_CONTENT"), servers, suppressed)
 		if err != nil || len(ocEnv) == 0 {
-			cleanupBrowser()
+			cleanupBuiltins()
 			return nil, nil, nil, noop
 		}
 		extraEnv = append(extraEnv, ocEnv...)
 		return nil, extraEnv, nil, chainCleanup(nil)
 
 	default:
-		cleanupBrowser()
+		cleanupBuiltins()
 		return nil, nil, nil, noop
 	}
 }
 
-func writeAgySessionMCPConfig(sessionID, messageID string, servers []sessionMCPServer) ([]string, func(), error) {
-	dir, err := createSessionMCPDir(sessionID, messageID)
+func writeAgySessionMCPConfig(sessionID, _ string, servers []sessionMCPServer) ([]string, func(), error) {
+	dir, err := ensureCanonicalAgySessionMCPDir(sessionID)
 	if err != nil {
 		return nil, func() {}, err
 	}
 	agentsDir := filepath.Join(dir, ".agents")
 	if err := os.MkdirAll(agentsDir, 0o700); err != nil {
-		_ = os.RemoveAll(dir)
 		return nil, func() {}, err
 	}
 	mcpMap := make(map[string]any, len(servers))
@@ -409,11 +481,15 @@ func writeAgySessionMCPConfig(sessionID, messageID string, servers []sessionMCPS
 	}
 	data := append(marshalJSON(map[string]any{"mcpServers": mcpMap}, true), '\n')
 	cfgPath := filepath.Join(agentsDir, "mcp_config.json")
-	if err := os.WriteFile(cfgPath, data, 0o600); err != nil {
-		_ = os.RemoveAll(dir)
+	if err := hoxipaths.WriteFileAtomic(cfgPath, data, 0o600); err != nil {
 		return nil, func() {}, err
 	}
-	cleanup := func() { _ = os.RemoveAll(dir) }
+	// Scrub per-turn bearer tokens on turn end while preserving the canonical
+	// sandbox and its shared/ scratch directory across turns until session deletion.
+	cleanup := func() {
+		_ = os.Remove(cfgPath)
+		_ = os.Remove(agentsDir)
+	}
 	return []string{"--add-dir", dir}, cleanup, nil
 }
 

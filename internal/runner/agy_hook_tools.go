@@ -85,6 +85,27 @@ func hookToolAction(name string) string {
 	return hookActionUnknown
 }
 
+// isBuiltInHoxiQuestionMCPCall reports whether a PreToolUse invocation targets
+// Hoxi's built-in non-error hoxi_ask_question MCP tool, which already renders
+// an interactive user question card and must pass through without PreToolUse
+// denial or double-approval.
+func isBuiltInHoxiQuestionMCPCall(toolName string, args map[string]interface{}) bool {
+	lower := strings.ToLower(strings.TrimSpace(toolName))
+	if lower == BuiltInQuestionMCPToolName ||
+		strings.HasSuffix(lower, "__"+BuiltInQuestionMCPToolName) ||
+		strings.HasSuffix(lower, "."+BuiltInQuestionMCPToolName) {
+		return true
+	}
+	if lower == "call_mcp_tool" && args != nil {
+		srv := strings.ToLower(strings.TrimSpace(firstString(args["ServerName"], args["serverName"], args["server_name"])))
+		tn := strings.ToLower(strings.TrimSpace(firstString(args["ToolName"], args["toolName"], args["tool_name"])))
+		if srv == BuiltInWorkflowMCPServerName && tn == BuiltInQuestionMCPToolName {
+			return true
+		}
+	}
+	return false
+}
+
 func hookToolActionWithArgs(name string, args map[string]interface{}) string {
 	if act := hookToolAction(name); act != hookActionUnknown {
 		return act
@@ -282,7 +303,7 @@ func agyForeignBrainDir(worktree, activeConvID, rawPath string) string {
 	return ""
 }
 
-func agyHookForeignBrainReason(worktree, activeConvID string, args map[string]interface{}) string {
+func agyHookForeignBrainReason(sessionID, worktree, activeConvID string, args map[string]interface{}) string {
 	var candidates []string
 	if p := rawHookToolPath(args); p != "" {
 		candidates = append(candidates, p)
@@ -290,10 +311,76 @@ func agyHookForeignBrainReason(worktree, activeConvID string, args map[string]in
 	candidates = append(candidates, stringList(args["paths"])...)
 	for _, cand := range candidates {
 		if otherID := agyForeignBrainDir(worktree, activeConvID, cand); otherID != "" {
-			return "Antigravity only allows file tools to access the current conversation's own brain directory; " + otherID + " belongs to an earlier or different conversation"
+			sharedHint := ""
+			if strings.TrimSpace(sessionID) != "" {
+				sharedHint = " Write parent/child shared files to " + sessionSharedScratchDir(sessionID) + " or <workspace>/.hoxi/tmp/ instead of brain/<conversation-id>/scratch/."
+			}
+			return "Antigravity only allows file tools to access the current conversation's own brain directory; " + otherID + " belongs to an earlier or different conversation." + sharedHint
 		}
 	}
 	return ""
+}
+
+// agyHookSandboxMCPConfigDenyReason blocks agent reads/writes targeting
+// .agents/mcp_config.json (or anything under .agents/) inside any session-mcp-*
+// sandbox directory so per-turn MCP bearer tokens cannot be exfiltrated.
+func agyHookSandboxMCPConfigDenyReason(worktree string, args map[string]interface{}) string {
+	sandboxBase := sessionMCPSandboxBaseDir()
+	realBase, okBase := resolvePathWithSymlinks(sandboxBase, 0)
+	if !okBase || realBase == "" {
+		realBase = filepath.Clean(sandboxBase)
+	}
+	for _, raw := range allHookToolPaths(args) {
+		resolved := resolveCanonicalReadPath(worktree, raw)
+		for _, candidate := range []string{raw, resolved} {
+			if strings.TrimSpace(candidate) == "" {
+				continue
+			}
+			clean := filepath.Clean(stripAgyFileURLPrefix(candidate))
+			slash := filepath.ToSlash(clean)
+			inSandbox := pathWithin(realBase, clean) || pathWithin(sandboxBase, clean) || strings.Contains(slash, "/.hoxi/sandbox/session-mcp-")
+			if !inSandbox {
+				continue
+			}
+			for _, seg := range strings.Split(slash, "/") {
+				if seg == ".agents" || strings.EqualFold(seg, "mcp_config.json") {
+					return "access to internal session MCP configuration (.agents/mcp_config.json) is forbidden; use the shared/ subdirectory for parent/child temporary files"
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// allPathsInSessionSharedSandbox reports whether every path argument resolves
+// inside sessionID's canonical shared/ sandbox directory without touching any
+// secret/sensitive filename. Both parent and child subagents share sessionID.
+func allPathsInSessionSharedSandbox(sessionID, worktree string, args map[string]interface{}) bool {
+	if strings.TrimSpace(sessionID) == "" {
+		return false
+	}
+	rawPaths := allHookToolPaths(args)
+	if len(rawPaths) == 0 {
+		return false
+	}
+	sharedRoot := sessionSharedScratchDir(sessionID)
+	realRoot, ok := resolvePathWithSymlinks(sharedRoot, 0)
+	if !ok || realRoot == "" {
+		realRoot = filepath.Clean(sharedRoot)
+	}
+	for _, raw := range rawPaths {
+		if isSecretFilePath(raw) || isSensitiveExternalReadPath(raw) {
+			return false
+		}
+		resolved := resolveCanonicalReadPath(worktree, raw)
+		if resolved == "" || isSecretFilePath(resolved) || isSensitiveExternalReadPath(resolved) {
+			return false
+		}
+		if !pathWithin(realRoot, resolved) {
+			return false
+		}
+	}
+	return true
 }
 
 func stripAgyFileURLPrefix(raw string) string {

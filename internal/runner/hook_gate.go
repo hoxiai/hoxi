@@ -327,7 +327,10 @@ func (s *Service) decideHookCall(r *http.Request, cred hookCredential, p hookPay
 	guardKey := origin.guardKey(cred.sessionID)
 	activeConvID := origin.convID
 	if action == hookActionRead || action == hookActionEdit {
-		if reason := agyHookForeignBrainReason(rec.WorktreePath, activeConvID, p.ToolCall.Args); reason != "" {
+		if reason := agyHookSandboxMCPConfigDenyReason(rec.WorktreePath, p.ToolCall.Args); reason != "" {
+			return hookDecisionDeny, reason
+		}
+		if reason := agyHookForeignBrainReason(cred.sessionID, rec.WorktreePath, activeConvID, p.ToolCall.Args); reason != "" {
 			return hookDecisionDeny, reason
 		}
 	}
@@ -338,6 +341,9 @@ func (s *Service) decideHookCall(r *http.Request, cred hookCredential, p hookPay
 	}
 	if reason, denied := sessionToolWriteViolation(rec, rec.WorktreePath, p.ToolCall.Name, p.ToolCall.Args); denied {
 		return hookDecisionDeny, reason
+	}
+	if isBuiltInHoxiQuestionMCPCall(p.ToolCall.Name, p.ToolCall.Args) {
+		return hookDecisionApprove, ""
 	}
 	if handled, approved, reason := s.gateExternalBrowserMCPHookCall(r, cred, rec, p.ToolCall.Name, p.ToolCall.Args, callID, guardKey); handled {
 		if approved {
@@ -376,6 +382,7 @@ func (s *Service) decideHookCall(r *http.Request, cred hookCredential, p hookPay
 	case hookActionRead:
 		readRoots, _ := s.sessionWorkspaceRoots(rec)
 		if isReadToolAllowedInRoots(rec.WorktreePath, readRoots, p.ToolCall.Name, p.ToolCall.Args) ||
+			(!destructive && allPathsInSessionSharedSandbox(cred.sessionID, rec.WorktreePath, p.ToolCall.Args)) ||
 			(!destructive && isReadToolAllowedInAgyOwnBrain(rec.WorktreePath, activeConvID, p.ToolCall.Name, p.ToolCall.Args)) ||
 			(!destructive && s.hasActiveBrowserMCP(cred.sessionID) && isReadToolAllowedInAgyOwnMCPCache(rec.WorktreePath, p.ToolCall.Name, p.ToolCall.Args)) {
 			return hookDecisionApprove, ""
@@ -395,7 +402,8 @@ func (s *Service) decideHookCall(r *http.Request, cred hookCredential, p hookPay
 			return hookDecisionDeny, reason
 		}
 		leaseSessionID := origin.leaseKey(cred.sessionID)
-		if s.hookEditAutoApproved(cred, rec, rec.WorktreePath, p.ToolCall.Name, p.ToolCall.Args, path, string(RuntimeAntigravity)) {
+		if s.hookEditAutoApproved(cred, rec, rec.WorktreePath, p.ToolCall.Name, p.ToolCall.Args, path, string(RuntimeAntigravity)) ||
+			allPathsInSessionSharedSandbox(cred.sessionID, rec.WorktreePath, p.ToolCall.Args) {
 			if ok, reason := s.acquireHookFileLease(r.Context(), leaseSessionID, path); !ok {
 				return hookDecisionDeny, reason
 			}

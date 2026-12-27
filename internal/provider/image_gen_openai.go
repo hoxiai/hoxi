@@ -77,9 +77,11 @@ func (s *Service) openAIChatGenerateImage(
 		}
 	}
 	if status < 200 || status >= 300 {
+		cause := buildMediaAPIError(status, body, conn.APIKey)
 		return llm.ImageResponse{}, &imageHTTPStatusError{
 			status: status,
-			msg:    redactSecretInText(extractAPIErrorMessage(status, body), conn.APIKey),
+			msg:    cause.Error(),
+			cause:  cause,
 		}
 	}
 
@@ -325,9 +327,11 @@ func (s *Service) openAIImagesGenerate(
 		}
 	}
 	if status < 200 || status >= 300 {
+		cause := buildMediaAPIError(status, body, conn.APIKey)
 		return llm.ImageResponse{}, &imageHTTPStatusError{
 			status: status,
-			msg:    redactSecretInText(extractAPIErrorMessage(status, body), conn.APIKey),
+			msg:    cause.Error(),
+			cause:  cause,
 		}
 	}
 	return s.parseOpenAIImagesEndpointResponse(ctx, body, conn, timeout)
@@ -409,9 +413,11 @@ func (s *Service) openAIImagesEditMultipart(
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxImageResponseBytes))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		cause := buildMediaAPIError(resp.StatusCode, body, conn.APIKey)
 		return llm.ImageResponse{}, &imageHTTPStatusError{
 			status: resp.StatusCode,
-			msg:    redactSecretInText(extractAPIErrorMessage(resp.StatusCode, body), conn.APIKey),
+			msg:    cause.Error(),
+			cause:  cause,
 		}
 	}
 	return s.parseOpenAIImagesEndpointResponse(parentCtx, body, conn, timeout)
@@ -439,9 +445,11 @@ func (s *Service) parseOpenAIImagesEndpointResponse(ctx context.Context, raw []b
 type imageHTTPStatusError struct {
 	status int
 	msg    string
+	cause  error
 }
 
 func (e *imageHTTPStatusError) Error() string { return e.msg }
+func (e *imageHTTPStatusError) Unwrap() error { return e.cause }
 
 func shouldFallbackImageEndpoint(err error) bool {
 	var stErr *imageHTTPStatusError

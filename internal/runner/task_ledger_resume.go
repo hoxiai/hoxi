@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -11,6 +12,78 @@ import (
 )
 
 const restartContinuationPrompt = "Hoxi restarted while your previous turn was in progress (any tool call still running at shutdown was interrupted). Inspect the current workspace state if needed and continue from where you left off to complete the user's request."
+
+func buildRestartContinuationPrompt(entry InflightTurnEntry) string {
+	if len(entry.InterruptedTools) == 0 && len(entry.InterruptedSubagents) == 0 && len(entry.InterruptedSchedules) == 0 {
+		return restartContinuationPrompt
+	}
+	var b strings.Builder
+	b.WriteString(restartContinuationPrompt)
+	b.WriteString("\n\n<restart_recovery_checkpoint>\n")
+	if len(entry.InterruptedTools) > 0 {
+		b.WriteString("Interrupted in-flight tool calls at shutdown:\n")
+		for _, tc := range entry.InterruptedTools {
+			b.WriteString("- ")
+			b.WriteString(tc.Tool)
+			if tc.Server != "" {
+				b.WriteString(" (server: ")
+				b.WriteString(tc.Server)
+				b.WriteString(")")
+			}
+			if tc.CallID != "" {
+				b.WriteString(" [callId: ")
+				b.WriteString(tc.CallID)
+				b.WriteString("]")
+			}
+			if tc.Summary != "" {
+				b.WriteString(" — ")
+				b.WriteString(tc.Summary)
+			}
+			if tc.Uncertain {
+				b.WriteString(" [MAY HAVE COMMITTED REMOTELY: verify current remote state before retrying to avoid duplicate writes]")
+			}
+			b.WriteString("\n")
+		}
+	}
+	if len(entry.InterruptedSubagents) > 0 {
+		b.WriteString("Interrupted subagents (no longer running after restart; re-dispatch if their work is still needed):\n")
+		for _, sub := range entry.InterruptedSubagents {
+			b.WriteString("- ")
+			if sub.Role != "" {
+				b.WriteString(sub.Role)
+			} else if sub.ID != "" {
+				b.WriteString(sub.ID)
+			} else {
+				b.WriteString("subagent")
+			}
+			if sub.Prompt != "" {
+				b.WriteString(": ")
+				b.WriteString(sub.Prompt)
+			}
+			b.WriteString("\n")
+		}
+	}
+	if len(entry.InterruptedSchedules) > 0 {
+		b.WriteString("In-session schedules/timers lost on restart (re-register via schedule tool if still required):\n")
+		for _, sch := range entry.InterruptedSchedules {
+			b.WriteString("- ")
+			if sch.Cron != "" {
+				b.WriteString(fmt.Sprintf("cron=%q", sch.Cron))
+			} else if sch.DurationMs > 0 {
+				b.WriteString(fmt.Sprintf("timer=%ds", sch.DurationMs/1000))
+			} else {
+				b.WriteString("schedule")
+			}
+			if sch.Prompt != "" {
+				b.WriteString(": ")
+				b.WriteString(sch.Prompt)
+			}
+			b.WriteString("\n")
+		}
+	}
+	b.WriteString("</restart_recovery_checkpoint>")
+	return b.String()
+}
 
 var (
 	// restartEngineWaitTimeout bounds how long OpenCode turn resumption waits

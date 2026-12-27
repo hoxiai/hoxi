@@ -117,10 +117,80 @@ func TestPrepareSessionMCPForAntigravityAndGeminiAgy(t *testing.T) {
 			}
 
 			cleanup()
+			if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
+				t.Fatalf("expected cleanup to remove secret config %s, err=%v", cfgPath, err)
+			}
+			sharedDir := filepath.Join(addDir, "shared")
+			if st, err := os.Stat(sharedDir); err != nil || !st.IsDir() {
+				t.Fatalf("expected canonical shared dir %s preserved across turns, err=%v", sharedDir, err)
+			}
+			cleanupSessionMCPDirs(map[string]bool{rec.ID: true})
 			if _, err := os.Stat(addDir); !os.IsNotExist(err) {
-				t.Fatalf("expected cleanup to remove %s, err=%v", addDir, err)
+				t.Fatalf("expected session deletion cleanup to remove %s, err=%v", addDir, err)
 			}
 		})
+	}
+}
+
+func TestAgySessionSandboxCanonicalDedupSharedAccessAndSecretProtection(t *testing.T) {
+	hoxiHome := t.TempDir()
+	t.Setenv("HOXI_HOME", hoxiHome)
+	wsDir := t.TempDir()
+
+	// Seed a legacy per-turn duplicate directory that should be swept automatically.
+	legacyDir := filepath.Join(hoxiHome, "sandbox", "session-mcp-ses_agy_dedup-msg_old-12345")
+	if err := os.MkdirAll(legacyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(wsDir, nil, nil, "")
+	svc.SetSessionMCPResolver(func(sessionID, _ string) map[string]any {
+		return sampleWorkLocalMCPServers()
+	})
+	rec := SessionRecord{ID: "ses_agy_dedup", Runtime: string(RuntimeAntigravity), WorktreePath: wsDir}
+
+	args1, _, _, cleanup1 := svc.prepareSessionMCPForTurn(rec, "msg_1", false)
+	if len(args1) != 2 || args1[0] != "--add-dir" {
+		t.Fatalf("turn 1 unexpected args: %v", args1)
+	}
+	// Legacy duplicate dir must be swept.
+	if _, err := os.Stat(legacyDir); !os.IsNotExist(err) {
+		t.Fatalf("expected legacy duplicate dir %s to be swept", legacyDir)
+	}
+	sharedFile := filepath.Join(args1[1], "shared", "manifest.json")
+	if err := os.WriteFile(sharedFile, []byte(`{"step":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cleanup1()
+
+	// Turn 2 must reuse the EXACT same canonical sandbox directory and preserve shared/.
+	args2, _, _, cleanup2 := svc.prepareSessionMCPForTurn(rec, "msg_2", false)
+	defer cleanup2()
+	if len(args2) != 2 || args2[1] != args1[1] {
+		t.Fatalf("expected identical canonical sandbox dir across turns: turn1=%v turn2=%v", args1, args2)
+	}
+	if raw, err := os.ReadFile(sharedFile); err != nil || string(raw) != `{"step":1}` {
+		t.Fatalf("expected shared artifact preserved across turns: raw=%q err=%v", string(raw), err)
+	}
+
+	// Hook guards: .agents/mcp_config.json MUST be denied; shared/ MUST be allowed; foreign brain MUST point to shared/.
+	secretCfg := filepath.Join(args2[1], ".agents", "mcp_config.json")
+	if reason := agyHookSandboxMCPConfigDenyReason(wsDir, map[string]any{"Path": secretCfg}); reason == "" {
+		t.Fatalf("expected hook denial for reading %s", secretCfg)
+	}
+	if !allPathsInSessionSharedSandbox(rec.ID, wsDir, map[string]any{"Path": sharedFile}) {
+		t.Fatalf("expected shared/ file %s to be allowed for parent/child access", sharedFile)
+	}
+	if allPathsInSessionSharedSandbox("ses_other_session", wsDir, map[string]any{"Path": sharedFile}) {
+		t.Fatalf("cross-session access to shared/ file must be denied")
+	}
+	if allPathsInSessionSharedSandbox(rec.ID, wsDir, map[string]any{"Path": filepath.Join(args2[1], "shared", ".env")}) {
+		t.Fatalf("secret filename inside shared/ must not be auto-approved")
+	}
+	foreignBrain := filepath.Join(hoxiHome, ".gemini", "antigravity-cli", "brain", "conv-parent-123", "scratch", "plan.json")
+	reason := agyHookForeignBrainReason(rec.ID, wsDir, "conv-child-456", map[string]any{"Path": foreignBrain})
+	if !strings.Contains(reason, filepath.Join(args2[1], "shared")) {
+		t.Fatalf("expected foreign-brain denial to direct agent to canonical shared/ dir, got: %s", reason)
 	}
 }
 

@@ -52,6 +52,10 @@ func GuardAppProtocolFromRemote(next http.Handler) http.Handler {
 			writeJSONError(w, http.StatusForbidden, "browser MCP is desktop-only")
 			return
 		}
+		if path.Clean(r.URL.Path) == workflowMCPPath || r.URL.Path == workflowMCPPath {
+			writeJSONError(w, http.StatusForbidden, "workflow MCP is desktop-only")
+			return
+		}
 		if !denyRemoteAppProtocol(w, r.URL.Path) {
 			next.ServeHTTP(w, r)
 		}

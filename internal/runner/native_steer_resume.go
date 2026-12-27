@@ -394,10 +394,11 @@ func (s *Service) resumeNativeTurnFromLedger(_ context.Context, rec SessionRecor
 		ProviderID:  rec.ProviderID,
 	}
 
+	continuationPrompt := buildRestartContinuationPrompt(entry)
 	if !hasPersistedTurn {
 		promptBody := strings.TrimSpace(entry.PromptText)
 		if promptBody == "" {
-			promptBody = restartContinuationPrompt
+			promptBody = continuationPrompt
 		}
 		part := MessagePart{
 			ID:        fmt.Sprintf("prt_%d_%d_txt", nowMs, seq),
@@ -414,5 +415,5 @@ func (s *Service) resumeNativeTurnFromLedger(_ context.Context, rec SessionRecor
 		return s.launchNativeTurn(rec, mode, modelID, effort, nativeSystem, strings.TrimSpace(entry.PromptText), userInfo, nil, asstMsgID, nativeLaunchReplayPendingUser, fromLedgerOrchestrator(entry.Orchestrator))
 	}
 
-	return s.launchNativeTurn(rec, mode, modelID, effort, nativeSystem, restartContinuationPrompt, userInfo, nil, asstMsgID, nativeLaunchResumePartial, fromLedgerOrchestrator(entry.Orchestrator))
+	return s.launchNativeTurn(rec, mode, modelID, effort, nativeSystem, continuationPrompt, userInfo, nil, asstMsgID, nativeLaunchResumePartial, fromLedgerOrchestrator(entry.Orchestrator))
 }

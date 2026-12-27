@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/hoxiai/hoxi-agent/agent"
 	"github.com/hoxiai/hoxi/internal/buildinfo"
@@ -40,6 +41,7 @@ type browserMCPState struct {
 	mu     sync.Mutex
 	tokens map[[sha256.Size]byte]browserMCPGrant
 	closed bool
+	notify chan struct{}
 }
 
 func (g *Gateway) issueBrowserMCPEntry(rec runner.SessionRecord, mode, messageID string) (map[string]any, func()) {
@@ -112,11 +114,13 @@ func (g *Gateway) revokeBrowserMCPForSession(sessionID string) {
 		return
 	}
 	g.browserMCP.revoke(nil, sid)
+	g.workflowMCP.revoke(nil, sid)
 }
 
 func (g *Gateway) closeBrowserMCP() {
 	if g != nil {
 		g.browserMCP.revoke(nil, "")
+		g.workflowMCP.revoke(nil, "")
 	}
 }
 
@@ -169,9 +173,71 @@ func (s *browserMCPState) beginCall(parent context.Context, key [sha256.Size]byt
 	return ctx, func() {
 		s.mu.Lock()
 		delete(grant.calls, id)
+		if s.activeCountLocked() == 0 && s.notify != nil {
+			close(s.notify)
+			s.notify = nil
+		}
 		s.mu.Unlock()
 		cancel()
 	}, true
+}
+
+func (s *browserMCPState) activeCountLocked() int {
+	total := 0
+	for _, g := range s.tokens {
+		total += len(g.calls)
+	}
+	return total
+}
+
+func (s *browserMCPState) activeCalls() []InflightBridgeCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []InflightBridgeCall
+	for _, g := range s.tokens {
+		for callID := range g.calls {
+			out = append(out, InflightBridgeCall{
+				Kind:      "browser-mcp",
+				ServerID:  runner.BuiltInBrowserMCPServerName,
+				SessionID: g.sessionID,
+				ToolName:  runner.BuiltInBrowserMCPToolName,
+				CallID:    callID,
+				StartedAt: time.Now(),
+			})
+		}
+	}
+	return out
+}
+
+func (s *browserMCPState) waitDrained(ctx context.Context, maxWait time.Duration) bool {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if maxWait > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, maxWait)
+		defer cancel()
+	}
+	for {
+		s.mu.Lock()
+		if s.activeCountLocked() == 0 {
+			s.mu.Unlock()
+			return true
+		}
+		if s.notify == nil {
+			s.notify = make(chan struct{})
+		}
+		ch := s.notify
+		s.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			s.mu.Lock()
+			empty := s.activeCountLocked() == 0
+			s.mu.Unlock()
+			return empty
+		}
+	}
 }
 
 func (g *Gateway) lookupBrowserMCPGrant(key [sha256.Size]byte) (browserMCPGrant, bool) {

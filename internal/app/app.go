@@ -358,7 +358,7 @@ func Run(distFS fs.FS) {
 
 	updater.SetBeforeRestart(func() {
 		app.persistWindowGeometry()
-		prepCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		prepCtx, cancel := context.WithTimeout(context.Background(), gw.RestartDrainBudget())
 		defer cancel()
 		gw.PrepareForRestart(prepCtx)
 	})
@@ -368,10 +368,10 @@ func Run(distFS fs.FS) {
 		telemetry.Start(ctx, logger)
 		logger.Info("hoxi headless server is ready", "url", "http://"+loopbackAddr, "opencodePort", port)
 		<-ctx.Done()
-		prepCtx, prepCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		prepCtx, prepCancel := context.WithTimeout(context.Background(), gw.RestartDrainBudget())
 		gw.PrepareForRestart(prepCtx)
 		prepCancel()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = wsServer.Shutdown(shutdownCtx)
 		if app.lanServer != nil {
@@ -677,11 +677,11 @@ func (a *DesktopApp) shutdown(_ context.Context) {
 	statusbar.SetActionHandler(nil)
 	statusbar.Stop()
 	if a.gateway != nil {
-		prepCtx, prepCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		prepCtx, prepCancel := context.WithTimeout(context.Background(), a.gateway.RestartDrainBudget())
 		a.gateway.PrepareForRestart(prepCtx)
 		prepCancel()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if a.wsServer != nil {
 		_ = a.wsServer.Shutdown(ctx)

@@ -664,6 +664,7 @@ func (s *Service) forgetOpenCodeMappings(id string, rec SessionRecord, ap *activ
 			s.openCodeAutoReplies.Delete(askID)
 		}
 		s.forgetLedgerSessions(seen)
+		cleanupSessionMCPDirs(seen)
 	}
 	if len(prefixes) > 0 {
 		deletePrefixedKeys(&s.stoppedTools, prefixes)

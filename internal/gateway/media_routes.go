@@ -481,8 +481,10 @@ func (g *Gateway) handleMediaImage(w http.ResponseWriter, r *http.Request) {
 	candidates := buildAutoImageCandidates(resolvedPID, resolvedMID, resolution, candidatePool)
 	var resp llm.ImageResponse
 	var err error
+	lastPID, lastMID := resolvedPID, resolvedMID
 	allUnsupported := true
 	for _, cand := range candidates {
+		lastPID, lastMID = cand.providerID, cand.modelID
 		resp, err = g.providers.GenerateImage(r.Context(), llm.ImageRequest{
 			ProviderID:     cand.providerID,
 			ModelID:        cand.modelID,
@@ -517,7 +519,7 @@ func (g *Gateway) handleMediaImage(w http.ResponseWriter, r *http.Request) {
 			g.writeMissingMediaModel(w, missingKind, "no configured local image model is supported by its upstream gateway ("+err.Error()+"); configure a working image model in Settings -> Providers")
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		writeJSON(w, http.StatusOK, buildMediaImageErrorPayload(err, lastPID, lastMID, req.ImageSize, req.Count, candidatePool))
 		return
 	}
 

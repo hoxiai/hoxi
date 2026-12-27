@@ -116,10 +116,10 @@ func RunHostDaemon(ctx context.Context, opts cli.HostStartOptions, stdout, stder
 		}
 		return 0
 	case <-ctx.Done():
-		prepCtx, prepCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		prepCtx, prepCancel := context.WithTimeout(context.Background(), gw.RestartDrainBudget())
 		gw.PrepareForRestart(prepCtx)
 		prepCancel()
-		shutCtx, shutCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer shutCancel()
 		_ = srv.Shutdown(shutCtx)
 		return 0

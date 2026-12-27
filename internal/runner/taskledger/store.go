@@ -43,29 +43,66 @@ type OrchestratorSpec struct {
 	ExecutorEffort     string `json:"executorEffort,omitempty"`
 }
 
+// InterruptedToolCall captures one tool invocation that was still in flight
+// when Hoxi began shutting down or restarting after exhausting its drain window.
+type InterruptedToolCall struct {
+	Tool      string `json:"tool"`
+	CallID    string `json:"callID,omitempty"`
+	Server    string `json:"server,omitempty"`
+	Summary   string `json:"summary,omitempty"`
+	Uncertain bool   `json:"uncertain,omitempty"`
+}
+
+// InterruptedSubagent captures a background/child agent active at restart time.
+type InterruptedSubagent struct {
+	ID     string `json:"id,omitempty"`
+	Role   string `json:"role,omitempty"`
+	Prompt string `json:"prompt,omitempty"`
+}
+
+// InterruptedSchedule captures an in-session schedule/timer active at restart time.
+type InterruptedSchedule struct {
+	ID         string `json:"id,omitempty"`
+	Prompt     string `json:"prompt,omitempty"`
+	Cron       string `json:"cron,omitempty"`
+	DurationMs int64  `json:"durationMs,omitempty"`
+}
+
+// RestartCheckpoint bundles external session handle plus interrupted work items
+// persisted when Hoxi performs a graceful restart.
+type RestartCheckpoint struct {
+	ExternalID           string
+	InterruptedTools     []InterruptedToolCall
+	InterruptedSubagents []InterruptedSubagent
+	InterruptedSchedules []InterruptedSchedule
+}
+
 // InflightTurnEntry records one active conversation turn so a graceful Hoxi
 // update or restart can resume the turn automatically, and an unexpected crash
 // can settle dangling in-flight tool states on the next boot.
 type InflightTurnEntry struct {
-	SessionID       string            `json:"sessionID"`
-	Runtime         string            `json:"runtime"`
-	ExternalID      string            `json:"externalID,omitempty"`
-	UserMsgID       string            `json:"userMsgID"`
-	AsstMsgID       string            `json:"asstMsgID,omitempty"`
-	Mode            string            `json:"mode,omitempty"`
-	ProviderID      string            `json:"providerID,omitempty"`
-	ModelID         string            `json:"modelID,omitempty"`
-	Effort          string            `json:"effort,omitempty"`
-	GoalActive      bool              `json:"goalActive,omitempty"`
-	FastMode        bool              `json:"fastMode,omitempty"`
-	Orchestrator    *OrchestratorSpec `json:"orchestrator,omitempty"`
-	CallerSystem    string            `json:"callerSystem,omitempty"`
-	PromptText      string            `json:"promptText,omitempty"`
-	ClientRequestID string            `json:"clientRequestId,omitempty"`
-	StartedAt       int64             `json:"startedAt"`
-	UpdatedAt       int64             `json:"updatedAt"`
-	GracefulRestart bool              `json:"gracefulRestart,omitempty"`
-	RecoveryCount   int               `json:"recoveryCount,omitempty"`
+	SessionID            string                `json:"sessionID"`
+	Runtime              string                `json:"runtime"`
+	ExternalID           string                `json:"externalID,omitempty"`
+	UserMsgID            string                `json:"userMsgID"`
+	AsstMsgID            string                `json:"asstMsgID,omitempty"`
+	Mode                 string                `json:"mode,omitempty"`
+	ProviderID           string                `json:"providerID,omitempty"`
+	ModelID              string                `json:"modelID,omitempty"`
+	Effort               string                `json:"effort,omitempty"`
+	GoalActive           bool                  `json:"goalActive,omitempty"`
+	FastMode             bool                  `json:"fastMode,omitempty"`
+	Orchestrator         *OrchestratorSpec     `json:"orchestrator,omitempty"`
+	CallerSystem         string                `json:"callerSystem,omitempty"`
+	PromptText           string                `json:"promptText,omitempty"`
+	ClientRequestID      string                `json:"clientRequestId,omitempty"`
+	StartedAt            int64                 `json:"startedAt"`
+	UpdatedAt            int64                 `json:"updatedAt"`
+	GracefulRestart      bool                  `json:"gracefulRestart,omitempty"`
+	RecoveryCount        int                   `json:"recoveryCount,omitempty"`
+	InterruptedTools     []InterruptedToolCall `json:"interruptedTools,omitempty"`
+	InterruptedSubagents []InterruptedSubagent `json:"interruptedSubagents,omitempty"`
+	InterruptedSchedules []InterruptedSchedule `json:"interruptedSchedules,omitempty"`
 }
 
 type persistedPromptReceipt struct {
@@ -561,16 +598,42 @@ func (s *Store) MarkGracefulRestart(externalBySession map[string]string) {
 	if s == nil || len(externalBySession) == 0 {
 		return
 	}
+	checkpoints := make(map[string]RestartCheckpoint, len(externalBySession))
+	for sid, extID := range externalBySession {
+		checkpoints[sid] = RestartCheckpoint{ExternalID: extID}
+	}
+	s.MarkGracefulRestartWithCheckpoint(checkpoints)
+}
+
+func (s *Store) MarkGracefulRestartWithCheckpoint(checkpoints map[string]RestartCheckpoint) {
+	if s == nil || len(checkpoints) == 0 {
+		return
+	}
 	nowMs := time.Now().UnixMilli()
 	s.mu.Lock()
 	changed := false
-	for sid, extID := range externalBySession {
+	for sid, cp := range checkpoints {
 		e, ok := s.entries[sid]
 		if !ok {
 			continue
 		}
-		if ext := strings.TrimSpace(extID); ext != "" {
+		if ext := strings.TrimSpace(cp.ExternalID); ext != "" {
 			e.ExternalID = ext
+		}
+		if len(cp.InterruptedTools) > 0 {
+			e.InterruptedTools = append([]InterruptedToolCall(nil), cp.InterruptedTools...)
+		} else {
+			e.InterruptedTools = nil
+		}
+		if len(cp.InterruptedSubagents) > 0 {
+			e.InterruptedSubagents = append([]InterruptedSubagent(nil), cp.InterruptedSubagents...)
+		} else {
+			e.InterruptedSubagents = nil
+		}
+		if len(cp.InterruptedSchedules) > 0 {
+			e.InterruptedSchedules = append([]InterruptedSchedule(nil), cp.InterruptedSchedules...)
+		} else {
+			e.InterruptedSchedules = nil
 		}
 		e.GracefulRestart = true
 		e.UpdatedAt = nowMs

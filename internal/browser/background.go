@@ -106,6 +106,45 @@ func (sc *scope) setMode(window, background bool) {
 	sc.service.mu.Unlock()
 }
 
+// canAutoBackground reports whether sc can persist a session-scoped background
+// headless profile (inheriting any Work App store profile via resolveProfile).
+func (sc *scope) canAutoBackground() bool {
+	if sc == nil || sc.service == nil {
+		return false
+	}
+	root := sc.service.currentProfileRoot()
+	if root == "" || sc.sessionID == "" || sc.sessionID == "default" || strings.HasPrefix(sc.sessionID, previewScopePrefix) {
+		return false
+	}
+	if _, err := backgroundMarker(root, scopeKey{directory: sc.directory, session: sc.sessionID}); err != nil {
+		return false
+	}
+	return true
+}
+
+// hasActiveScope reports whether key currently owns a live browser process, an
+// attached Chrome Link extension, a pending pairing flow, or manual UI control.
+func (s *Service) hasActiveScope(key scopeKey) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	sc := s.scopes[key]
+	s.mu.Unlock()
+	if sc == nil {
+		return false
+	}
+	select {
+	case sc.gate <- struct{}{}:
+		active := !sc.closed && (sc.browser != nil || sc.extension != nil || sc.manual || sc.pairToken != "")
+		<-sc.gate
+		return active
+	default:
+		// Scope gate is actively held by an in-flight operation.
+		return true
+	}
+}
+
 func (s *Service) backgroundProfile(sc *scope, env StoreEnvConfig) (string, error) {
 	dir, _, err := s.backgroundProfileWithAccount(sc, env)
 	return dir, err

@@ -14,6 +14,29 @@ type resolvedReadToolScope struct {
 	allPathsSafe  bool
 }
 
+// SessionReadRoots returns the effective read-authorized workspace roots
+// (primary worktree plus configured additional workspace folders) for sessionID.
+func (s *Service) SessionReadRoots(sessionID string) []string {
+	if s == nil || s.store == nil {
+		return nil
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return nil
+	}
+	rec, ok := s.store.Meta(sid)
+	if !ok {
+		return nil
+	}
+	readRoots, _ := s.sessionWorkspaceRoots(rec)
+	if len(readRoots) == 0 {
+		return nil
+	}
+	out := make([]string, len(readRoots))
+	copy(out, readRoots)
+	return out
+}
+
 func hasSessionRoot(roots []string, target string) bool {
 	_, ok := matchSessionRoot(roots, target)
 	return ok

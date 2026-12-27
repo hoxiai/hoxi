@@ -188,7 +188,7 @@ func (s *Service) resumeOpenCodeTurnFromLedger(ctx context.Context, rec SessionR
 			"messageID": recoverMsgID,
 			"agent":     mode,
 			"parts": []map[string]interface{}{
-				{"type": "text", "text": restartContinuationPrompt},
+				{"type": "text", "text": buildRestartContinuationPrompt(entry)},
 			},
 		}
 		if providerID != "" && modelID != "" {
@@ -352,7 +352,7 @@ func (s *Service) resumeCLITurnFromLedger(rec SessionRecord, entry InflightTurnE
 
 	if extID != "" {
 		s.recordCLISystemDelivered(rec.ID, rec.Runtime, entry.CallerSystem)
-		if startErr := s.startTurnProcessWithMode(rec, binPath, mode, modelID, effort, restartContinuationPrompt, userInfo, nil, nil, asstMsgID, false, ""); startErr != nil {
+		if startErr := s.startTurnProcessWithMode(rec, binPath, mode, modelID, effort, buildRestartContinuationPrompt(entry), userInfo, nil, nil, asstMsgID, false, ""); startErr != nil {
 			s.clearInflightTurn(rec.ID)
 			return startErr
 		}
@@ -363,7 +363,7 @@ func (s *Service) resumeCLITurnFromLedger(rec SessionRecord, entry InflightTurnE
 	// stored prompt text and rehydrate prior conversation context if present.
 	promptBody := strings.TrimSpace(entry.PromptText)
 	if promptBody == "" {
-		promptBody = restartContinuationPrompt
+		promptBody = buildRestartContinuationPrompt(entry)
 	}
 	fullSystem := strings.TrimSpace(effectiveRuntimeCommandExecutionGuidance(rec.Runtime, modelID) + "\n\n" + strings.TrimSpace(entry.CallerSystem))
 	input := runtimeMemoryContext(rec) + runtimeContext(rec)

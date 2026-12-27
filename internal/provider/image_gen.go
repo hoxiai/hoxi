@@ -418,7 +418,7 @@ func (s *Service) googleImagenPredict(
 		}
 	}
 	if status < 200 || status >= 300 {
-		return llm.ImageResponse{}, errors.New(redactSecretInText(extractAPIErrorMessage(status, body), conn.APIKey))
+		return llm.ImageResponse{}, buildMediaAPIError(status, body, conn.APIKey)
 	}
 	var parsed struct {
 		Predictions []struct {
@@ -527,7 +527,7 @@ func (s *Service) googleGeminiGenerateImage(
 		}
 	}
 	if status < 200 || status >= 300 {
-		return llm.ImageResponse{}, errors.New(redactSecretInText(extractAPIErrorMessage(status, body), conn.APIKey))
+		return llm.ImageResponse{}, buildMediaAPIError(status, body, conn.APIKey)
 	}
 
 	resp, finishReason, parseErr := parseGoogleGenerateContentImageResponse(body)
