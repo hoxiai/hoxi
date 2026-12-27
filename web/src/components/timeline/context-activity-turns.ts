@@ -215,6 +215,100 @@ export function groupAssistantParts(parts: MessagePart[]): TurnRenderItem[] {
   return collapsed;
 }
 
+const SYNTHETIC_MEDIA_PART_RE = /^(.+)#media:\d+$/;
+const SYNTHETIC_RICH_PART_RE = /^(.+)#rich$/;
+
+function isPromotedGroupMediaPart(
+  part: MessagePart,
+  groupPartIDs: ReadonlySet<string>
+): boolean {
+  if (part.type !== "file") return false;
+  const match = SYNTHETIC_MEDIA_PART_RE.exec(part.id);
+  return Boolean(match && groupPartIDs.has(match[1]));
+}
+
+function isPromotedFromActivityGroup(
+  item: TurnRenderItem,
+  groupPartIDs: ReadonlySet<string>
+): boolean {
+  if (item.kind === "rich-view") {
+    const match = SYNTHETIC_RICH_PART_RE.exec(item.partID);
+    return Boolean(match && groupPartIDs.has(match[1]));
+  }
+  if (item.kind === "single") {
+    return isPromotedGroupMediaPart(item.part, groupPartIDs);
+  }
+  if (item.kind === "media-gallery") {
+    return (
+      item.parts.length > 0 &&
+      item.parts.every((part) => isPromotedGroupMediaPart(part, groupPartIDs))
+    );
+  }
+  return false;
+}
+
+/**
+ * Returns true when `items[idx]` is an `activity-group` followed only by items
+ * promoted out of that same group (`rich-view` cards and synthetic `#media:`
+ * outputs), with no subsequent substantive text, non-synthetic file, or later
+ * `activity-group`.
+ */
+export function isLiveTailActivityGroupIndex(
+  items: readonly TurnRenderItem[],
+  idx: number
+): boolean {
+  const group = items[idx];
+  if (!group || group.kind !== "activity-group") return false;
+  if (idx === items.length - 1) return true;
+  const groupPartIDs = new Set<string>();
+  for (const part of group.parts) {
+    if (part.id) groupPartIDs.add(part.id);
+  }
+  for (let i = idx + 1; i < items.length; i++) {
+    const tail = items[i];
+    if (!tail || !isPromotedFromActivityGroup(tail, groupPartIDs)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Defers `rich-view` items promoted from the currently running tail
+ * `activity-group` while the turn is still live (`isSessionBusy && ownsLiveTail`),
+ * so cards from early tool calls are not pinned underneath the live step list
+ * while work continues. Promoted `#media:` images/galleries remain visible, and
+ * deferred `rich-view` cards appear as soon as the tail group ends (when
+ * visible text/files follow or the turn is no longer busy).
+ */
+export function filterVisibleTurnRenderItems(
+  items: TurnRenderItem[],
+  isLiveTailTurn: boolean
+): TurnRenderItem[] {
+  if (!isLiveTailTurn || items.length < 2) return items;
+  let liveTailGroupIdx = -1;
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i]?.kind === "activity-group") {
+      if (isLiveTailActivityGroupIndex(items, i)) {
+        liveTailGroupIdx = i;
+      }
+      break;
+    }
+  }
+  if (liveTailGroupIdx < 0) return items;
+  let hasDeferredRichView = false;
+  for (let i = liveTailGroupIdx + 1; i < items.length; i++) {
+    if (items[i]?.kind === "rich-view") {
+      hasDeferredRichView = true;
+      break;
+    }
+  }
+  if (!hasDeferredRichView) return items;
+  return items.filter(
+    (item, idx) => !(idx > liveTailGroupIdx && item.kind === "rich-view")
+  );
+}
+
 function samePartReferenceList(a: MessagePart[], b: MessagePart[]): boolean {
   if (a === b) return true;
   if (a.length !== b.length) return false;

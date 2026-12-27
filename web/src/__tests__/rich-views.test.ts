@@ -1,5 +1,5 @@
 // web/src/__tests__/rich-views.test.ts
-import { assertEqual, assertTrue as assert, describe, it } from "./test-harness";
+import { assertDeepEqual, assertEqual, assertTrue as assert, describe, it } from "./test-harness";
 import type { MessagePart, ToolPart } from "../services/sse-types";
 import {
   registerToolRichViewResolver,
@@ -31,7 +31,9 @@ import {
   sanitizeRichMediaURL,
 } from "../components/timeline/rich-view-spec";
 import {
+  filterVisibleTurnRenderItems,
   groupAssistantParts,
+  isLiveTailActivityGroupIndex,
   stabilizeTurnRenderItems,
 } from "../components/timeline/context-activity-turns";
 
@@ -379,5 +381,213 @@ describe("rich views — tool resolution, promotion, gallery grouping & hoxi-con
       qrImage: { src: "https://cdn.example.com/qr.png" },
     });
     assertEqual(minimalQr, "![QR Code](https://cdn.example.com/qr.png)");
+  });
+
+  it("keeps isLiveTailActivityGroupIndex true when only promoted rich-view or synthetic media follow", () => {
+    const richTool = makeToolPart(
+      "t_live_rich",
+      "shopark_briefing",
+      JSON.stringify({
+        uiView: { title: "Patrol Briefing", promote: true, metrics: [{ label: "Alerts", value: "3" }] },
+      })
+    );
+    const singleImgTool = makeToolPart(
+      "t_live_img_one",
+      "hoxi_image",
+      "done",
+      {},
+      [{ url: "/api/hoxi/attachments/one", mime: "image/png", filename: "one.png" }]
+    );
+    const galleryTool = makeToolPart(
+      "t_live_img_two",
+      "hoxi_image",
+      "done",
+      {},
+      [
+        { url: "/api/hoxi/attachments/g1", mime: "image/png", filename: "g1.png" },
+        { url: "/api/hoxi/attachments/g2", mime: "image/png", filename: "g2.png" },
+      ]
+    );
+    const plainTool = makeToolPart("t_live_plain", "bash", "ok");
+    const visibleText: MessagePart = {
+      id: "txt_after",
+      sessionID: "ses_rich_1",
+      messageID: "msg_rich_1",
+      type: "text",
+      text: "## Final Report\nHere is the substantive report after completing all steps.",
+    };
+    const realFile: MessagePart = {
+      id: "file_real",
+      sessionID: "ses_rich_1",
+      messageID: "msg_rich_1",
+      type: "file",
+      mime: "image/png",
+      filename: "manual.png",
+      url: "/api/hoxi/attachments/manual",
+    };
+
+    const withRich = groupAssistantParts([richTool, plainTool]);
+    assertDeepEqual(withRich.map((i) => i.kind), ["activity-group", "rich-view"]);
+    assertEqual(isLiveTailActivityGroupIndex(withRich, 0), true);
+    assertEqual(isLiveTailActivityGroupIndex(withRich, 1), false);
+    assertEqual(isLiveTailActivityGroupIndex(withRich, -1), false);
+    assertEqual(isLiveTailActivityGroupIndex(withRich, 2), false);
+
+    const withSingleMedia = groupAssistantParts([singleImgTool]);
+    assertDeepEqual(withSingleMedia.map((i) => i.kind), ["activity-group", "single"]);
+    assertEqual(isLiveTailActivityGroupIndex(withSingleMedia, 0), true);
+
+    const withGalleryAndRich = groupAssistantParts([galleryTool, richTool]);
+    assertDeepEqual(withGalleryAndRich.map((i) => i.kind), ["activity-group", "media-gallery", "rich-view"]);
+    assertEqual(isLiveTailActivityGroupIndex(withGalleryAndRich, 0), true);
+
+    const closedByText = groupAssistantParts([richTool, visibleText]);
+    assertDeepEqual(closedByText.map((i) => i.kind), ["activity-group", "rich-view", "single"]);
+    assertEqual(isLiveTailActivityGroupIndex(closedByText, 0), false);
+
+    const closedByRealFile = groupAssistantParts([richTool, realFile]);
+    assertDeepEqual(closedByRealFile.map((i) => i.kind), ["activity-group", "rich-view", "single"]);
+    assertEqual(isLiveTailActivityGroupIndex(closedByRealFile, 0), false);
+
+    // Mixed media-gallery containing a synthetic promoted image + a non-synthetic file ends the activity group
+    const mixedGallery = groupAssistantParts([singleImgTool, realFile]);
+    assertDeepEqual(mixedGallery.map((i) => i.kind), ["activity-group", "media-gallery"]);
+    assertEqual(isLiveTailActivityGroupIndex(mixedGallery, 0), false);
+
+    const secondRichTool = makeToolPart(
+      "t_live_rich_2",
+      "shopark_briefing",
+      JSON.stringify({
+        uiView: { title: "Second Briefing", promote: true, metrics: [{ label: "Open", value: "1" }] },
+      })
+    );
+    const twoGroups = groupAssistantParts([richTool, visibleText, secondRichTool]);
+    assertDeepEqual(
+      twoGroups.map((i) => i.kind),
+      ["activity-group", "rich-view", "single", "activity-group", "rich-view"]
+    );
+    assertEqual(isLiveTailActivityGroupIndex(twoGroups, 0), false);
+    assertEqual(isLiveTailActivityGroupIndex(twoGroups, 3), true);
+
+    // Unrelated promoted rich-view whose source part ID is not in the group does not count as its tail
+    assertEqual(
+      isLiveTailActivityGroupIndex(
+        [
+          { kind: "activity-group", parts: [plainTool] },
+          {
+            kind: "rich-view",
+            partID: "unrelated#rich",
+            spec: { schemaVersion: "hoxi.ui/v1", metrics: [{ label: "A", value: "1" }] },
+          },
+        ],
+        0
+      ),
+      false
+    );
+  });
+
+  it("defers promoted rich-view cards for a running live tail activity group and restores them once it finishes", () => {
+    const earlyRichTool = makeToolPart(
+      "t_early_rich",
+      "shopark_inbox",
+      JSON.stringify({
+        uiView: { title: "Approval Inbox", promote: true, metrics: [{ label: "Pending", value: "4" }] },
+      })
+    );
+    const galleryTool = makeToolPart(
+      "t_mid_gallery",
+      "hoxi_image",
+      "done",
+      {},
+      [
+        { url: "/api/hoxi/attachments/m1", mime: "image/png", filename: "m1.png" },
+        { url: "/api/hoxi/attachments/m2", mime: "image/png", filename: "m2.png" },
+      ]
+    );
+    const runningStep: ToolPart = {
+      id: "t_running_step",
+      callID: "call_running",
+      sessionID: "ses_rich_1",
+      messageID: "msg_rich_1",
+      type: "tool",
+      tool: "bash",
+      state: { status: "running", input: { command: "npm test" }, time: { start: 300 } },
+    };
+
+    // groupAssistantParts itself preserves promoted rich-view grouping semantics,
+    // and ToolCard inline resolution remains unaffected.
+    const rawWhileRunning = groupAssistantParts([earlyRichTool, galleryTool, runningStep]);
+    assertDeepEqual(rawWhileRunning.map((i) => i.kind), ["activity-group", "media-gallery", "rich-view"]);
+    assertEqual(resolveToolRichView(earlyRichTool)?.title, "Approval Inbox");
+
+    // While live tail is running: rich-view is deferred, multi-image gallery stays promoted,
+    // and the activity group remains recognized as the live tail group.
+    const liveVisible = filterVisibleTurnRenderItems(rawWhileRunning, true);
+    assertDeepEqual(liveVisible.map((i) => i.kind), ["activity-group", "media-gallery"]);
+    assertEqual(isLiveTailActivityGroupIndex(liveVisible, 0), true);
+
+    const stabilizedLive = stabilizeTurnRenderItems(
+      liveVisible,
+      filterVisibleTurnRenderItems(groupAssistantParts([earlyRichTool, galleryTool, runningStep]), true)
+    );
+    assert(stabilizedLive === liveVisible, "stabilizeTurnRenderItems keeps array identity while rich-view is deferred");
+
+    // Once the turn is no longer busy, the deferred rich-view is shown and prior group/gallery identities are kept.
+    const completedVisible = stabilizeTurnRenderItems(
+      stabilizedLive,
+      filterVisibleTurnRenderItems(rawWhileRunning, false)
+    );
+    assertDeepEqual(completedVisible.map((i) => i.kind), ["activity-group", "media-gallery", "rich-view"]);
+    assert(completedVisible[0] === stabilizedLive[0], "activity-group reference preserved on completion");
+    assert(completedVisible[1] === stabilizedLive[1], "media-gallery reference preserved on completion");
+
+    // When visible text follows while still busy, the earlier group has ended so its rich-view appears immediately.
+    const streamingText: MessagePart = {
+      id: "txt_stream",
+      sessionID: "ses_rich_1",
+      messageID: "msg_rich_1",
+      type: "text",
+      text: "## Phase 1 Summary\nDetailed findings from the completed inspection.",
+    };
+    const busyWithText = stabilizeTurnRenderItems(
+      stabilizedLive,
+      filterVisibleTurnRenderItems(
+        groupAssistantParts([earlyRichTool, galleryTool, runningStep, streamingText]),
+        true
+      )
+    );
+    assertDeepEqual(busyWithText.map((i) => i.kind), ["activity-group", "media-gallery", "rich-view", "single"]);
+    assertEqual(isLiveTailActivityGroupIndex(busyWithText, 0), false);
+    assert(busyWithText[0] === stabilizedLive[0], "activity-group reference preserved when text follows");
+    assert(busyWithText[1] === stabilizedLive[1], "media-gallery reference preserved when text follows");
+
+    // Streaming delta on the trailing text keeps both activity-group and rich-view references stable.
+    const streamingTextNext: MessagePart = { ...streamingText, text: "Summary of findings... updated." };
+    const busyWithTextDelta = stabilizeTurnRenderItems(
+      busyWithText,
+      filterVisibleTurnRenderItems(
+        groupAssistantParts([earlyRichTool, galleryTool, runningStep, streamingTextNext]),
+        true
+      )
+    );
+    assert(busyWithTextDelta[0] === busyWithText[0], "activity-group ref stable across text delta");
+    assert(busyWithTextDelta[1] === busyWithText[1], "media-gallery ref stable across text delta");
+    assert(busyWithTextDelta[2] === busyWithText[2], "rich-view ref stable across text delta");
+
+    // Multi-phase busy turn: completed earlier group's rich-view stays visible while new tail group defers its rich-view.
+    const secondRichTool = makeToolPart(
+      "t_second_rich",
+      "shopark_inbox",
+      JSON.stringify({
+        uiView: { title: "Second Inbox", promote: true, metrics: [{ label: "Pending", value: "2" }] },
+      })
+    );
+    const multiPhase = filterVisibleTurnRenderItems(
+      groupAssistantParts([earlyRichTool, streamingText, secondRichTool]),
+      true
+    );
+    assertDeepEqual(multiPhase.map((i) => i.kind), ["activity-group", "rich-view", "single", "activity-group"]);
+    assertEqual(isLiveTailActivityGroupIndex(multiPhase, 0), false);
+    assertEqual(isLiveTailActivityGroupIndex(multiPhase, 3), true);
   });
 });

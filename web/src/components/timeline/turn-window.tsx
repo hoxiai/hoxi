@@ -12,7 +12,9 @@ import type { MessageInfo } from "../../services/sse-types";
 import { compareMessageIDOrder, isReducedRendering, type MessageTurn } from "../../store/workspace";
 import { isRenderableAssistantPart, isVisibleFilePart, isVisibleTextPart } from "./context-activity-parts";
 import {
+  filterVisibleTurnRenderItems,
   hasSubstantiveTurnText,
+  isLiveTailActivityGroupIndex,
   type MergedTurnResolution,
   stabilizeMergedTurnResolution,
 } from "./context-activity-turns";
@@ -642,8 +644,16 @@ export function AssistantTurnItem(props: {
     )
   );
 
+  const isLiveTailTurn = createMemo(() => props.isSessionBusy && merged().ownsLiveTail);
+
   const groupedItems = createMemo<TurnRenderItem[]>((prev) =>
-    stabilizeTurnRenderItems(prev, groupAssistantParts(merged().effectiveParts))
+    stabilizeTurnRenderItems(
+      prev,
+      filterVisibleTurnRenderItems(
+        groupAssistantParts(merged().effectiveParts),
+        isLiveTailTurn()
+      )
+    )
   );
 
   const isHighlighted = createMemo(() => {
@@ -713,8 +723,9 @@ export function AssistantTurnItem(props: {
         <Index each={groupedItems()}>
           {(item, itemIdx) => {
             const isLiveTailItem = () =>
-              props.isSessionBusy && merged().ownsLiveTail && itemIdx === groupedItems().length - 1;
-            const isTailActivityGroup = () => isLiveTailItem() && item().kind === "activity-group";
+              isLiveTailTurn() && itemIdx === groupedItems().length - 1;
+            const isTailActivityGroup = () =>
+              isLiveTailTurn() && isLiveTailActivityGroupIndex(groupedItems(), itemIdx);
             return (
               <Show
                 when={item().kind === "activity-group"}
