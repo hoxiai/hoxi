@@ -13,6 +13,7 @@ export const leftNav = {
   attentionAwaitingReply: "Waiting for confirmation",
   awaitingReplyBadge: "Waiting for your confirmation",
   awaitingReplyPill: "Confirm",
+  dismissAwaitingReplyShort: "Done",
   dismissAwaitingReplyTooltip: "Mark as handled",
   pendingApprovalsBanner: "{count} pending approval",
   viewPendingApprovals: "Locate",

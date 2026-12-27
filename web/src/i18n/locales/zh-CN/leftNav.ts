@@ -14,6 +14,7 @@ export const leftNav: LeftNavI18n = {
   attentionAwaitingReply: "等待确认",
   awaitingReplyBadge: "等待你的确认",
   awaitingReplyPill: "待确认",
+  dismissAwaitingReplyShort: "已处理",
   dismissAwaitingReplyTooltip: "标记已处理",
   pendingApprovalsBanner: "{count} 项待审批任务",
   viewPendingApprovals: "立即定位",

@@ -479,14 +479,16 @@ export function SessionNavItem(props: SessionNavItemProps) {
                   <Show when={badge() === "awaiting"}>
                     <button
                       type="button"
-                      class="inline-flex h-5 w-5 items-center justify-center rounded-md text-[var(--warn-text)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                      data-testid="sidebar-dismiss-awaiting"
+                      class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--warn-text)] hover:bg-[var(--warn-surface)] transition-colors cursor-pointer"
                       onClick={(ev) => {
                         ev.stopPropagation();
                         void dismissSessionAwaitingReply(props.session.id, props.session.directory);
                       }}
                       title={t("leftNav.dismissAwaitingReplyTooltip")}
                     >
-                      <Check size={11.5} class="shrink-0 block" />
+                      <Check size={11} class="shrink-0 block" />
+                      <span>{t("leftNav.dismissAwaitingReplyShort")}</span>
                     </button>
                   </Show>
                   <button

@@ -309,6 +309,7 @@ export async function runBrowserTest(): Promise<string[]> {
   const meta = { sessionID: sid, directory, isolated: false, dirty: true, createdAt: "now",
     changedFiles: 1, uncommittedLines: 2, additions: 1, deletions: 1 };
   const commits: Parameters<typeof hoxiAPI.commitWorktree>[] = [];
+  const dismissedAwaiting: Array<[string, string | undefined]> = [];
   let forbidden = 0;
   const unexpected = async (): Promise<never> => { forbidden++; throw new Error("Unexpected execution"); };
   window.fetch = async () => new Response("{}", { headers: { "Content-Type": "application/json" } });
@@ -322,6 +323,10 @@ export async function runBrowserTest(): Promise<string[]> {
   hoxiAPI.getWorktreeStatus = async () => meta;
   hoxiAPI.getSessionDiff = async () => [file];
   hoxiAPI.getWorktreeDiff = async () => [file, other];
+  hoxiAPI.dismissSessionAwaitingReply = async (id, dir) => {
+    dismissedAwaiting.push([id, dir]);
+    return { ...session, awaitingReply: false };
+  };
   hoxiAPI.commitWorktree = async (...args) => {
     commits.push(args);
     throw new Error("Fixture rejected commit");
@@ -476,6 +481,18 @@ export async function runBrowserTest(): Promise<string[]> {
     setWorkspace("statusBySession", sid, { type: "busy" });
     assertEqual(host.querySelector("[data-turn-guide]"), null);
     setWorkspace("statusBySession", sid, { type: "idle" });
+    setWorkspace("awaitingReplyBySession", sid, true);
+    assertEqual(host.querySelector("[data-turn-guide]"), null);
+    assertTrue(!!host.querySelector('[data-testid="turn-dismiss-awaiting"]'), "latest turn footer should offer a quiet mark-handled button while awaiting reply");
+    setWorkspace("pendingQuestions", [{ id: "que_await", sessionID: sid, questions: [] }]);
+    assertEqual(host.querySelector('[data-testid="turn-dismiss-awaiting"]'), null);
+    setWorkspace("pendingQuestions", []);
+    click('[data-testid="turn-dismiss-awaiting"]');
+    await frame();
+    assertDeepEqual(dismissedAwaiting, [[sid, directory]]);
+    assertEqual(workspace.awaitingReplyBySession[sid], false);
+    assertEqual(host.querySelector('[data-testid="turn-dismiss-awaiting"]'), null);
+    assertTrue(!!host.querySelector("[data-turn-guide]"), "clearing awaitingReply restores next-step guidance");
     click('[data-turn-guide] button[aria-label]');
     assertEqual(host.querySelector("[data-turn-guide]"), null);
     assertEqual(forbidden, 0);

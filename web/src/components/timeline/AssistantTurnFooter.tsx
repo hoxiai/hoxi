@@ -1,6 +1,6 @@
 // web/src/components/timeline/AssistantTurnFooter.tsx
 import { createMemo, createSignal, onCleanup, Show } from "solid-js";
-import { ArrowRightLeft, Forward, ImageDown } from "lucide-solid";
+import { ArrowRightLeft, Check, Forward, ImageDown } from "lucide-solid";
 import { hasLeakedReasoningToolMarkup, normalizeReasoningText } from "./ThoughtBox";
 import { extractVisibleAssistantText } from "./context-activity-parts";
 import { collectAssistantCycleAttachments } from "./context-activity-turns";
@@ -12,6 +12,8 @@ import {
   canRevertSession,
   copyMessageToClipboard,
   currentResultSessionID,
+  dismissSessionAwaitingReply,
+  isSessionAwaitingReply,
   isUserAbortError,
   openDelegationModal,
   openForwardModal,
@@ -22,6 +24,7 @@ import {
   revertToHere,
   saveBlobWithFeedback,
   sessionDirectory,
+  sessionDockRequests,
   surfaceMode,
   workspace,
 } from "../../store/workspace";
@@ -57,6 +60,7 @@ export function AssistantTurnFooter(props: {
   const [copied, setCopied] = createSignal(false);
   const [downloaded, setDownloaded] = createSignal(false);
   const [resuming, setResuming] = createSignal(false);
+  const [dismissingAwaiting, setDismissingAwaiting] = createSignal(false);
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
   let downloadTimer: ReturnType<typeof setTimeout> | undefined;
   let savingMarkdown = false;
@@ -350,6 +354,24 @@ export function AssistantTurnFooter(props: {
   const showTruncatedControls = createMemo(
     () => !interruptMode() && isTruncatedTurn()
   );
+  const awaitingSession = createMemo(() => {
+    if (!isLatestExchange() || !isLatestTurn() || props.isSessionBusy) return null;
+    const sess = workspace.sessions.find((s) => s.id === props.info.sessionID);
+    if (!sess || sess.parentID) return null;
+    if (sessionDockRequests(sess.id).waiting) return null;
+    if (!isSessionAwaitingReply(sess.id, sess.awaitingReply)) return null;
+    return sess;
+  });
+  const onDismissAwaiting = async () => {
+    const sess = awaitingSession();
+    if (!sess || dismissingAwaiting()) return;
+    setDismissingAwaiting(true);
+    try {
+      await dismissSessionAwaitingReply(sess.id, sess.directory);
+    } finally {
+      setDismissingAwaiting(false);
+    }
+  };
   const canGuide = createMemo(() => isLatestExchange() && isLatestTurn() && !interruptMode() &&
     !props.isSessionBusy && !showTruncatedControls());
   const resultSessionID = createMemo(() => canGuide() ? currentResultSessionID(props.info) : undefined);
@@ -373,7 +395,8 @@ export function AssistantTurnFooter(props: {
               summary().toolCount > 0 ||
               hasTelemetry() ||
               (Boolean(summary().completed) && Boolean(timestampLabel())) ||
-              showTruncatedControls())
+              showTruncatedControls() ||
+              Boolean(awaitingSession()))
           }
         >
           <div class="mt-4 space-y-2 select-none">
@@ -409,6 +432,20 @@ export function AssistantTurnFooter(props: {
             </Presence>
 
             <div class="flex items-center gap-2 flex-wrap text-[12px] text-[var(--text-faint)]">
+              <Show when={awaitingSession()}>
+                <button
+                  type="button"
+                  data-testid="turn-dismiss-awaiting"
+                  disabled={dismissingAwaiting()}
+                  onClick={() => void onDismissAwaiting()}
+                  title={t("leftNav.awaitingReplyBadge")}
+                  class="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-inset)]/60 px-2 py-0.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--warn-border)] hover:bg-[var(--warn-surface)] hover:text-[var(--warn-text)] disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  <Check size={11.5} class="shrink-0 text-[var(--warn)]" />
+                  <span>{t("leftNav.dismissAwaitingReplyTooltip")}</span>
+                </button>
+              </Show>
+
               <Show when={showTruncatedControls()}>
                 <span class="inline-flex items-center gap-1 font-medium text-[var(--warn-text)]">
                   <span class="font-mono text-[11px] leading-none">⏸</span>
