@@ -14,18 +14,18 @@ import { t } from "../../i18n";
 import {
   defaultBuiltinSubagentDescription,
   displaySubagentDescription,
+  type ConnectedProviderGroup,
   type SubagentEntry,
   type updateSubagent,
 } from "../../store/workspace";
 import { HelpTip } from "../settings/setting-controls";
 import { DelegatedAgentBadge } from "../timeline/DelegatedAgentBadge";
 import { SubagentAvatar } from "../timeline/SubagentAvatar";
-import type { getConnectedProviderModelGroups } from "./model-selector-utils";
 import ModelRolePicker from "./ModelRolePicker";
 
 export interface SubagentRosterCardProps {
   entry: SubagentEntry;
-  connectedGroups: ReturnType<typeof getConnectedProviderModelGroups>;
+  connectedGroups: ConnectedProviderGroup[];
   promptOpen: boolean;
   editing: boolean;
   editDesc: string;
@@ -166,6 +166,13 @@ export function SubagentRosterCard(props: SubagentRosterCardProps) {
             triggerClass="w-full"
             onChange={(value) => props.onSaveEntry(props.entry.id, { model: value || null })}
           />
+          <Show when={props.entry.model.includes("/") && !props.connectedGroups.some((group) =>
+            group.models.some((item) => item.fullKey === props.entry.model)
+          )}>
+            <p class="text-[11px] text-[var(--warn-text)] break-all">
+              {t("models.subagentsModelUnavailable", { model: props.entry.model })}
+            </p>
+          </Show>
         </div>
 
         <div class="space-y-1">

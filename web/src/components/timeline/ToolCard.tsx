@@ -46,7 +46,7 @@ import { extractToolErrorText, firstShellDiagnostic, resolveCollapsedToolErrorBa
 import ToolMissingMediaCard from "./ToolMissingMediaCard";
 import BrowserEnginePicker from "../inspector/BrowserEnginePicker";
 import {
-  extractTargetFiles, resolveLoadedContextFiles, resolveReadLineRange, resolveTaskSubagentType, resolveToolArgPills,
+  extractTargetFiles, resolveLoadedContextFiles, resolveReadLineRange, resolveTaskModel, resolveTaskSubagentType, resolveToolArgPills,
   resolveToolFileDiagnostics, resolveToolFileDiffs,
   resolveToolTodoItems,
 } from "./tool-card-state";
@@ -443,6 +443,7 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
                       {(agentID) => (
                         <DelegatedAgentBadge
                           agent={agentID()}
+                          model={resolveTaskModel(props.part)}
                           readOnly={props.part.state.metadata?.readOnly === true}
                           size="xs"
                         />

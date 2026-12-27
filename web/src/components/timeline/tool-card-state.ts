@@ -435,11 +435,20 @@ export function resolveTaskSubagentType(part: ToolPart): string {
   const input = resolveToolInput(part);
   const meta = part.state.metadata as Record<string, unknown> | undefined;
   const raw =
-    (typeof input.subagent_type === "string" && input.subagent_type.trim()) ||
     (typeof meta?.subagentType === "string" && meta.subagentType.trim()) ||
     (typeof meta?.subagent_type === "string" && meta.subagent_type.trim()) ||
+    (typeof input.subagent_type === "string" && input.subagent_type.trim()) ||
     "";
   return raw.replace(/^@+/, "");
+}
+
+/** Tool input is an LLM hint. Only show the execution metadata. */
+export function resolveTaskModel(part: ToolPart): string {
+  const meta = part.state.metadata;
+  if (typeof meta?.providerID === "string" && typeof meta.modelID === "string" && meta.providerID && meta.modelID) {
+    return `${meta.providerID}/${meta.modelID}`;
+  }
+  return typeof meta?.model === "string" ? meta.model.trim() : "";
 }
 
 export function resolveToolArgPills(part: ToolPart): string[] {

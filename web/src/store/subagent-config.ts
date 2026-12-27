@@ -10,6 +10,7 @@ import type { MessagePart, SessionRuntime } from "../services/sse-types";
 import { AUTO_PROVIDER_ID } from "./auto-models";
 import { isImageGenerationModel, isVideoGenerationModel } from "./auto-pool-defaults";
 import { patchGlobalConfig } from "./global-config";
+import { getSideChatProviderModelGroups, LOCAL_CLI_RUNTIME_PROVIDERS } from "./provider-catalog";
 import { sessionAIConfig } from "./session-ai";
 import { effectiveSessionRuntimeForModel } from "./session-query";
 import { projectSessionByID } from "./subagent-sessions";
@@ -52,6 +53,27 @@ export interface SubagentEntry {
 }
 
 export const BUILTIN_SUBAGENT_IDS = ["general", "explore", "scout", "review"] as const;
+
+// Only model-only CLI drivers can be used inside native task. Qoder's
+// disallowed-tools list cannot isolate all local tools.
+const SUBAGENT_CLI_PROVIDERS = new Set(["antigravity", "claude-code", "codex", "gemini-cli", "codebuddy"]);
+
+export function getSubagentProviderModelGroups() {
+  const byID = new Map(workspace.providers.map((p) => [p.id, p]));
+  return getSideChatProviderModelGroups().filter((group) => {
+    const provider = byID.get(group.providerID);
+    if (provider?.source === "runner" || LOCAL_CLI_RUNTIME_PROVIDERS.has(group.providerID)) {
+      return provider?.source === "runner" && SUBAGENT_CLI_PROVIDERS.has(group.providerID);
+    }
+    return group.providerID !== ORCHESTRATOR_PROVIDER_ID;
+  }).map((group) => ({
+    ...group,
+    models: group.models.filter((item) => {
+      const model = byID.get(group.providerID)?.models?.[item.id];
+      return model?.tool_call !== false && model?.capabilities?.toolcall !== false;
+    }),
+  })).filter((group) => group.models.length > 0);
+}
 
 const BUILTIN_DEFAULT_ENGINE_DESCRIPTIONS: Record<string, string> = {
   general: "General-purpose multi-step research and execution subagent with full tool access",
@@ -451,6 +473,9 @@ export async function updateSubagent(
     entry.permission = { edit: patch.readOnly ? "deny" : null };
   }
   await patchAgent(id, entry);
+  // A stale engine snapshot otherwise resurrects the old binding when the
+  // user clears it. Reload so genuine project overrides still appear.
+  if (patch.model !== undefined) await refreshSubagentCatalog();
 }
 
 export async function createSubagent(input: {
@@ -498,7 +523,8 @@ export async function migrateLegacySubagentModel(): Promise<void> {
 }
 
 const ECONOMY_FAMILIES = new Set(["gemini-flash", "gpt-nano", "claude-haiku"]);
-const ECONOMY_ID_RE = /(flash|mini|nano|haiku)/i;
+// Match model tier tokens, not the trailing "mini" in every Gemini model.
+const ECONOMY_ID_RE = /(?:^|[-_/.])(?:flash|mini|nano|haiku)(?:$|[-_/.0-9])/i;
 const EXCLUDE_SUBAGENT_MODEL_RE = /(image|imagen|dall-e|flux|embed|whisper|tts|rerank|moderation|veo|sora)/i;
 
 /**
@@ -509,7 +535,7 @@ const EXCLUDE_SUBAGENT_MODEL_RE = /(image|imagen|dall-e|flux|embed|whisper|tts|r
 export function recommendEconomySubagentModel(
   preferredProviderID = workspace.selectedModel?.providerID
 ): string | null {
-  const connected = new Set(workspace.connectedProviders || []);
+  const eligible = new Set(getSubagentProviderModelGroups().flatMap((group) => group.models.map((m) => m.fullKey)));
   const orderedProviders = [...workspace.providers].sort((a, b) => {
     const aPref = a.id === preferredProviderID ? 1 : 0;
     const bPref = b.id === preferredProviderID ? 1 : 0;
@@ -519,11 +545,8 @@ export function recommendEconomySubagentModel(
 
   for (const prov of orderedProviders) {
     if (prov.id === "hoxi-official") continue;
-    if (connected.size > 0 && !connected.has(prov.id) && prov.source !== "config" && prov.source !== "custom") {
-      continue;
-    }
     const candidates = Object.values(prov.models || {}).filter((m) => {
-      if (!m?.id || EXCLUDE_SUBAGENT_MODEL_RE.test(m.id)) return false;
+      if (!m?.id || !eligible.has(`${prov.id}/${m.id}`) || EXCLUDE_SUBAGENT_MODEL_RE.test(m.id)) return false;
       if (m.tool_call === false || m.capabilities?.toolcall === false) return false;
       const outMods = m.modalities?.output || [];
       if (outMods.length > 0 && !outMods.includes("text")) return false;
@@ -588,6 +611,7 @@ export function listDelegatableSubagents(options?: {
   return all
     .filter((entry) => {
       if (!options?.includeHidden && entry.hidden) return false;
+      if (options?.runtime === "opencode" && LOCAL_CLI_RUNTIME_PROVIDERS.has(entry.model.split("/")[0])) return false;
       if (allowedSet && !allowedSet.has(entry.id.toLowerCase())) return false;
       return true;
     })

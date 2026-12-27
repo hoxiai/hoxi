@@ -18,6 +18,7 @@ import {
   displaySubagentDescription,
   effectiveAllowedSubagents,
   fetchGlobalConfig,
+  getSubagentProviderModelGroups,
   isReservedAgentID,
   legacySubagentModel,
   listSessionDelegatableSubagents,
@@ -40,7 +41,6 @@ import {
 import { locale, t } from "../../i18n";
 import { resolveSurfacePrimaryModes, surfaceExtension } from "../layout/surface-extension";
 import { HelpTip } from "../settings/setting-controls";
-import { getConnectedProviderModelGroups } from "./model-selector-utils";
 import ModelRolePicker from "./ModelRolePicker";
 import { SubagentRosterCard } from "./SubagentRosterCard";
 
@@ -84,7 +84,7 @@ export default function SubagentSettingsTab() {
   const [rosterQuery, setRosterQuery] = createSignal("");
   const [rosterFilter, setRosterFilter] = createSignal<"all" | "enabled" | "readOnly">("all");
 
-  const connectedGroups = createMemo(() => getConnectedProviderModelGroups());
+  const connectedGroups = createMemo(getSubagentProviderModelGroups);
   const subagents = createMemo(() => readSubagents(workspace.globalConfig));
   const filteredSubagents = createMemo(() => {
     const q = rosterQuery().trim().toLowerCase().replace(/^@+/, "");
@@ -503,6 +503,7 @@ export default function SubagentSettingsTab() {
               )}
             </Show>
           </div>
+          <p class="text-[12px] text-[var(--text-muted)]">{t("models.subagentsModelPolicy")}</p>
 
           <div class="flex flex-wrap items-center gap-2">
             <div class="relative min-w-[180px] flex-1">

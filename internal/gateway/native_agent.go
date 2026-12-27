@@ -488,6 +488,7 @@ func (g *gatewayNativeAgent) RunTurn(ctx context.Context, req runner.NativeTurnR
 	if preset, ok := any(&turn).(interface{ SetWorkflowGuidance(string) }); ok {
 		preset.SetWorkflowGuidance(req.WorkflowGuidance)
 	}
+	bindNativeSubtaskTransport(&turn, req.SubtaskCLI)
 	return g.runScopedTurn(ctx, &turn)
 }
 

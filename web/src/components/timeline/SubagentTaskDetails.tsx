@@ -4,6 +4,7 @@ import { t } from "../../i18n";
 import { Icon } from "../icons";
 import MarkdownView from "./MarkdownView";
 import type { ToolPart } from "./tool-card-helpers";
+import { resolveTaskModel } from "./tool-card-state";
 
 /** OpenCode wraps a task's result in `<task_result>`; runner subagents report plain text. */
 function extractTaskReport(part: ToolPart): string {
@@ -24,9 +25,20 @@ export default function SubagentTaskDetails(props: { part: ToolPart; running: bo
     return typeof value === "string" ? value.trim() : "";
   });
   const report = createMemo(() => extractTaskReport(props.part));
+  const routingLabel = () => {
+    switch (props.part.state.metadata?.routing) {
+      case "agent_config": return t("models.subagentsModelLabel");
+      case "inherit_parent": return t("models.subagentsFollowPrimary");
+      case "orchestrator_executor": return t("models.executorModelTitle");
+      default: return t("models.subagentsExecutionModel");
+    }
+  };
 
   return (
     <div class="mt-1 ml-3 pl-3 space-y-1.5 text-[12px]">
+      <Show when={resolveTaskModel(props.part)}>
+        {(model) => <div class="text-[var(--text-muted)] break-all">{routingLabel()} · <code>{model()}</code></div>}
+      </Show>
       <Show when={prompt()}>
         <button
           type="button"

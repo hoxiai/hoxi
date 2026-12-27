@@ -51,6 +51,7 @@ type NativeTurnRequest struct {
 	BackgroundManager   NativeBackgroundManager
 	Diagnostics         func(ctx context.Context, dir, filePath string) string
 	AskQuestion         func(ctx context.Context, callID, rawJSON string) (output string, metadata map[string]any, err error)
+	SubtaskCLI          func(role, provider, model string) (SubtaskCLICompletion, error)
 	Emit                func(evt NativeEvent)
 }
 
@@ -674,6 +675,7 @@ func (s *Service) launchNativeTurn(
 			System:           systemPrompt,
 			History:          history,
 			InitialTodos:     extractLatestSessionTodos(rec.Turns),
+			SubtaskCLI:       s.nativeSubtaskCLI(rec.ID),
 			UserPrompt:       promptText,
 			UserBlocks:       userBlocks,
 			SteerDrain: func() []string {

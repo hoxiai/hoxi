@@ -17,6 +17,7 @@ import {
   extractUserTurnSubagent,
   forgetComposerSubagents,
   getComposerSubagent,
+  getSubagentProviderModelGroups,
   isReservedAgentID,
   legacySubagentModel,
   listDelegatableSubagents,
@@ -25,6 +26,7 @@ import {
   readDelegationPolicy,
   readGlobalTaskPolicy,
   readSubagents,
+  recommendEconomySubagentModel,
   refreshSubagentCatalog,
   resolveSessionDelegatedAgent,
   selectComposerSubagent,
@@ -62,6 +64,33 @@ const config = {
 };
 
 describe("subagent config", () => {
+  it("offers isolated CLI and API models but never unisolated or utility choices", () => {
+    const prev = workspace.providers;
+    const connected = workspace.connectedProviders;
+    try {
+      const cliModel = "gemini-4-neon-xhigh";
+      setWorkspace("providers", [
+        { id: "antigravity", source: "runner", models: { [cliModel]: { id: cliModel } } },
+        { id: "qoder", source: "runner", models: { "qoder-mini": { id: "qoder-mini" } } },
+        { id: "api", source: "config", models: {
+          "gpt-image-1": { id: "gpt-image-1" },
+          "text-mini": { id: "text-mini", capabilities: { toolcall: false } },
+          "gpt-5-mini": { id: "gpt-5-mini" },
+        } },
+      ] as never);
+      setWorkspace("connectedProviders", ["antigravity", "qoder", "api"]);
+      const ids = getSubagentProviderModelGroups().flatMap((group) => group.models.map((m) => m.fullKey));
+      assertDeepEqual(ids.sort(), [`antigravity/${cliModel}`, "api/gpt-5-mini"]);
+      assertEqual(recommendEconomySubagentModel("qoder"), "api/gpt-5-mini");
+      const config = { agent: { review: { model: `antigravity/${cliModel}` } } };
+      assertEqual(listDelegatableSubagents({ config, runtime: "native" }).some((s) => s.id === "review"), true);
+      assertEqual(listDelegatableSubagents({ config, runtime: "opencode" }).some((s) => s.id === "review"), false);
+    } finally {
+      setWorkspace("providers", prev);
+      setWorkspace("connectedProviders", connected);
+    }
+  });
+
   it("lists builtin and custom subagents without primary or hidden system agents", () => {
     const ids = readSubagents(config).map((entry) => entry.id);
     assertDeepEqual(ids, ["general", "explore", "scout", "review", "reviewer"]);

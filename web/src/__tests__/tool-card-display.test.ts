@@ -28,6 +28,8 @@ import {
   extractTargetFiles,
   parseApplyPatchText,
   resolveReadLineRange,
+  resolveTaskModel,
+  resolveTaskSubagentType,
   resolveToolArgPills,
   resolveToolFileDiffs,
 } from "../components/timeline/tool-card-state";
@@ -175,6 +177,18 @@ describe("localized tool labels for CLI runtimes", () => {
       state: { status: "completed", input: {}, ...overrides } as ToolState,
     };
   }
+
+  it("uses the resolved task role and destination, never a parent's model hint", () => {
+    const input = { model: "economy", subagent_type: "general" };
+    assertEqual(resolveTaskModel(part("task", { input })), "");
+    const resolved = part("task", {
+      input,
+      metadata: { subagent_type: "review", model: "old/model", providerID: "vendor", modelID: "family/name" },
+    });
+    assertEqual(resolveTaskModel(resolved), "vendor/family/name");
+    assertEqual(resolveTaskSubagentType(resolved), "review");
+    assertEqual(resolveTaskModel(part("task", { metadata: { model: "selected/model" } })), "selected/model");
+  });
 
   it("maps Antigravity tool identifiers to localized labels instead of raw names", () => {
     const zh = dictionaries["zh-CN"].toolCard;

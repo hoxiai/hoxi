@@ -220,6 +220,17 @@ func (s *Service) completeSideChatViaCLI(
 	rec SessionRecord,
 	cliRuntime, provID, modelID, prompt string,
 ) (answer string, resolvedProv string, resolvedModel string, err error) {
+	return s.completeIsolatedCLI(ctx, rec, cliRuntime, provID, modelID, prompt, nil)
+}
+
+// subtaskUsage is non-nil for a stateless native subagent model step, which
+// requires stricter tool isolation than a user-initiated side chat.
+func (s *Service) completeIsolatedCLI(
+	ctx context.Context,
+	rec SessionRecord,
+	cliRuntime, provID, modelID, prompt string,
+	subtaskUsage *llm.TokenUsage,
+) (answer string, resolvedProv string, resolvedModel string, err error) {
 	cliRuntime = strings.TrimSpace(cliRuntime)
 	provID = firstNonEmptyStr(provID, cliRuntime)
 	modelID = strings.TrimSpace(modelID)
@@ -264,6 +275,12 @@ func (s *Service) completeSideChatViaCLI(
 
 	agyNoServer := usesAgy && s.shouldPassAgyNoServer(binPath)
 	args := buildSideChatCLIArgsWithNoServer(cliRuntime, provID, modelID, usesAgy, agyNoServer, claudeHookArgs)
+	if subtaskUsage != nil {
+		args, err = subtaskCLIArgs(cliRuntime, usesAgy, agyNoServer, args, hookEnv)
+		if err != nil {
+			return "", provID, modelID, err
+		}
+	}
 	envRec := SessionRecord{
 		ID:             rec.ID,
 		Runtime:        cliRuntime,
@@ -287,6 +304,9 @@ func (s *Service) completeSideChatViaCLI(
 	cmd.Env = env
 
 	stderrBuf := &boundedBuffer{max: maxSideChatCLIStderrBytes}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", provID, modelID, ctxErr
+	}
 	stdinPipe, stdoutR, err := startSideChatCLIProcess(cmd, stderrBuf)
 	if err != nil {
 		return "", provID, modelID, err
@@ -297,6 +317,10 @@ func (s *Service) completeSideChatViaCLI(
 		translatorRuntime = string(RuntimeAntigravity)
 	}
 	tr := NewTurnTranslator(rec.ID, translatorRuntime, sideMsgID, sideMsgID, provID, modelID, "plan", "")
+	if subtaskUsage != nil && usesAgy {
+		// Let the CLI's init frame identify the actual model, not our request.
+		tr.MsgInfo.ModelID = ""
+	}
 	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
@@ -335,12 +359,27 @@ func (s *Service) completeSideChatViaCLI(
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return "", provID, resolvedModel, ctxErr
 	}
+	if subtaskUsage != nil {
+		if observed := strings.TrimSpace(tr.MsgInfo.ModelID); usesAgy && observed != "" && observed != modelID && modelID != "auto" {
+			return "", provID, modelID, fmt.Errorf("Antigravity selected %q instead of the dedicated model %q", observed, modelID)
+		}
+		if tr.HasToolParts() {
+			return "", provID, modelID, errors.New("CLI attempted its own tools instead of returning native tool requests")
+		}
+		if tokens := tr.MsgInfo.Tokens; tokens != nil {
+			*subtaskUsage = llm.TokenUsage{Input: tokens.Input, Output: tokens.Output, Reasoning: tokens.Reasoning,
+				CacheRead: tokens.Cache.Read, CacheWrite: tokens.Cache.Write, CostUSD: tr.MsgInfo.Cost}
+		}
+	}
 	if tr.MsgInfo.Error != nil && tr.MsgInfo.Error.Data != nil {
 		if msg := strings.TrimSpace(tr.MsgInfo.Error.Data.Message); msg != "" {
 			return "", provID, resolvedModel, errors.New(msg)
 		}
 	}
 	failedTurn := tr.MsgInfo.Finish == "error" || tr.MsgInfo.Error != nil || (waitErr != nil && !tr.IsTurnFinished())
+	if subtaskUsage != nil && (!tr.IsTurnFinished() || tr.MsgInfo.Finish == "aborted" || waitErr != nil) {
+		failedTurn = true
+	}
 	if !failedTurn {
 		answer = extractSideChatTranslatorAnswer(tr)
 		if answer != "" {
@@ -357,6 +396,9 @@ func (s *Service) completeSideChatViaCLI(
 	}
 	if errText == "" {
 		errText = "local CLI side chat exited without an answer"
+		if subtaskUsage != nil {
+			errText = "local CLI exited without a complete subagent response"
+		}
 	}
 	return "", provID, resolvedModel, errors.New(errText)
 }
