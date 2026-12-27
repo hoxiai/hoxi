@@ -112,14 +112,16 @@ var tunnelRoutes = []tunnelRoute{
 	{http.MethodGet, workPackageSessionsPattern},
 	{http.MethodPost, workPackageSessionsPattern},
 
-	// Local file reads, confined to workspace folders and session worktrees
-	// for tunnel requests (see tunnelFilePathAllowed). The content routes
-	// also require ?path= so nothing falls through to the OpenCode proxy.
+	// Local file reads and controlled uploads, confined to workspace folders
+	// and session worktrees for tunnel requests (see tunnelFilePathAllowed).
+	// The content routes also require ?path= so nothing falls through to the
+	// OpenCode proxy.
 	{http.MethodGet, "/file/content"},
 	{http.MethodGet, "/api/file/content"},
 	{http.MethodGet, "/api/hoxi/file/content"},
 	{http.MethodGet, "/api/hoxi/file/list"},
 	{http.MethodGet, "/api/hoxi/file/search"},
+	{http.MethodPost, "/api/hoxi/file/upload"},
 }
 
 var tunnelFileContentRoutes = map[string]bool{
@@ -191,11 +193,11 @@ const (
 	maxRemoteSessionTitleRunes = 200
 )
 
-// tunnelMultipartBodyRoute reports whether path is the only route that parses a
-// multipart request body. Anything else is JSON, so the directory guard must
-// inspect it even when a caller labels the request multipart/form-data.
+// tunnelMultipartBodyRoute reports whether path is one of the explicit routes
+// that parses a multipart request body. Anything else is JSON, so the directory
+// guard must inspect it even when a caller labels the request multipart/form-data.
 func tunnelMultipartBodyRoute(path string) bool {
-	return path == "/api/hoxi/attachments"
+	return path == "/api/hoxi/attachments" || path == "/api/hoxi/file/upload"
 }
 
 // multipartDirectoryFields extracts the directory and sessionID form fields

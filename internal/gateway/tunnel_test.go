@@ -43,6 +43,7 @@ func TestTunnelRouteAllowlist(t *testing.T) {
 		{post, "/api/hoxi/work/app-sessions/demo"},
 		{get, "/file/content"}, {get, "/api/file/content"}, {get, "/api/hoxi/file/content"},
 		{get, "/api/hoxi/file/list"}, {get, "/api/hoxi/file/search"},
+		{post, "/api/hoxi/file/upload"},
 	}
 	for _, r := range allowed {
 		if !tunnelRouteAllowed(r.method, r.path) {
@@ -162,6 +163,8 @@ func TestTunnelRouteAllowlist(t *testing.T) {
 		{http.MethodDelete, "/api/hoxi/sessions/ses_1"},
 		{post, "/api/hoxi/sessions/ses_1/message"}, {get, "/api/hoxi/permission/per_1/reply"},
 		{post, "/api/hoxi/event"}, {post, "/file/content"}, {post, "/api/hoxi/file/list"},
+		{get, "/api/hoxi/file/upload"}, {http.MethodPut, "/api/hoxi/file/upload"}, {http.MethodDelete, "/api/hoxi/file/upload"},
+		{post, "/api/hoxi/file/upload/extra"}, {post, "/file/upload"}, {post, "/api/file/upload"},
 		{get, "/api/hoxi/file/assets"}, {post, "/api/hoxi/file/assets"}, {post, "/api/hoxi/file/stage"},
 		{post, "/api/hoxi/file/inspect-dropped"}, {get, "/api/hoxi/file/inspect-dropped"},
 		{http.MethodOptions, "/api/hoxi/sessions"}, {http.MethodHead, "/healthz"}, {get, "/api/hoxi/worktree/commit"},
