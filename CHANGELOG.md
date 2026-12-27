@@ -2,6 +2,13 @@
 
 All notable releases of **Hoxi Desktop** are documented below. Full per-version release notes are archived under [`docs/release-notes/`](docs/release-notes/).
 
+## [v0.8.5](docs/release-notes/v0.8.5.md) — 2026-12-27
+
+- **Add work without interrupting a turn**: Append a task to a running native session or add dependent subtasks to an active plan. Follow the parent session's wrap-up through completion or failure.
+- **Safer merges and commits**: Pin each repository's starting commit, reject missing or detached task worktrees, and protect partial staging and concurrent Git writes during selective commits.
+- **Drafts and attachments**: Preserve attachments when copying messages, switching sessions or sending to a new isolated worktree. Failed goal submissions no longer leave a new goal running.
+- **Browser and CLI controls**: Use Hoxi's approval-gated browser from supported external CLIs, cancel pending calls, collapse the floating toolbar and wait for new tabs to load reliably. Improved Antigravity compatibility and reduced unnecessary approval prompts.
+
 ## [v0.8.4](docs/release-notes/v0.8.4.md) — 2026-12-25
 
 - **Browser Automation Engine Selection, Session-Aware Takeover & Desktop Control Ownership**: Detect Chrome, Edge, and Chromium with pinned local executables; display controlling project, session, and tab across browser and computer controls with handoff/stop actions, stale-grant rejection, opt-in browser preview, and macOS keychain preflight recovery guidance.
