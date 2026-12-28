@@ -1,6 +1,8 @@
 package sessionstore
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -190,4 +192,122 @@ func stringInt64(v int64) string {
 		buf[i] = '-'
 	}
 	return string(buf[i:])
+}
+
+func TestUsageSummaryUpdatedOnFlushAndIdleMaintenance(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(dir)
+	ctx, cancel := context.WithCancel(context.Background())
+	s.StartPersistence(ctx)
+	t.Cleanup(func() {
+		cancel()
+		s.ClosePersistence()
+	})
+
+	now := time.Now().UnixMilli()
+	rec := SessionRecord{
+		ID:         "ses_agy_usage_flush",
+		Runtime:    string(RuntimeAntigravity),
+		ProjectDir: "/repo",
+		CreatedAt:  now - 5000,
+		UpdatedAt:  now - 5000,
+	}
+	// Initial empty session creates a size=0, turns=null turns.usage.json.
+	if err := s.Put(rec); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	usagePath := filepath.Join(dir, rec.ID, UsageSummaryFile)
+	turnsPath := filepath.Join(dir, rec.ID, sessionTurnsFile)
+
+	readUsageCache := func() usageSummaryCache {
+		t.Helper()
+		raw, err := os.ReadFile(usagePath)
+		if err != nil {
+			t.Fatalf("ReadFile(%s): %v", usagePath, err)
+		}
+		var cache usageSummaryCache
+		if err := json.Unmarshal(raw, &cache); err != nil {
+			t.Fatalf("Unmarshal(%s): %v (raw=%s)", usagePath, err, string(raw))
+		}
+		return cache
+	}
+
+	initCache := readUsageCache()
+	if initCache.Size != 0 || len(initCache.Turns) != 0 {
+		t.Fatalf("expected initial empty usage cache, got %+v", initCache)
+	}
+
+	// Simulate an Antigravity turn streaming via async upserts without triggering compaction.
+	s.SetActive(rec.ID, true)
+	s.UpsertTurnInfoAsync(rec.ID, MessageInfo{
+		ID:        "msg_u1",
+		SessionID: rec.ID,
+		Role:      "user",
+		Time:      MessageTime{Created: now - 3000},
+	})
+	s.UpsertTurnPartAsync(rec.ID, MessagePart{
+		ID: "prt_u1", SessionID: rec.ID, MessageID: "msg_u1", Type: "text", Text: "run audit",
+	})
+	s.UpsertTurnInfoAsync(rec.ID, MessageInfo{
+		ID:         "msg_a1",
+		SessionID:  rec.ID,
+		Role:       "assistant",
+		ProviderID: "google",
+		ModelID:    "gemini-neon",
+		Time:       MessageTime{Created: now - 2000, Completed: now - 500},
+		Tokens:     &MessageTokens{Input: 2400, Output: 350, Reasoning: 80, Total: 2830},
+	})
+	s.UpsertTurnPartAsync(rec.ID, MessagePart{
+		ID: "prt_tool_1", SessionID: rec.ID, MessageID: "msg_a1", Type: "tool",
+		State: &ToolState{Status: "completed", Output: "ok"},
+	})
+	s.UpsertTurnPartAsync(rec.ID, MessagePart{
+		ID: "prt_tool_2", SessionID: rec.ID, MessageID: "msg_a1", Type: "tool",
+		State: &ToolState{Status: "error", Output: "err"},
+	})
+
+	// FlushSession on turn completion must update turns.usage.json atomically to match turns.jsonl.
+	s.FlushSession(rec.ID)
+	s.SetActive(rec.ID, false)
+
+	turnsInfo, err := os.Stat(turnsPath)
+	if err != nil {
+		t.Fatalf("Stat(%s): %v", turnsPath, err)
+	}
+	afterFlush := readUsageCache()
+	if afterFlush.Size != turnsInfo.Size() || afterFlush.Size <= 0 {
+		t.Fatalf("turns.usage.json size = %d, want turns.jsonl size %d", afterFlush.Size, turnsInfo.Size())
+	}
+	if len(afterFlush.Turns) != 1 {
+		t.Fatalf("expected 1 assistant turn in turns.usage.json after FlushSession, got %+v", afterFlush.Turns)
+	}
+	got := afterFlush.Turns[0]
+	if got.ID != "msg_a1" || got.Tokens == nil || got.Tokens.Input != 2400 || got.Tokens.Output != 350 || got.ToolCallsTotal != 2 || got.ToolCallsFailed != 1 {
+		t.Fatalf("unexpected usage summary after FlushSession: %+v", got)
+	}
+
+	// Second turn updated via async persistence + ScheduleIdleMaintenance (without calling FlushSession).
+	s.UpsertTurnInfoAsync(rec.ID, MessageInfo{
+		ID:         "msg_a2",
+		SessionID:  rec.ID,
+		Role:       "assistant",
+		ProviderID: "google",
+		ModelID:    "gemini-neon",
+		Time:       MessageTime{Created: now, Completed: now + 500},
+		Tokens:     &MessageTokens{Input: 500, Output: 120, Total: 620},
+	})
+	s.ScheduleIdleMaintenance(rec.ID)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		c := readUsageCache()
+		if len(c.Turns) == 2 {
+			if c.Turns[1].ID != "msg_a2" || c.Turns[1].Tokens == nil || c.Turns[1].Tokens.Input != 500 {
+				t.Fatalf("unexpected 2nd turn usage summary: %+v", c.Turns[1])
+			}
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for ScheduleIdleMaintenance to refresh turns.usage.json; got %+v", readUsageCache())
 }

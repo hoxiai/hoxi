@@ -267,7 +267,16 @@ func (s *Store) flushSessionLocked(ss *storedSession) bool {
 		recordPersistenceError(err)
 		return false
 	}
-	return len(ss.dirty) == 0 && len(ss.dirtyInfos) == 0 && len(ss.pending) == 0 && !ss.metaDirty
+	flushed := len(ss.dirty) == 0 && len(ss.dirtyInfos) == 0 && len(ss.pending) == 0
+	if flushed {
+		hasUsage := ss.turnsLoaded && !ss.turnsIncomplete
+		var usage []TurnUsageSummary
+		if hasUsage {
+			usage = summarizeTurnsUsage(ss.rec.Turns)
+		}
+		recordPersistenceError(s.refreshUsageSummaryDisk(ss.rec.ID, usage, hasUsage))
+	}
+	return flushed && !ss.metaDirty
 }
 
 func (s *Store) appendLocked(ss *storedSession, touch bool, extra ...turnLogEntry) {

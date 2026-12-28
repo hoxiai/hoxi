@@ -191,6 +191,9 @@ func allHookToolPathsForTool(tool string, args map[string]interface{}) []string 
 }
 
 func stripWorktreePrefix(slash string) string {
+	if wsRel, ok := stripWorkAppWorkspacePrefix(slash); ok {
+		slash = wsRel
+	}
 	const marker = "/.hoxi/worktrees/"
 	if idx := strings.LastIndex(slash, marker); idx != -1 {
 		rest := slash[idx+len(marker):]

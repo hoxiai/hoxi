@@ -524,7 +524,7 @@ func (sc *scope) performInDir(ctx context.Context, callerDir string, a Action) (
 	case "snapshot":
 		return sc.performSnapshot(ctx, a.ViewportOnly)
 	case "evaluate":
-		return sc.performEvaluate(ctx, a.Text)
+		return sc.performEvaluate(ctx, a.Text, a.TimeoutMs)
 	case "tab_new":
 		u := strings.TrimSpace(a.URL)
 		prevTab := sc.tabID

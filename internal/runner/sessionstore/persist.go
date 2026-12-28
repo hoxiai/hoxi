@@ -243,6 +243,11 @@ func (s *Store) persistSession(ss *storedSession, job *persistJob) {
 		live = len(ss.index.messages) + len(ss.index.parts)
 	}
 	compactNeeded := maintain && ss.logLines+len(entries) > 2*live+64
+	hasUsageSnap := maintain && ss.turnsLoaded && !ss.turnsIncomplete
+	var usageSnap []TurnUsageSummary
+	if hasUsageSnap {
+		usageSnap = summarizeTurnsUsage(ss.rec.Turns)
+	}
 	id := ss.rec.ID
 	ss.mu.Unlock()
 
@@ -266,6 +271,7 @@ func (s *Store) persistSession(ss *storedSession, job *persistJob) {
 			_ = f.Close()
 			recordPersistenceError(err)
 		}
+		recordPersistenceError(s.refreshUsageSummaryDisk(id, usageSnap, hasUsageSnap))
 	}
 	ss.persistResult = result
 	ss.diskMu.Unlock()

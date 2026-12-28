@@ -161,6 +161,9 @@ func isGlobalHoxiHomePath(rawPath string) bool {
 	if trimmed == "" {
 		return false
 	}
+	if isVerifiedWorkAppWorkspacePath(trimmed) {
+		return false
+	}
 	slash := strings.TrimRight(strings.ToLower(filepath.ToSlash(trimmed)), "/")
 	if slash == "" {
 		return false
@@ -294,6 +297,9 @@ func splitProjectDotDirPath(rawPath, dotDir string, skipGlobal bool) (prefix, su
 		}
 	}
 	rawSlash := strings.ToLower(filepath.ToSlash(trimmed))
+	if wsRel, stripped := stripWorkAppWorkspacePrefix(rawSlash); stripped {
+		rawSlash = wsRel
+	}
 	slash := stripWorktreePrefix(rawSlash)
 	if slash != rawSlash {
 		if slash == ".." || strings.HasPrefix(slash, "../") {

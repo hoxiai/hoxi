@@ -41,7 +41,7 @@ func TestBackgroundAllocatorUsesExplicitDebugPortAndAntiThrottle(t *testing.T) {
 
 	bgArgs := collectArgs(&scope{background: true, width: 1280, height: 800})
 	for _, required := range []string{
-		"--headless",
+		"--headless=new",
 		"--disable-background-timer-throttling",
 		"--disable-backgrounding-occluded-windows",
 		"--disable-renderer-backgrounding",
@@ -75,6 +75,52 @@ func TestBackgroundAllocatorUsesExplicitDebugPortAndAntiThrottle(t *testing.T) {
 		if !slices.Contains(winArgs, required) {
 			t.Fatalf("window mode missing anti-throttle flag %q in args: %v", required, winArgs)
 		}
+	}
+}
+
+func TestNormalizeHeadlessUAAndEvaluateGuards(t *testing.T) {
+	rawUA := "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/133.0.6943.53 Safari/537.36"
+	ua, meta, ok := normalizeHeadlessUA(rawUA, "HeadlessChrome/133.0.6943.53")
+	if !ok {
+		t.Fatal("expected HeadlessChrome UA to be normalized")
+	}
+	if strings.Contains(ua, "HeadlessChrome") || !strings.Contains(ua, "Chrome/133.0.6943.53") {
+		t.Fatalf("unexpected normalized UA: %q", ua)
+	}
+	if meta == nil || meta.Platform != "macOS" || meta.Mobile || len(meta.Brands) < 2 {
+		t.Fatalf("unexpected UA metadata: %+v", meta)
+	}
+	if meta.Brands[0].Version != "133" || meta.FullVersionList[0].Version != "133.0.6943.53" {
+		t.Fatalf("unexpected UA metadata versions: brands=%+v full=%+v", meta.Brands, meta.FullVersionList)
+	}
+	for _, b := range meta.Brands {
+		if strings.Contains(b.Brand, "Headless") {
+			t.Fatalf("UA metadata brand leaked Headless: %+v", b)
+		}
+	}
+
+	stdUA := "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6943.53 Safari/537.36"
+	if _, _, changed := normalizeHeadlessUA(stdUA, "Chrome/133.0.6943.53"); changed {
+		t.Fatal("standard Chrome UA should not be rewritten")
+	}
+
+	if err := validateAction(Action{Action: "evaluate", Text: "1+1", TimeoutMs: 5000}, true); err != nil {
+		t.Fatalf("expected evaluate timeoutMs=5000 valid, got %v", err)
+	}
+	if err := validateAction(Action{Action: "evaluate", Text: "1+1", TimeoutMs: 40000}, true); err == nil {
+		t.Fatal("expected evaluate timeoutMs=40000 to be rejected")
+	}
+
+	sc := &scope{
+		tabID: "tab_dlg",
+		workflows: &workflowTracker{
+			dialogs: map[string]PageDialog{
+				"tab_dlg": {ID: "d1", Type: "alert", Message: "Confirm?"},
+			},
+		},
+	}
+	if _, err := sc.performEvaluate(context.Background(), "document.title", 0); err == nil || !strings.Contains(err.Error(), "open JavaScript alert dialog") {
+		t.Fatalf("expected fast-fail dialog conflict error, got %v", err)
 	}
 }
 

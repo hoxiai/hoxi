@@ -252,8 +252,15 @@ func isProtectedShellReadPath(p string) bool {
 	if isClaudeSkillReadPath(p, false) {
 		return false
 	}
-	rawSlash := strings.ToLower(filepath.ToSlash(filepath.Clean(p)))
+	trimmed := strings.TrimSpace(p)
+	if _, _, ok := splitWorkAppWorkspacePathLexical(trimmed); ok && filepath.IsAbs(trimmed) && !isVerifiedWorkAppWorkspacePath(trimmed) {
+		return true
+	}
+	rawSlash := strings.ToLower(filepath.ToSlash(trimmed))
 	slash := stripWorktreePrefix(rawSlash)
+	if slash == rawSlash {
+		slash = stripWorktreePrefix(strings.ToLower(filepath.ToSlash(filepath.Clean(p))))
+	}
 	if isRoutineHoxiSubpath(slash) || isProjectHoxiScratchPath(p) ||
 		isProjectHoxiBareDir(p) || isProjectHoxiScratchReadPath(p) ||
 		isProjectHoxiMemorySessionReadPath(p) || isProjectHoxiDocReadPath(p) || isProjectClaudeConfigReadPath(p) {
@@ -286,7 +293,15 @@ func isSensitiveExternalPathWith(rawPath string, checkProtected bool) bool {
 	if stripped != "" && stripped != trimmed {
 		candidates = append(candidates, stripped)
 	}
+	if filepath.IsAbs(trimmed) {
+		if real, ok := resolvePathWithSymlinks(trimmed, 0); ok && real != "" && real != trimmed {
+			candidates = append(candidates, real)
+		}
+	}
 	for _, cand := range candidates {
+		if _, _, ok := splitWorkAppWorkspacePathLexical(cand); ok && filepath.IsAbs(cand) && !isVerifiedWorkAppWorkspacePath(cand) {
+			return true
+		}
 		rawSlash := strings.TrimRight(strings.ToLower(filepath.ToSlash(cand)), "/")
 		slash := strings.TrimRight(stripWorktreePrefix(rawSlash), "/")
 		if slash == "" {
@@ -342,7 +357,11 @@ func isSecretFilePath(p string) bool {
 	if isSecretFilePathLexical(p) {
 		return true
 	}
-	cleaned := filepath.Clean(strings.TrimSpace(p))
+	trimmed := strings.TrimSpace(p)
+	if _, _, ok := splitWorkAppWorkspacePathLexical(trimmed); ok && filepath.IsAbs(trimmed) && !isVerifiedWorkAppWorkspacePath(trimmed) {
+		return true
+	}
+	cleaned := filepath.Clean(trimmed)
 	if filepath.IsAbs(cleaned) {
 		if resolved, err := filepath.EvalSymlinks(cleaned); err == nil && resolved != "" && resolved != cleaned {
 			if isSecretFilePathLexical(resolved) {

@@ -98,6 +98,8 @@ type scope struct {
 	transferLedgerID       string
 	env                    StoreEnvConfig
 	envFingerprint         string
+	normalizedUA           string
+	normalizedUAMeta       *emulation.UserAgentMetadata
 	proxyBridge            *loopbackProxyBridge
 	previewOrigin          string
 	previewProxy           *previewOriginProxy

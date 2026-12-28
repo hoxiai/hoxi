@@ -12,11 +12,14 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	cdpbrowser "github.com/chromedp/cdproto/browser"
+	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/chromedp"
 	"github.com/hoxiai/hoxi/internal/diagnostics"
@@ -177,8 +180,109 @@ func redactUpstreamProxy(u *url.URL) string {
 	return fmt.Sprintf("%s://%s", u.Scheme, u.Host)
 }
 
+var chromeProductVersionRe = regexp.MustCompile(`Chrome/(\d+)(?:\.([0-9.]+))?`)
+
+// normalizeHeadlessUA replaces Chromium's HeadlessChrome token with the
+// genuine local Chrome version and matching Client Hints metadata so
+// storefront servers do not falsely classify Hoxi's background browser as a
+// legacy headless scraper. Returns ok=false when the UA is already standard.
+func normalizeHeadlessUA(rawUA, product string) (string, *emulation.UserAgentMetadata, bool) {
+	ua := strings.TrimSpace(rawUA)
+	if ua == "" || !strings.Contains(ua, "HeadlessChrome") {
+		return "", nil, false
+	}
+	normalized := strings.ReplaceAll(ua, "HeadlessChrome/", "Chrome/")
+	normalized = strings.ReplaceAll(normalized, "HeadlessChrome", "Chrome")
+
+	var major, full string
+	if m := chromeProductVersionRe.FindStringSubmatch(normalized); len(m) >= 2 {
+		major = m[1]
+		full = m[1]
+		if len(m) >= 3 && m[2] != "" {
+			full = m[1] + "." + m[2]
+		}
+	} else if m := chromeProductVersionRe.FindStringSubmatch(strings.ReplaceAll(product, "HeadlessChrome", "Chrome")); len(m) >= 2 {
+		major = m[1]
+		full = m[1]
+		if len(m) >= 3 && m[2] != "" {
+			full = m[1] + "." + m[2]
+		}
+	}
+	if major == "" {
+		return normalized, nil, true
+	}
+	platform := "Linux"
+	switch {
+	case strings.Contains(normalized, "Macintosh") || strings.Contains(normalized, "Mac OS X"):
+		platform = "macOS"
+	case strings.Contains(normalized, "Windows"):
+		platform = "Windows"
+	case runtime.GOOS == "darwin":
+		platform = "macOS"
+	case runtime.GOOS == "windows":
+		platform = "Windows"
+	}
+	arch := "x86"
+	if runtime.GOARCH == "arm64" {
+		arch = "arm"
+	}
+	meta := &emulation.UserAgentMetadata{
+		Brands: []*emulation.UserAgentBrandVersion{
+			{Brand: "Chromium", Version: major},
+			{Brand: "Google Chrome", Version: major},
+			{Brand: "Not(A:Brand", Version: "99"},
+		},
+		FullVersionList: []*emulation.UserAgentBrandVersion{
+			{Brand: "Chromium", Version: full},
+			{Brand: "Google Chrome", Version: full},
+			{Brand: "Not(A:Brand", Version: "99.0.0.0"},
+		},
+		Platform:     platform,
+		Architecture: arch,
+		Bitness:      "64",
+		Mobile:       false,
+	}
+	return normalized, meta, true
+}
+
+func (sc *scope) normalizeHeadlessUserAgent(ctx context.Context) error {
+	if !sc.background {
+		return nil
+	}
+	ua := sc.normalizedUA
+	meta := sc.normalizedUAMeta
+	if ua == "" {
+		verCtx := ctx
+		if c := chromedp.FromContext(ctx); c != nil && c.Browser != nil {
+			verCtx = cdp.WithExecutor(ctx, c.Browser)
+		}
+		_, product, _, rawUA, _, err := cdpbrowser.GetVersion().Do(verCtx)
+		if err != nil {
+			return nil
+		}
+		var ok bool
+		ua, meta, ok = normalizeHeadlessUA(rawUA, product)
+		if !ok {
+			return nil
+		}
+		sc.normalizedUA = ua
+		sc.normalizedUAMeta = meta
+	}
+	override := emulation.SetUserAgentOverride(ua)
+	if meta != nil {
+		override = override.WithUserAgentMetadata(meta)
+	}
+	if loc := strings.TrimSpace(sc.env.Locale); loc != "" {
+		override = override.WithAcceptLanguage(loc)
+	}
+	return override.Do(ctx)
+}
+
 func (sc *scope) emulationActions() []chromedp.Action {
 	var actions []chromedp.Action
+	if sc.background {
+		actions = append(actions, chromedp.ActionFunc(sc.normalizeHeadlessUserAgent))
+	}
 	if tz := strings.TrimSpace(sc.env.Timezone); tz != "" {
 		actions = append(actions, emulation.SetTimezoneOverride(tz))
 	}

@@ -1,6 +1,9 @@
 package runner
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
 	"strings"
 	"sync"
 )
@@ -34,14 +37,16 @@ type WorkflowToolMetadata struct {
 	IsLocalWorkServer bool
 }
 
-// WorkflowToolDecision is the non-interactive policy verdict for a single
-// call_tool(name, args) request inside a workflow script. Workflow execution
-// never prompts interactively or bypasses approval gates: unauthorized calls
-// immediately receive Allowed=false so Python raises ToolError(..., denied=True).
+// WorkflowToolDecision is the policy verdict for a single call_tool(name, args)
+// request inside a workflow script. High-risk/publish/delete/exec tools always
+// receive Allowed=false, RequiresApproval=false (hard-denied); non-destructive
+// remote write tools outside plan/unattended mode receive RequiresApproval=true
+// so callers may route them through Hoxi's unified interactive approval gate.
 type WorkflowToolDecision struct {
-	Allowed        bool
-	Classification string // "read-only", "local-work", "draft-authorized", "denied"
-	Reason         string
+	Allowed          bool
+	RequiresApproval bool
+	Classification   string // "read-only", "local-work", "draft-authorized", "session-authorized", "approval-required", "denied"
+	Reason           string
 }
 
 // SetWorkflowMCPProvider wires the gateway's per-turn loopback hoxi-workflow
@@ -188,8 +193,11 @@ func (s *Service) EvaluateWorkflowToolCall(
 	}
 
 	// 3. Explicit session "always" grant (non-unattended, non-destructive).
-	if policyMode != ApprovalModeUnattended && s.gate != nil && s.gate.hasToolAlways(sessionID, hookToolGrantKey(toolName, args)) {
-		return WorkflowToolDecision{Allowed: true, Classification: "draft-authorized"}
+	// Matches exact tool grants, per-tool workflow grants, and cross-runtime
+	// MCP server grants recorded when the user approved that MCP server in this
+	// session (high-risk publish/delete/billing/exec tools were already hard-denied above).
+	if policyMode != ApprovalModeUnattended && s.hasWorkflowSessionGrant(sessionID, meta, args) {
+		return WorkflowToolDecision{Allowed: true, Classification: "session-authorized"}
 	}
 
 	// 4. Non-destructive remote draft tools (e.g. *_save_draft, *_create_draft)
@@ -198,15 +206,165 @@ func (s *Service) EvaluateWorkflowToolCall(
 		return WorkflowToolDecision{Allowed: true, Classification: "draft-authorized"}
 	}
 
+	if policyMode == ApprovalModeUnattended {
+		return WorkflowToolDecision{
+			Allowed:        false,
+			Classification: "denied",
+			Reason:         "mutating tool " + toolName + " is denied in unattended mode inside workflow",
+		}
+	}
+
 	return WorkflowToolDecision{
-		Allowed:        false,
-		Classification: "denied",
-		Reason:         "unauthorized write tool " + toolName + " denied by Hoxi workflow policy; call it directly outside workflow to request user approval",
+		Allowed:          false,
+		RequiresApproval: true,
+		Classification:   "approval-required",
+		Reason:           "write tool " + toolName + " requires explicit Hoxi approval before running inside a workflow",
+	}
+}
+
+func workflowToolGrantKey(server, toolName string) string {
+	srv := strings.ToLower(strings.TrimSpace(server))
+	tn := strings.ToLower(strings.TrimSpace(toolName))
+	if srv != "" {
+		return "tool:workflow:" + srv + ":" + tn
+	}
+	return "tool:workflow:" + tn
+}
+
+func (s *Service) hasWorkflowSessionGrant(sessionID string, meta WorkflowToolMetadata, args map[string]any) bool {
+	if s == nil || s.gate == nil {
+		return false
+	}
+	sid := strings.TrimSpace(sessionID)
+	toolName := strings.TrimSpace(meta.Name)
+	if sid == "" || toolName == "" {
+		return false
+	}
+	if s.gate.hasToolAlways(sid, hookToolGrantKey(toolName, args)) {
+		return true
+	}
+	if s.gate.hasToolAlways(sid, workflowToolGrantKey(meta.Server, toolName)) {
+		return true
+	}
+	if meta.Server != "" && s.gate.hasToolAlways(sid, workflowToolGrantKey("", toolName)) {
+		return true
+	}
+	srv := strings.ToLower(strings.TrimSpace(meta.Server))
+	if srv == "" || srv == "hoxi" || srv == BuiltInBrowserMCPServerName || srv == BuiltInWorkflowMCPServerName ||
+		strings.ContainsAny(srv, " \t\r\n/\\") {
+		return false
+	}
+	serverCandidates := []string{srv}
+	if alt := strings.ReplaceAll(srv, "-", "_"); alt != srv {
+		serverCandidates = append(serverCandidates, alt)
+	}
+	if alt := strings.ReplaceAll(srv, "_", "-"); alt != srv {
+		serverCandidates = append(serverCandidates, alt)
+	}
+	for _, cand := range serverCandidates {
+		for _, key := range []string{
+			"tool:call_mcp_tool:server:" + cand,
+			"tool:mcp:server:" + cand,
+			"tool:mcp_call_tool:server:" + cand,
+		} {
+			if s.gate.hasToolAlways(sid, key) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// RequestWorkflowToolApproval routes a non-destructive, approval-required
+// workflow tool call through Hoxi's unified interactive approval dialog.
+// High-risk/publish/delete/billing/exec tools are never eligible and fail
+// closed immediately without prompting.
+func (s *Service) RequestWorkflowToolApproval(
+	ctx context.Context,
+	sessionID, runtimeName, mode, messageID string,
+	meta WorkflowToolMetadata,
+	args map[string]any,
+) (approved bool, sessionGranted bool, reason string) {
+	decision := s.EvaluateWorkflowToolCall(sessionID, mode, meta, args)
+	if decision.Allowed {
+		return true, false, ""
+	}
+	if !decision.RequiresApproval {
+		return false, false, decision.Reason
+	}
+	sid := strings.TrimSpace(sessionID)
+	rec, ok := s.effectiveSessionRecord(sid)
+	if !ok && s.store != nil {
+		rec, ok = s.store.Meta(sid)
+	}
+	if !ok {
+		return false, false, "Hoxi session no longer exists"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1/api/hoxi/workflow/mcp", nil)
+	if err != nil {
+		return false, false, err.Error()
+	}
+	toolName := strings.TrimSpace(meta.Name)
+	serverName := strings.TrimSpace(meta.Server)
+	cred := hookCredential{
+		runtime:   firstNonEmptyStr(strings.TrimSpace(runtimeName), strings.TrimSpace(rec.Runtime)),
+		sessionID: sid,
+		messageID: strings.TrimSpace(messageID),
+	}
+	id := runnerPermissionID + randomHex(12)
+	pretty, _ := json.MarshalIndent(args, "", "  ")
+	desc := "hoxi_run_workflow batch tool: " + toolName
+	if serverName != "" {
+		desc += " (" + serverName + ")"
+	}
+	permMeta := map[string]interface{}{
+		"tool":        toolName,
+		"server":      serverName,
+		"workflow":    true,
+		"args":        string(pretty),
+		"description": redactApprovalText(desc, 200),
+		"source":      firstNonEmptyStr(cred.runtime, string(RuntimeNative)),
+	}
+	if wt := strings.TrimSpace(rec.WorktreePath); wt != "" {
+		permMeta["cwd"] = wt
+	}
+	if extID := strings.TrimSpace(rec.ExternalID); extID != "" {
+		permMeta["externalID"] = extID
+	}
+	permReq := map[string]interface{}{
+		"id":         id,
+		"sessionID":  sid,
+		"permission": "tool",
+		"patterns":   []string{toolName},
+		"metadata":   permMeta,
+		"always":     []string{toolName},
+		"tool": map[string]interface{}{
+			"messageID": cred.messageID,
+		},
+	}
+	answer := s.awaitReply(req, cred, id, permReq)
+	switch answer.Reply {
+	case "always":
+		grantKey := workflowToolGrantKey(serverName, toolName)
+		pattern := "workflow: " + toolName
+		if serverName != "" {
+			pattern = "workflow (" + serverName + "): " + toolName
+		}
+		s.gate.addToolAlways(sid, grantKey, toolName, redactApprovalText(pattern, 200), answer.Source)
+		return true, true, ""
+	case "once":
+		return true, false, ""
+	default:
+		msg := "The user rejected workflow tool " + toolName + " in Hoxi"
+		if extra := strings.TrimSpace(answer.Message); extra != "" {
+			msg += ": " + extra
+		}
+		return false, false, msg
 	}
 }
 
 // FilterWorkflowAllowedTools returns the subset of discovered session tools
-// permitted for call_tool() under the current session and approval policy.
+// permitted for call_tool() without further interactive prompting.
 func (s *Service) FilterWorkflowAllowedTools(
 	sessionID, mode string,
 	catalog []WorkflowToolMetadata,
@@ -221,6 +379,29 @@ func (s *Service) FilterWorkflowAllowedTools(
 			probeArgs = map[string]any{"action": "snapshot"}
 		}
 		if s.EvaluateWorkflowToolCall(sessionID, mode, item, probeArgs).Allowed {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+// FilterWorkflowApprovalGatedTools returns non-destructive discovered session
+// tools that may run inside hoxi_run_workflow once the user approves them via
+// Hoxi's unified approval gate (never including publish/delete/billing/exec).
+func (s *Service) FilterWorkflowApprovalGatedTools(
+	sessionID, mode string,
+	catalog []WorkflowToolMetadata,
+) []WorkflowToolMetadata {
+	if s == nil || len(catalog) == 0 {
+		return nil
+	}
+	out := make([]WorkflowToolMetadata, 0, len(catalog))
+	for _, item := range catalog {
+		if strings.EqualFold(strings.TrimSpace(item.Name), BuiltInBrowserMCPToolName) {
+			continue
+		}
+		d := s.EvaluateWorkflowToolCall(sessionID, mode, item, nil)
+		if !d.Allowed && d.RequiresApproval {
 			out = append(out, item)
 		}
 	}

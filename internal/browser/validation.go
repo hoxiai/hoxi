@@ -57,8 +57,8 @@ func validateAction(a Action, agent bool) error {
 	if a.Clear && a.Action != "type" {
 		return errors.New("clear is only valid for type")
 	}
-	if a.TimeoutMs != 0 && a.Action != "wait" {
-		return errors.New("timeoutMs is only valid for wait")
+	if a.TimeoutMs != 0 && a.Action != "wait" && a.Action != "evaluate" {
+		return errors.New("timeoutMs is only valid for wait or evaluate")
 	}
 	if a.TimeoutMs < 0 || a.TimeoutMs > 30000 {
 		return errors.New("timeoutMs must be between 0 and 30000")

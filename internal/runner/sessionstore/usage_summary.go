@@ -234,6 +234,41 @@ func (s *Store) saveUsageSummary(id string, turns []TurnUsageSummary, source os.
 	return writeFileAtomic(filepath.Join(s.sessionDir(id), usageSummaryFile), raw)
 }
 
+// refreshUsageSummaryDisk ensures turns.usage.json matches the current on-disk
+// turns.jsonl (size + modTime + version). When precomputed is supplied for a
+// hydrated, fully-flushed session, it avoids re-scanning turns.jsonl.
+// Caller must hold ss.diskMu.
+func (s *Store) refreshUsageSummaryDisk(id string, precomputed []TurnUsageSummary, hasPrecomputed bool) error {
+	turnsPath := filepath.Join(s.sessionDir(id), sessionTurnsFile)
+	info, err := os.Stat(turnsPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if _, ok, loadErr := s.loadUsageSummary(id, info); ok || loadErr != nil {
+		return loadErr
+	}
+	turns := precomputed
+	if !hasPrecomputed {
+		f, openErr := os.Open(turnsPath)
+		if openErr != nil {
+			if errors.Is(openErr, os.ErrNotExist) {
+				return nil
+			}
+			return openErr
+		}
+		var scanErr error
+		turns, scanErr = scanTurnsUsage(f)
+		_ = f.Close()
+		if scanErr != nil {
+			return scanErr
+		}
+	}
+	return s.saveUsageSummary(id, turns, info)
+}
+
 // VisitUsageTurns supplies lightweight per-turn token and tool counts for
 // usage/history rollups without hydrating full transcripts, running Antigravity
 // reasoning backfills. Cold usage and transcript summaries share a bounded LRU.

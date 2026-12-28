@@ -137,7 +137,76 @@ function referencesCredentialEnvVarLexical(s) {
   return false;
 }
 
+function isValidWorkWorkspaceIdent(seg) {
+  return Boolean(seg && seg.length <= 64 && /^[a-z0-9][a-z0-9_-]*$/.test(seg));
+}
+
+function isValidWorkWorkspaceStoreSeg(seg) {
+  if (!seg || seg === "." || seg === ".." || seg.length > 257 || seg.includes("..")) return false;
+  if (seg.startsWith("~")) {
+    const hexPart = seg.slice(1);
+    return hexPart.length >= 2 && hexPart.length % 2 === 0 && /^[0-9a-f]+$/.test(hexPart);
+  }
+  return /^[a-z0-9][a-z0-9_.-]*$/.test(seg);
+}
+
+function matchGlobalHoxiHomePrefix(slash) {
+  if (!slash) return null;
+  const homeRoot = configuredHoxiHomeSlash();
+  if (homeRoot) {
+    const rootDir = `${homeRoot}/`;
+    if (!SENSITIVE_PATH_PREFIXES.some((sp) => rootDir.startsWith(sp)) && slash.startsWith(rootDir)) {
+      return slash.slice(rootDir.length);
+    }
+  }
+  for (const prefix of ["~/.hoxi/", "$home/.hoxi/", "${home}/.hoxi/"]) {
+    if (slash.startsWith(prefix)) return slash.slice(prefix.length);
+  }
+  const parts = slash.replace(/^\/+/, "").split("/");
+  const isSafeUserSeg = (u) => Boolean(u && u !== "." && u !== ".." && !/[*?[\]{}$`\\]/.test(u));
+  if (slash.startsWith("/")) {
+    if (parts.length >= 4 && (parts[0] === "users" || parts[0] === "home") && isSafeUserSeg(parts[1]) && parts[2] === ".hoxi") {
+      return parts.slice(3).join("/");
+    }
+    if (parts.length >= 5 && parts[0] === "private" && (parts[1] === "users" || parts[1] === "home") && isSafeUserSeg(parts[2]) && parts[3] === ".hoxi") {
+      return parts.slice(4).join("/");
+    }
+  } else if (parts.length >= 5 && parts[0].length === 2 && parts[0][1] === ":" && parts[1] === "users" && isSafeUserSeg(parts[2]) && parts[3] === ".hoxi") {
+    return parts.slice(4).join("/");
+  }
+  return null;
+}
+
+function splitWorkAppWorkspacePathLexical(rawPath) {
+  const trimmed = String(rawPath || "").trim();
+  if (!trimmed || /[\x00\r\n]/.test(trimmed)) return null;
+  const slash = trimmed.replaceAll("\\", "/").toLowerCase().replace(/\/+$/, "");
+  const rest = matchGlobalHoxiHomePrefix(slash);
+  if (rest === null) return null;
+  const parts = rest.split("/");
+  if (parts.length < 4 || parts[0] !== "workspaces") return null;
+  const [, scopeSeg, appSeg, storeSeg] = parts;
+  if (!isValidWorkWorkspaceIdent(scopeSeg) || !isValidWorkWorkspaceIdent(appSeg) || !isValidWorkWorkspaceStoreSeg(storeSeg)) {
+    return null;
+  }
+  const stack = [];
+  for (const seg of parts.slice(4)) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (stack.length === 0) return null;
+      const prev = stack[stack.length - 1];
+      if (prev === "_dirname_" || prev === "_hoxi_dirname_" || /[*?[\]{}$`]/.test(prev)) return null;
+      stack.pop();
+      continue;
+    }
+    stack.push(seg);
+  }
+  return { wsKey: `${scopeSeg}/${appSeg}/${storeSeg}`, rel: stack.join("/") };
+}
+
 export function stripWorktreePrefix(slash) {
+  const ws = splitWorkAppWorkspacePathLexical(slash);
+  if (ws) slash = ws.rel;
   const marker = "/.hoxi/worktrees/";
   const idx = slash.lastIndexOf(marker);
   if (idx !== -1) {
@@ -223,6 +292,7 @@ function isLexicalUserHomeHoxi(slash) {
 export function isGlobalHoxiHomePath(rawPath) {
   const trimmed = String(rawPath || "").trim();
   if (!trimmed) return false;
+  if (splitWorkAppWorkspacePathLexical(trimmed)) return false;
   const slash = trimmed.replaceAll("\\", "/").toLowerCase().replace(/\/+$/, "");
   if (!slash) return false;
   for (const prefix of ["~/.hoxi", "$home/.hoxi", "${home}/.hoxi", "/.hoxi"]) {
@@ -268,7 +338,9 @@ function splitProjectDotDirPath(rawPath, dotDir, skipGlobal) {
     if (dotDir === ".hoxi" && isGlobalHoxiHomePath(trimmed)) return null;
     if (dotDir === ".claude" && isGlobalClaudeHomePath(trimmed)) return null;
   }
-  const rawSlash = trimmed.replaceAll("\\", "/").toLowerCase();
+  let rawSlash = trimmed.replaceAll("\\", "/").toLowerCase();
+  const ws = splitWorkAppWorkspacePathLexical(rawSlash);
+  if (ws) rawSlash = ws.rel;
   let slash = stripWorktreePrefix(rawSlash);
   if (slash !== rawSlash) {
     if (slash === ".." || slash.startsWith("../")) return null;

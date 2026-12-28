@@ -56,15 +56,15 @@ def log(*values):
     sys.stderr.write(line + "\n")
     sys.stderr.flush()
 
-def call_tool(name, *pos_args, **kwargs):
+def call_tool(_tool_name, /, *pos_args, **kwargs):
     if pos_args:
         if len(pos_args) == 1 and isinstance(pos_args[0], dict) and not kwargs:
             call_args = dict(pos_args[0])
         else:
-            raise TypeError("call_tool expects call_tool(name, **kwargs) or call_tool(name, dict_args)")
+            raise TypeError("call_tool expects call_tool(_tool_name, /, **kwargs) or call_tool(_tool_name, /, dict_args)")
     else:
         call_args = dict(kwargs)
-    payload = json.dumps({"tool": str(name), "arguments": call_args}).encode("utf-8")
+    payload = json.dumps({"tool": str(_tool_name), "arguments": call_args}).encode("utf-8")
     req = urllib.request.Request(
         _WF_URL,
         data=payload,
@@ -82,16 +82,16 @@ def call_tool(name, *pos_args, **kwargs):
         body = e.read().decode("utf-8", errors="replace")
         try:
             err_doc = json.loads(body)
-            raise ToolError(name, err_doc.get("error", body), denied=err_doc.get("denied", False))
+            raise ToolError(_tool_name, err_doc.get("error", body), denied=err_doc.get("denied", False))
         except ToolError:
             raise
         except Exception:
-            raise ToolError(name, f"HTTP {e.code}: {body}", denied=(e.code == 403))
+            raise ToolError(_tool_name, f"HTTP {e.code}: {body}", denied=(e.code == 403))
     except Exception as e:
-        raise ToolError(name, str(e), denied=False)
+        raise ToolError(_tool_name, str(e), denied=False)
     doc = json.loads(body)
     if not doc.get("ok"):
-        raise ToolError(name, doc.get("error", "tool call failed"), denied=doc.get("denied", False))
+        raise ToolError(_tool_name, doc.get("error", "tool call failed"), denied=doc.get("denied", False))
     return doc.get("result")
 
 _ns = {
@@ -385,10 +385,12 @@ func (g *Gateway) executeWorkflowMCPTool(
 	defer ln.Close()
 
 	var (
-		auditMu      sync.Mutex
-		audits       []workflowCallAudit
-		callCount    int
-		sessionCache sync.Map
+		auditMu       sync.Mutex
+		audits        []workflowCallAudit
+		callCount     int
+		sessionCache  sync.Map
+		approvedInRun = make(map[string]bool)
+		catalogMu     sync.Mutex
 	)
 
 	cbMux := http.NewServeMux()
@@ -426,7 +428,19 @@ func (g *Gateway) executeWorkflowMCPTool(
 			return
 		}
 
+		catalogMu.Lock()
 		entry, exists := byName[toolName]
+		catalogMu.Unlock()
+		if !exists {
+			// Re-probe any previously failed/unready endpoints before denying.
+			refreshed := g.discoverWorkflowCatalog(cbReq.Context(), grant)
+			catalogMu.Lock()
+			for _, item := range refreshed {
+				byName[item.Meta.Name] = item
+			}
+			entry, exists = byName[toolName]
+			catalogMu.Unlock()
+		}
 		if !exists {
 			msg := fmt.Sprintf("tool %q is not mounted in this session's workflow catalog", toolName)
 			auditMu.Lock()
@@ -439,19 +453,59 @@ func (g *Gateway) executeWorkflowMCPTool(
 
 		decision := g.runner.EvaluateWorkflowToolCall(grant.sessionID, grant.mode, entry.Meta, callReq.Arguments)
 		if !decision.Allowed {
+			runKey := strings.ToLower(strings.TrimSpace(entry.Meta.Server)) + "\x00" + strings.ToLower(toolName)
 			auditMu.Lock()
-			audits = append(audits, workflowCallAudit{
-				Tool:       toolName,
-				Server:     entry.Meta.Server,
-				Allowed:    false,
-				Denied:     true,
-				Error:      decision.Reason,
-				DurationMs: time.Since(start).Milliseconds(),
-			})
+			alreadyApprovedInRun := decision.RequiresApproval && approvedInRun[runKey]
 			auditMu.Unlock()
-			w.WriteHeader(http.StatusForbidden)
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "denied": true, "error": decision.Reason})
-			return
+			if !alreadyApprovedInRun {
+				if decision.RequiresApproval {
+					ok, _, reason := g.runner.RequestWorkflowToolApproval(
+						cbReq.Context(),
+						grant.sessionID,
+						grant.runtime,
+						grant.mode,
+						grant.messageID,
+						entry.Meta,
+						callReq.Arguments,
+					)
+					if ok {
+						auditMu.Lock()
+						approvedInRun[runKey] = true
+						auditMu.Unlock()
+					} else {
+						if strings.TrimSpace(reason) == "" {
+							reason = decision.Reason
+						}
+						auditMu.Lock()
+						audits = append(audits, workflowCallAudit{
+							Tool:       toolName,
+							Server:     entry.Meta.Server,
+							Allowed:    false,
+							Denied:     true,
+							Error:      reason,
+							DurationMs: time.Since(start).Milliseconds(),
+						})
+						auditMu.Unlock()
+						w.WriteHeader(http.StatusForbidden)
+						_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "denied": true, "error": reason})
+						return
+					}
+				} else {
+					auditMu.Lock()
+					audits = append(audits, workflowCallAudit{
+						Tool:       toolName,
+						Server:     entry.Meta.Server,
+						Allowed:    false,
+						Denied:     true,
+						Error:      decision.Reason,
+						DurationMs: time.Since(start).Milliseconds(),
+					})
+					auditMu.Unlock()
+					w.WriteHeader(http.StatusForbidden)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "denied": true, "error": decision.Reason})
+					return
+				}
+			}
 		}
 
 		res, callErr := g.invokeWorkflowToolEntry(cbReq.Context(), grant, entry, callReq.Arguments, &sessionCache)

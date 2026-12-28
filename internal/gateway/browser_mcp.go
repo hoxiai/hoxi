@@ -543,7 +543,7 @@ func browserMCPToolDefinition() map[string]any {
 				"text":           map[string]any{"type": "string", "description": "Text to type, option value/label for select, visible text substring for wait, prompt reply for dialog, or sync/async JS expression for evaluate"},
 				"key":            map[string]any{"type": "string", "description": "DOM key chord (e.g. Enter, Escape, Tab, Control+a) for key, or optional trailing key after type"},
 				"clear":          map[string]any{"type": "boolean", "description": "Clear existing input/textarea/contenteditable value before typing (action='type' only)"},
-				"timeoutMs":      map[string]any{"type": "integer", "minimum": 100, "maximum": 30000, "description": "Bounded wait timeout in milliseconds (100..30000, action='wait' only)"},
+				"timeoutMs":      map[string]any{"type": "integer", "minimum": 100, "maximum": 30000, "description": "Bounded timeout in milliseconds (100..30000 for wait; 100..25000 for evaluate, default 15000)"},
 				"state":          map[string]any{"type": "string", "enum": []string{"visible", "hidden", "networkidle"}, "description": "Wait condition state for action='wait' (default: visible)"},
 				"waitUntil":      map[string]any{"type": "string", "enum": []string{"domcontentloaded", "load", "networkidle"}, "description": "Navigation readiness level for navigate or tab_new"},
 				"button":         map[string]any{"type": "string", "enum": []string{"left", "right", "middle"}, "description": "Mouse button for action='click' (default: left)"},

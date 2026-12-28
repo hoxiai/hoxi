@@ -162,8 +162,9 @@ func (sc *scope) allocatorOptionsWithDebugPort(profile string, debugPort int) []
 			chromedp.Flag("disable-renderer-backgrounding", true),
 		}
 		if sc.background {
-			// Keep normal credential storage and site isolation for real logins.
-			opts = append(opts, chromedp.Headless, chromedp.Flag("disable-extensions", true))
+			// Keep normal credential storage and site isolation for real logins,
+			// using Chrome's modern --headless=new engine instead of legacy headless.
+			opts = append(opts, chromedp.Flag("headless", "new"), chromedp.Flag("disable-extensions", true))
 		}
 		if sc.service != nil && sc.service.keychain != nil && sc.service.keychain.testOnly {
 			// Go browser integration tests use disposable profiles, including
@@ -491,6 +492,8 @@ func (sc *scope) resetBrowser() {
 	sc.previewLastAllowedURL = ""
 	sc.env = StoreEnvConfig{}
 	sc.envFingerprint = ""
+	sc.normalizedUA = ""
+	sc.normalizedUAMeta = nil
 	if sc.persistentProfile {
 		sc.ledger.Forget(sc.ledgerID)
 		sc.ledgerID = ""

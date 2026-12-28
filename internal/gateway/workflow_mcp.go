@@ -23,9 +23,16 @@ import (
 )
 
 const (
-	workflowMCPPath         = "/api/hoxi/workflow/mcp"
-	workflowMCPMaxBodyBytes = 1 << 20
-	workflowMCPTimeoutMs    = 300000
+	workflowMCPPath               = "/api/hoxi/workflow/mcp"
+	workflowMCPMaxBodyBytes       = 1 << 20
+	workflowMCPTimeoutMs          = 300000
+	workflowCatalogTTL            = 30 * time.Second
+	workflowLocalProbeMinTimeout  = 10 * time.Second
+	workflowLocalProbeMaxTimeout  = 20 * time.Second
+	workflowRemoteProbeDefault    = 8 * time.Second
+	workflowRemoteProbeMinTimeout = 5 * time.Second
+	workflowRemoteProbeMaxTimeout = 15 * time.Second
+	workflowProbeRetryDelay       = 250 * time.Millisecond
 )
 
 type workflowMCPEndpoint struct {
@@ -33,11 +40,18 @@ type workflowMCPEndpoint struct {
 	URL               string
 	Headers           map[string]string
 	IsLocalWorkServer bool
+	StartupTimeoutMs  int
 }
 
 type workflowToolEntry struct {
 	Meta     runner.WorkflowToolMetadata
 	Endpoint workflowMCPEndpoint // empty URL when built-in (e.g. hoxi_browser)
+}
+
+type cachedWorkflowEndpoint struct {
+	signature string
+	tools     []runner.WorkflowToolMetadata
+	fetchedAt time.Time
 }
 
 type workflowMCPGrant struct {
@@ -48,16 +62,16 @@ type workflowMCPGrant struct {
 	messageID string
 	calls     map[string]context.CancelFunc
 
-	catalogMu   sync.Mutex
-	catalog     []workflowToolEntry
-	catalogTime time.Time
+	catalogMu     sync.Mutex
+	endpointCache map[string]cachedWorkflowEndpoint
 }
 
 type workflowMCPState struct {
-	mu     sync.Mutex
-	tokens map[[sha256.Size]byte]*workflowMCPGrant
-	closed bool
-	notify chan struct{}
+	mu         sync.Mutex
+	tokens     map[[sha256.Size]byte]*workflowMCPGrant
+	closed     bool
+	notify     chan struct{}
+	httpClient *http.Client
 }
 
 func (g *Gateway) issueWorkflowMCPEntry(rec runner.SessionRecord, mode, messageID string) (map[string]any, func()) {
@@ -388,7 +402,8 @@ func (g *Gateway) dispatchWorkflowMCP(
 			metaList = append(metaList, entry.Meta)
 		}
 		allowed := g.runner.FilterWorkflowAllowedTools(grant.sessionID, grant.mode, metaList)
-		tools := []map[string]any{workflowMCPToolDefinition(allowed)}
+		approvalGated := g.runner.FilterWorkflowApprovalGatedTools(grant.sessionID, grant.mode, metaList)
+		tools := []map[string]any{workflowMCPToolDefinition(allowed, approvalGated)}
 		if !strings.EqualFold(strings.TrimSpace(grant.runtime), string(runner.RuntimeNative)) {
 			tools = append(tools, questionMCPToolDefinition())
 		}
@@ -414,7 +429,7 @@ func (g *Gateway) dispatchWorkflowMCP(
 	}
 }
 
-func workflowMCPToolDefinition(allowed []runner.WorkflowToolMetadata) map[string]any {
+func workflowMCPToolDefinition(allowed, approvalGated []runner.WorkflowToolMetadata) map[string]any {
 	names := make([]string, 0, len(allowed))
 	seen := make(map[string]bool, len(allowed))
 	for _, t := range allowed {
@@ -433,12 +448,25 @@ func workflowMCPToolDefinition(allowed []runner.WorkflowToolMetadata) map[string
 	if len(names) > 0 {
 		allowSummary = strings.Join(names, ", ")
 	}
+	gatedNames := make([]string, 0, len(approvalGated))
+	for _, t := range approvalGated {
+		n := strings.TrimSpace(t.Name)
+		if n != "" && !seen[n] {
+			seen[n] = true
+			gatedNames = append(gatedNames, n)
+		}
+	}
+	sort.Strings(gatedNames)
+	gatedSummary := ""
+	if len(gatedNames) > 0 {
+		gatedSummary = " Approval-gated non-destructive tools (prompts once per run or via session grant): " + strings.Join(gatedNames, ", ") + "."
+	}
 	return map[string]any{
 		"name": runner.BuiltInWorkflowMCPToolName,
-		"description": "Execute a deterministic Python 3 workflow script with policy-gated `call_tool(name, **kwargs)` for batch loops, rate-limited uploads, and draft orchestration. " +
-			"Pre-injected Python globals: `call_tool(name, **kwargs)` (returns parsed dict/list/text; raises `ToolError` with `.tool`, `.message`, `.denied` on error/denial), `ToolError`, `log(*args)`, `args` (input dict), `WORKSPACES` (authorized workspace paths). Set global `result` to return structured output. " +
-			"Enforces Hoxi's unified permission & approval policy on every call: unauthorized write/publish/delete tools immediately raise `ToolError(..., denied=True)` without bypassing approval. " +
-			"Currently allowed `call_tool` targets in this session: " + allowSummary + ".",
+		"description": "Execute a deterministic Python 3 workflow script with policy-gated `call_tool(_tool_name, /, **kwargs)` for batch loops, rate-limited uploads, and draft orchestration. " +
+			"Pre-injected Python globals: `call_tool(_tool_name, /, **kwargs)` or `call_tool(_tool_name, dict_args)` (returns parsed dict/list/text; raises `ToolError` with `.tool`, `.message`, `.denied` on error/denial), `ToolError`, `log(*args)`, `args` (input dict), `WORKSPACES` (authorized workspace paths). Set global `result` to return structured output. " +
+			"Enforces Hoxi's unified permission & approval policy on every call: high-risk publish/delete/billing/exec tools immediately raise `ToolError(..., denied=True)` without bypassing approval. " +
+			"Currently allowed `call_tool` targets in this session: " + allowSummary + "." + gatedSummary,
 		"inputSchema": map[string]any{
 			"type":     "object",
 			"required": []string{"script"},
@@ -516,27 +544,158 @@ func (g *Gateway) workflowSessionEndpoints(sessionID, directory string) []workfl
 			URL:               rawURL,
 			Headers:           hdrs,
 			IsLocalWorkServer: strings.HasPrefix(name, "work-local-"),
+			StartupTimeoutMs:  extractWorkflowTimeoutMs(cfg),
 		})
 	}
 	return out
+}
+
+func extractWorkflowTimeoutMs(cfg map[string]any) int {
+	for _, key := range []string{"startupTimeoutMs", "startupBudgetMs", "timeout"} {
+		switch v := cfg[key].(type) {
+		case int:
+			if v > 0 {
+				return v
+			}
+		case int64:
+			if v > 0 {
+				return int(v)
+			}
+		case float64:
+			if v > 0 {
+				return int(v)
+			}
+		}
+	}
+	return 0
+}
+
+func workflowEndpointSignature(ep workflowMCPEndpoint) string {
+	return ep.ServerName + "\x00" + ep.URL
+}
+
+func workflowEndpointProbeTimeout(ep workflowMCPEndpoint) time.Duration {
+	if ep.IsLocalWorkServer {
+		d := workflowLocalProbeMinTimeout
+		if ep.StartupTimeoutMs > 0 {
+			budget := time.Duration(ep.StartupTimeoutMs)*time.Millisecond + 2*time.Second
+			if budget > d {
+				d = budget
+			}
+		}
+		if d > workflowLocalProbeMaxTimeout {
+			d = workflowLocalProbeMaxTimeout
+		}
+		return d
+	}
+	d := workflowRemoteProbeDefault
+	if ep.StartupTimeoutMs > 0 {
+		budget := time.Duration(ep.StartupTimeoutMs) * time.Millisecond
+		if budget < workflowRemoteProbeMinTimeout {
+			budget = workflowRemoteProbeMinTimeout
+		}
+		if budget > workflowRemoteProbeMaxTimeout {
+			budget = workflowRemoteProbeMaxTimeout
+		}
+		d = budget
+	}
+	return d
+}
+
+func (g *Gateway) probeWorkflowEndpointWithRetry(ctx context.Context, ep workflowMCPEndpoint) ([]runner.WorkflowToolMetadata, error) {
+	epTimeout := workflowEndpointProbeTimeout(ep)
+	epCtx, cancel := context.WithTimeout(ctx, epTimeout)
+	defer cancel()
+
+	tools, err := g.listToolsFromWorkflowEndpoint(epCtx, ep)
+	if err == nil {
+		return tools, nil
+	}
+	if ctx.Err() != nil || epCtx.Err() != nil {
+		return nil, err
+	}
+	if dl, ok := epCtx.Deadline(); ok && time.Until(dl) < workflowProbeRetryDelay+time.Second {
+		return nil, err
+	}
+	timer := time.NewTimer(workflowProbeRetryDelay)
+	select {
+	case <-timer.C:
+	case <-epCtx.Done():
+		timer.Stop()
+		return nil, err
+	}
+	return g.listToolsFromWorkflowEndpoint(epCtx, ep)
 }
 
 func (g *Gateway) discoverWorkflowCatalog(ctx context.Context, grant *workflowMCPGrant) []workflowToolEntry {
 	if grant == nil {
 		return nil
 	}
+	endpoints := g.workflowSessionEndpoints(grant.sessionID, grant.directory)
+	now := time.Now()
+
+	type probeTask struct {
+		idx int
+		ep  workflowMCPEndpoint
+	}
+	perEndpoint := make([][]runner.WorkflowToolMetadata, len(endpoints))
+	var toProbe []probeTask
+
 	grant.catalogMu.Lock()
-	if len(grant.catalog) > 0 && time.Since(grant.catalogTime) < 30*time.Second {
-		cp := append([]workflowToolEntry(nil), grant.catalog...)
-		grant.catalogMu.Unlock()
-		return cp
+	for i, ep := range endpoints {
+		if c, ok := grant.endpointCache[ep.ServerName]; ok &&
+			c.signature == workflowEndpointSignature(ep) &&
+			now.Sub(c.fetchedAt) < workflowCatalogTTL {
+			perEndpoint[i] = c.tools
+			continue
+		}
+		toProbe = append(toProbe, probeTask{idx: i, ep: ep})
 	}
 	grant.catalogMu.Unlock()
 
-	endpoints := g.workflowSessionEndpoints(grant.sessionID, grant.directory)
+	if len(toProbe) > 0 {
+		type probeResult struct {
+			idx   int
+			ep    workflowMCPEndpoint
+			tools []runner.WorkflowToolMetadata
+			ok    bool
+		}
+		results := make([]probeResult, len(toProbe))
+		var wg sync.WaitGroup
+		for j, task := range toProbe {
+			wg.Add(1)
+			go func(pos int, t probeTask) {
+				defer wg.Done()
+				tools, err := g.probeWorkflowEndpointWithRetry(ctx, t.ep)
+				if err == nil {
+					results[pos] = probeResult{idx: t.idx, ep: t.ep, tools: tools, ok: true}
+				}
+			}(j, task)
+		}
+		wg.Wait()
+
+		fetchedAt := time.Now()
+		grant.catalogMu.Lock()
+		if grant.endpointCache == nil {
+			grant.endpointCache = make(map[string]cachedWorkflowEndpoint, len(endpoints))
+		}
+		for _, res := range results {
+			if !res.ok {
+				// Never negative-cache a failed endpoint; next call will re-probe it.
+				continue
+			}
+			perEndpoint[res.idx] = res.tools
+			grant.endpointCache[res.ep.ServerName] = cachedWorkflowEndpoint{
+				signature: workflowEndpointSignature(res.ep),
+				tools:     append([]runner.WorkflowToolMetadata(nil), res.tools...),
+				fetchedAt: fetchedAt,
+			}
+		}
+		grant.catalogMu.Unlock()
+	}
+
 	var catalog []workflowToolEntry
 	seen := make(map[string]bool)
-
 	if g.browser != nil {
 		catalog = append(catalog, workflowToolEntry{
 			Meta: runner.WorkflowToolMetadata{
@@ -548,15 +707,8 @@ func (g *Gateway) discoverWorkflowCatalog(ctx context.Context, grant *workflowMC
 		})
 		seen[runner.BuiltInBrowserMCPToolName] = true
 	}
-
-	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	for _, ep := range endpoints {
-		tools, err := g.listToolsFromWorkflowEndpoint(probeCtx, ep)
-		if err != nil {
-			continue
-		}
-		for _, t := range tools {
+	for i, ep := range endpoints {
+		for _, t := range perEndpoint[i] {
 			if t.Name == "" || seen[t.Name] {
 				continue
 			}
@@ -564,12 +716,24 @@ func (g *Gateway) discoverWorkflowCatalog(ctx context.Context, grant *workflowMC
 			catalog = append(catalog, workflowToolEntry{Meta: t, Endpoint: ep})
 		}
 	}
-
-	grant.catalogMu.Lock()
-	grant.catalog = append([]workflowToolEntry(nil), catalog...)
-	grant.catalogTime = time.Now()
-	grant.catalogMu.Unlock()
 	return catalog
+}
+
+func (g *Gateway) workflowHTTPClient() *http.Client {
+	g.workflowMCP.mu.Lock()
+	defer g.workflowMCP.mu.Unlock()
+	if g.workflowMCP.httpClient == nil {
+		g.workflowMCP.httpClient = &http.Client{
+			Timeout: 60 * time.Second,
+			Transport: &http.Transport{
+				Proxy:               nil,
+				MaxIdleConns:        16,
+				IdleConnTimeout:     30 * time.Second,
+				TLSHandshakeTimeout: 10 * time.Second,
+			},
+		}
+	}
+	return g.workflowMCP.httpClient
 }
 
 func (g *Gateway) isLocalGatewayLoopbackURL(rawURL string) (string, bool) {
@@ -624,13 +788,7 @@ func (g *Gateway) sendWorkflowEndpointRPC(
 	if sessionIDHeader != "" {
 		req.Header.Set("Mcp-Session-Id", sessionIDHeader)
 	}
-	client := &http.Client{
-		Timeout: 60 * time.Second,
-		Transport: &http.Transport{
-			Proxy: nil,
-		},
-	}
-	resp, err := client.Do(req)
+	resp, err := g.workflowHTTPClient().Do(req)
 	if err != nil {
 		return 0, nil, nil, err
 	}
