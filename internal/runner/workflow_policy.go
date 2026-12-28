@@ -28,13 +28,14 @@ type WorkflowMCPProvider func(rec SessionRecord, mode, messageID string) (entry 
 // WorkflowToolMetadata describes one tool discovered on a mounted session MCP
 // server (or built-in host tool) for workflow policy evaluation.
 type WorkflowToolMetadata struct {
-	Server            string
-	Name              string
-	Description       string
-	ReadOnlyHint      bool
-	DestructiveHint   bool
-	OpenWorldHint     bool
-	IsLocalWorkServer bool
+	Server             string
+	Name               string
+	Description        string
+	ReadOnlyHint       bool
+	DestructiveHint    bool
+	DestructiveHintSet bool
+	OpenWorldHint      bool
+	IsLocalWorkServer  bool
 }
 
 // WorkflowToolDecision is the policy verdict for a single call_tool(name, args)
@@ -165,8 +166,9 @@ func (s *Service) EvaluateWorkflowToolCall(
 		}
 	}
 
-	// 1. Read-only MCP tools (explicit readOnlyHint or read-only verb).
-	if meta.ReadOnlyHint || isWorkflowReadOnlyToolName(lowerName) {
+	// 1. Read-only MCP tools require an explicit MCP readOnlyHint annotation.
+	// Never auto-allow unknown tools by name prefix/suffix heuristic (AGENTS.md).
+	if meta.ReadOnlyHint {
 		return WorkflowToolDecision{Allowed: true, Classification: "read-only"}
 	}
 
@@ -250,7 +252,9 @@ func (s *Service) hasWorkflowSessionGrant(sessionID string, meta WorkflowToolMet
 		return true
 	}
 	srv := strings.ToLower(strings.TrimSpace(meta.Server))
-	if srv == "" || srv == "hoxi" || srv == BuiltInBrowserMCPServerName || srv == BuiltInWorkflowMCPServerName ||
+	if srv == "" || srv == "hoxi" ||
+		srv == BuiltInBrowserMCPServerName || srv == "hoxi_browser" ||
+		srv == BuiltInWorkflowMCPServerName || srv == "hoxi_workflow" ||
 		strings.ContainsAny(srv, " \t\r\n/\\") {
 		return false
 	}
@@ -313,7 +317,7 @@ func (s *Service) RequestWorkflowToolApproval(
 	}
 	id := runnerPermissionID + randomHex(12)
 	pretty, _ := json.MarshalIndent(args, "", "  ")
-	desc := "hoxi_run_workflow batch tool: " + toolName
+	desc := "hoxi_run_workflow batch tool (this workflow run): " + toolName
 	if serverName != "" {
 		desc += " (" + serverName + ")"
 	}
@@ -434,34 +438,12 @@ func isWorkflowHardDeniedTool(lowerName string, args map[string]any) bool {
 		"publish", "unpublish", "delete", "remove", "destroy", "drop", "purge", "wipe",
 		"deploy", "release", "refund", "payout", "charge", "transfer", "billing", "payment",
 		"revoke", "rotate_secret", "grant", "execute_sql", "run_sql",
+		"cancel", "void", "fulfill", "ship", "capture", "settle", "dispute",
+		"ban", "suspend", "terminate", "deactivate", "archive", "rollback", "reset", "migrate",
+		"sql", "webhook", "api_key", "token", "secret", "credential", "password",
+		"status_set", "set_status", "status_batch_set",
 	} {
 		if hasToolVerbToken(lowerName, token) {
-			return true
-		}
-	}
-	return false
-}
-
-func isWorkflowReadOnlyToolName(lowerName string) bool {
-	if isWorkflowHardDeniedTool(lowerName, nil) {
-		return false
-	}
-	for _, prefix := range []string{
-		"get_", "list_", "read_", "search_", "find_", "query_", "fetch_", "check_",
-		"inspect_", "describe_", "show_", "view_", "lookup_", "resolve_", "count_",
-		"preview_", "validate_", "verify_", "audit_", "status_",
-	} {
-		if strings.HasPrefix(lowerName, prefix) {
-			return true
-		}
-	}
-	for _, suffix := range []string{
-		"_get", "_list", "_read", "_search", "_find", "_query", "_fetch", "_check",
-		"_inspect", "_detail", "_details", "_info", "_status", "_summary", "_overview",
-		"_stats", "_count", "_preview", "_validate", "_verify", "_audit", "_catalog",
-		"_schema", "_tree", "_history", "_logs",
-	} {
-		if strings.HasSuffix(lowerName, suffix) {
 			return true
 		}
 	}

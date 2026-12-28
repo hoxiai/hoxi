@@ -231,13 +231,13 @@ func (s *Service) AskInteractiveQuestion(
 		messageID: strings.TrimSpace(messageID),
 	}
 	_, reason := s.gateQuestion(fakeHTTP, cred, rec, BuiltInQuestionMCPToolName, rawArgs, callID)
-	if resolved, ok := s.lookupSessionQuestion(sid, callID); ok {
+	if resolved, ok := s.lookupSessionQuestion(sid, callID); ok && resolved.resolved {
 		if resolved.rejected {
 			return firstNonEmptyStr(resolved.reason, questionDismissedReason), nil, true, nil
 		}
 		return firstNonEmptyStr(resolved.output, reason), resolved.answers, false, nil
 	}
-	return reason, nil, false, nil
+	return firstNonEmptyStr(reason, questionDismissedReason), nil, true, nil
 }
 
 func normalizeAnswerMatrix(raw [][]string, questionCount int) [][]string {

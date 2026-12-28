@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -438,5 +439,37 @@ func TestFilterAndMergeQuestionsPreservesMetadataSubagentSessionID(t *testing.T)
 	meta, _ := kept[0]["metadata"].(map[string]interface{})
 	if meta["subagentSessionID"] != "oc_child_1" {
 		t.Fatalf("expected metadata.subagentSessionID=oc_child_1, got %+v", meta)
+	}
+}
+
+func TestAskInteractiveQuestionCancelledReturnsRejected(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	svc := NewService(dir, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+	t.Cleanup(svc.CloseAll)
+	rec := SessionRecord{
+		ID:           "ses_q_cancel",
+		Runtime:      string(RuntimeAntigravity),
+		ProjectDir:   dir,
+		WorktreePath: dir,
+	}
+	if err := svc.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	output, answers, rejected, err := svc.AskInteractiveQuestion(ctx, rec.ID, rec.Runtime, "msg_q_1", map[string]interface{}{
+		"questions": []interface{}{
+			map[string]interface{}{
+				"question": "Continue?",
+				"options":  []interface{}{"Yes", "No"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("AskInteractiveQuestion error: %v", err)
+	}
+	if !rejected || len(answers) != 0 || strings.TrimSpace(output) == "" {
+		t.Fatalf("expected cancelled interactive question to return rejected=true with empty answers, got rejected=%v answers=%+v output=%q", rejected, answers, output)
 	}
 }

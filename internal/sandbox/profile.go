@@ -74,6 +74,10 @@ type NetworkProfile struct {
 	// already in use when an on-demand profile is written.
 	DenyLoopbackTCP []int
 	DenyLoopbackUDP []int
+	// AllowLoopbackTCPPorts permits connecting ONLY to the listed localhost
+	// TCP ports under NetworkDeny (e.g. a per-run authenticated workflow
+	// callback listener). Ignored in other modes.
+	AllowLoopbackTCPPorts []int
 	// AllowUnixSockets are where NetworkLocal lets a command connect to Unix
 	// sockets; every other socket is denied. Other modes ignore it.
 	AllowUnixSockets []PathRule

@@ -253,7 +253,7 @@ func isProtectedShellReadPath(p string) bool {
 		return false
 	}
 	trimmed := strings.TrimSpace(p)
-	if _, _, ok := splitWorkAppWorkspacePathLexical(trimmed); ok && filepath.IsAbs(trimmed) && !isVerifiedWorkAppWorkspacePath(trimmed) {
+	if _, _, ok := splitWorkAppWorkspacePathLexical(trimmed); ok && !isVerifiedWorkAppWorkspacePath(trimmed) {
 		return true
 	}
 	rawSlash := strings.ToLower(filepath.ToSlash(trimmed))
@@ -293,13 +293,13 @@ func isSensitiveExternalPathWith(rawPath string, checkProtected bool) bool {
 	if stripped != "" && stripped != trimmed {
 		candidates = append(candidates, stripped)
 	}
-	if filepath.IsAbs(trimmed) {
-		if real, ok := resolvePathWithSymlinks(trimmed, 0); ok && real != "" && real != trimmed {
+	if expanded, okExp := expandWorkWorkspacePathForVerify(trimmed); okExp {
+		if real, ok := resolvePathWithSymlinks(expanded, 0); ok && real != "" && real != trimmed {
 			candidates = append(candidates, real)
 		}
 	}
 	for _, cand := range candidates {
-		if _, _, ok := splitWorkAppWorkspacePathLexical(cand); ok && filepath.IsAbs(cand) && !isVerifiedWorkAppWorkspacePath(cand) {
+		if _, _, ok := splitWorkAppWorkspacePathLexical(cand); ok && !isVerifiedWorkAppWorkspacePath(cand) {
 			return true
 		}
 		rawSlash := strings.TrimRight(strings.ToLower(filepath.ToSlash(cand)), "/")
@@ -358,8 +358,15 @@ func isSecretFilePath(p string) bool {
 		return true
 	}
 	trimmed := strings.TrimSpace(p)
-	if _, _, ok := splitWorkAppWorkspacePathLexical(trimmed); ok && filepath.IsAbs(trimmed) && !isVerifiedWorkAppWorkspacePath(trimmed) {
+	if _, _, ok := splitWorkAppWorkspacePathLexical(trimmed); ok && !isVerifiedWorkAppWorkspacePath(trimmed) {
 		return true
+	}
+	if expanded, okExp := expandWorkWorkspacePathForVerify(trimmed); okExp {
+		if resolved, ok := resolvePathWithSymlinks(expanded, 0); ok && resolved != "" && resolved != trimmed {
+			if isSecretFilePathLexical(resolved) {
+				return true
+			}
+		}
 	}
 	cleaned := filepath.Clean(trimmed)
 	if filepath.IsAbs(cleaned) {
@@ -368,7 +375,7 @@ func isSecretFilePath(p string) bool {
 				return true
 			}
 		}
-		if resolved, ok := resolvePathWithSymlinks(cleaned, 0); ok && resolved != "" && resolved != cleaned {
+		if resolved, ok := resolvePathWithSymlinks(trimmed, 0); ok && resolved != "" && resolved != trimmed {
 			if isSecretFilePathLexical(resolved) {
 				return true
 			}

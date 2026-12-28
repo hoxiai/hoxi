@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -275,8 +276,14 @@ func (s *Service) collectRestartCheckpoint(sessionID, externalID string, extTool
 
 	// Inspect the current turn's tool parts for still-running tools, subagents,
 	// and un-cancelled in-session schedules.
+	nowMs := time.Now().UnixMilli()
 	cancelledTasks := make(map[string]bool)
-	var schedules []taskledger.InterruptedSchedule
+	type trackedSchedule struct {
+		callID string
+		taskID string
+		sch    taskledger.InterruptedSchedule
+	}
+	var schedules []trackedSchedule
 	s.store.VisitTurns(sessionID, func(rec SessionRecord) {
 		for i := len(rec.Turns) - 1; i >= 0; i-- {
 			t := rec.Turns[i]
@@ -292,10 +299,10 @@ func (s *Service) collectRestartCheckpoint(sessionID, externalID string, extTool
 				inputMap := p.State.Input
 
 				if lowerTool == "manage_task" && inputMap != nil {
-					act, _ := inputMap["Action"].(string)
-					tid, _ := inputMap["TaskId"].(string)
-					if strings.EqualFold(strings.TrimSpace(act), "kill") && strings.TrimSpace(tid) != "" {
-						cancelledTasks[strings.TrimSpace(tid)] = true
+					act := strings.TrimSpace(firstString(inputMap["Action"], inputMap["action"]))
+					tid := strings.TrimSpace(firstString(inputMap["TaskId"], inputMap["taskId"], inputMap["task_id"]))
+					if strings.EqualFold(act, "kill") && tid != "" {
+						cancelledTasks[tid] = true
 					}
 				}
 				if lowerTool == "schedule" && inputMap != nil && p.State.Status != "error" {
@@ -308,12 +315,22 @@ func (s *Service) collectRestartCheckpoint(sessionID, externalID string, extTool
 					case int:
 						durMs = int64(d) * 1000
 					}
+					// Skip one-shot timers that already elapsed before restart.
+					if strings.TrimSpace(cronStr) == "" && durMs > 0 && p.State.Time != nil && p.State.Time.End > 0 && p.State.Time.End+durMs <= nowMs {
+						continue
+					}
 					if strings.TrimSpace(promptStr) != "" || strings.TrimSpace(cronStr) != "" || durMs > 0 {
-						schedules = append(schedules, taskledger.InterruptedSchedule{
-							ID:         strings.TrimSpace(p.CallID),
-							Prompt:     truncateCheckpointText(promptStr, 160),
-							Cron:       strings.TrimSpace(cronStr),
-							DurationMs: durMs,
+						callID := strings.TrimSpace(p.CallID)
+						taskID := extractScheduledTaskID(p.State)
+						schedules = append(schedules, trackedSchedule{
+							callID: callID,
+							taskID: taskID,
+							sch: taskledger.InterruptedSchedule{
+								ID:         firstNonEmptyStr(taskID, callID),
+								Prompt:     truncateCheckpointText(promptStr, 160),
+								Cron:       strings.TrimSpace(cronStr),
+								DurationMs: durMs,
+							},
 						})
 					}
 				}
@@ -349,17 +366,50 @@ func (s *Service) collectRestartCheckpoint(sessionID, externalID string, extTool
 			}
 		}
 	})
-	for _, sch := range schedules {
-		if sch.ID != "" && cancelledTasks[sch.ID] {
+	for _, item := range schedules {
+		if (item.callID != "" && cancelledTasks[item.callID]) || (item.taskID != "" && cancelledTasks[item.taskID]) {
 			continue
 		}
-		cp.InterruptedSchedules = append(cp.InterruptedSchedules, sch)
+		cp.InterruptedSchedules = append(cp.InterruptedSchedules, item.sch)
 	}
 	for _, ext := range extTools {
 		ext.Uncertain = true
 		appendTool(ext)
 	}
 	return cp
+}
+
+var (
+	scheduleTaskIDKVRe   = regexp.MustCompile(`(?i)\b(?:task[_-]?id)\b\s*[:=]\s*["']?([A-Za-z0-9._:/-]+)["']?`)
+	scheduleTaskIDPathRe = regexp.MustCompile(`\b([A-Za-z0-9_-]+/task-\d+)\b`)
+)
+
+func extractScheduledTaskID(state *ToolState) string {
+	if state == nil {
+		return ""
+	}
+	if state.Metadata != nil {
+		if id := strings.TrimSpace(firstString(
+			state.Metadata["taskId"],
+			state.Metadata["taskID"],
+			state.Metadata["TaskId"],
+			state.Metadata["task_id"],
+			state.Metadata["id"],
+		)); id != "" {
+			return id
+		}
+	}
+	out := strings.TrimSpace(state.Output)
+	if out == "" {
+		return ""
+	}
+	if m := scheduleTaskIDKVRe.FindStringSubmatch(out); len(m) == 2 {
+		return strings.TrimSpace(m[1])
+	}
+	if m := scheduleTaskIDPathRe.FindStringSubmatch(out); len(m) == 2 {
+		return strings.TrimSpace(m[1])
+	}
+	return ""
 }
 
 func isPotentiallyCommittedRemoteTool(lowerTool string) bool {

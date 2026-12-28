@@ -208,3 +208,87 @@ func TestWorkAppDefaultWorkspaceMinimalExemptionAndSecurity(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkAppWorkspaceTildeHomeAndSymlinkDotDotBlocked(t *testing.T) {
+	fakeHome := t.TempDir()
+	hoxiHome := filepath.Join(fakeHome, ".hoxi")
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("HOXI_HOME", hoxiHome)
+
+	wsRoot := filepath.Join(hoxiHome, "workspaces", "default", "shopark", "10")
+	if err := os.MkdirAll(filepath.Join(wsRoot, "inputs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(hoxiHome, "work"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	globalAuth := filepath.Join(hoxiHome, "auth.json")
+	if err := os.WriteFile(globalAuth, []byte(`{"token":"secret"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	goodImg := filepath.Join(wsRoot, "inputs", "ok.png")
+	if err := os.WriteFile(goodImg, []byte("png"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Symlink file pointing to ~/.hoxi/auth.json
+	escapeFile := filepath.Join(wsRoot, "inputs", "escape-auth.png")
+	if err := os.Symlink(globalAuth, escapeFile); err != nil {
+		t.Fatal(err)
+	}
+	// Symlink directory pointing to ~/.hoxi/work so link/../auth.json resolves to ~/.hoxi/auth.json!
+	escapeDir := filepath.Join(wsRoot, "link")
+	if err := os.Symlink(filepath.Join(hoxiHome, "work"), escapeDir); err != nil {
+		t.Fatal(err)
+	}
+
+	// Legitimate tilde and $HOME paths stay allowed.
+	for _, allowed := range []string{
+		"~/.hoxi/workspaces/default/shopark/10/inputs/ok.png",
+		"$HOME/.hoxi/workspaces/default/shopark/10/inputs/ok.png",
+		"${HOME}/.hoxi/workspaces/default/shopark/10/inputs/ok.png",
+	} {
+		if isGlobalHoxiHomePath(allowed) || IsSensitiveExternalPath(allowed) || IsSensitiveExternalReadPath(allowed) || IsSecretFilePath(allowed) {
+			t.Errorf("legitimate workspace path %q should be allowed", allowed)
+		}
+	}
+
+	// Symlink escape via ~/, $HOME/, ${HOME}/ and symlink_dir/../auth.json must ALL be blocked!
+	for _, bypass := range []string{
+		"~/.hoxi/workspaces/default/shopark/10/inputs/escape-auth.png",
+		"$HOME/.hoxi/workspaces/default/shopark/10/inputs/escape-auth.png",
+		"${HOME}/.hoxi/workspaces/default/shopark/10/inputs/escape-auth.png",
+		filepath.Join(wsRoot, "link") + "/../auth.json",
+		"~/.hoxi/workspaces/default/shopark/10/link/../auth.json",
+		"$HOME/.hoxi/workspaces/default/shopark/10/link/../auth.json",
+		filepath.Join(wsRoot, "inputs") + "/../inputs/ok.png",
+	} {
+		if !isGlobalHoxiHomePath(bypass) {
+			t.Errorf("expected isGlobalHoxiHomePath(%q) = true", bypass)
+		}
+		if !IsSensitiveExternalPath(bypass) || !IsSensitiveExternalReadPath(bypass) {
+			t.Errorf("expected IsSensitiveExternal[Read]Path(%q) = true", bypass)
+		}
+		req := map[string]interface{}{
+			"permission": "tool",
+			"patterns":   []string{"read_file"},
+			"metadata": map[string]interface{}{
+				"tool":     "read_file",
+				"filepath": bypass,
+				"args":     map[string]interface{}{"Path": bypass},
+			},
+		}
+		if !isDestructivePermissionRequest(req) {
+			t.Errorf("expected read_file bypass %q to be destructive", bypass)
+		}
+		if approvalAutoApproves(req, ApprovalPolicy{Mode: ApprovalModeTrusted}, nil, wsRoot) {
+			t.Errorf("trusted mode must NOT auto-approve bypass %q", bypass)
+		}
+	}
+
+	// Verify resolvePathWithSymlinks resolves link/../auth.json to real ~/.hoxi/auth.json (not wsRoot/auth.json).
+	realDotDot, ok := resolvePathWithSymlinks(filepath.Join(wsRoot, "link")+"/../auth.json", 0)
+	realAuth, _ := filepath.EvalSymlinks(globalAuth)
+	if !ok || realDotDot != realAuth {
+		t.Fatalf("resolvePathWithSymlinks(link/../auth.json) = (%q, %v), want %q", realDotDot, ok, realAuth)
+	}
+}

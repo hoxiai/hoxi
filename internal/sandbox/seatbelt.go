@@ -322,6 +322,17 @@ func ProfileText(profile Profile) (string, error) {
 			`(deny network-outbound (with message "Hoxi sandbox denied a local port it did not open") (require-any ` +
 			strings.Join(ports, " ") + "))"
 	}
+	if mode == NetworkDeny && len(profile.Network.AllowLoopbackTCPPorts) > 0 {
+		var allowPorts []string
+		for _, port := range profile.Network.AllowLoopbackTCPPorts {
+			if port <= 0 || port > 65535 {
+				return "", fmt.Errorf("invalid sandbox allowed loopback port: %d", port)
+			}
+			allowPorts = append(allowPorts, fmt.Sprintf(`(remote tcp "localhost:%d")`, port))
+		}
+		network += "\n; per-run authenticated host callback ports stay reachable under NetworkDeny\n" +
+			"(allow network-outbound (require-any " + strings.Join(allowPorts, " ") + "))"
+	}
 	var denyExec []string
 	for _, rule := range profile.Filesystem.DenyExec {
 		filter, err := pathFilter(rule)

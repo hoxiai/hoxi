@@ -112,6 +112,9 @@ func unattendedDecision(item map[string]interface{}, worktree string) (allow boo
 // is not one of them. It runs in every mode: a class grant or an "always"
 // pattern cannot relax it.
 func unattendedHardDeny(item map[string]interface{}, worktree string) string {
+	if isRiskyHoxiWorkflowRequest(item) {
+		return unattendedCategoryDynamic
+	}
 	perm := permissionName(item)
 	meta := itemMetadata(item)
 	if perm == "read" || readPermissions[perm] || readToolNames[strings.ToLower(firstString(meta["tool"], firstPattern(item)))] {

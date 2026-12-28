@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/hoxiai/hoxi/internal/runner"
+	"github.com/hoxiai/hoxi/internal/runner/shellpolicy"
+	"github.com/hoxiai/hoxi/internal/sandbox"
 	"github.com/hoxiai/hoxi/internal/subproc"
 )
 
@@ -35,10 +37,8 @@ const (
 const workflowPythonHarness = `
 import json, os, sys, time, traceback, urllib.request, urllib.error
 
-_WF_URL = os.environ["HOXI_WF_URL"]
-_WF_TOKEN = os.environ["HOXI_WF_TOKEN"]
-_WF_ARGS = json.loads(os.environ.get("HOXI_WF_ARGS", "{}") or "{}")
-_WF_WORKSPACES = json.loads(os.environ.get("HOXI_WF_WORKSPACES", "[]") or "[]")
+_WF_ARGS = json.loads(os.environ.pop("HOXI_WF_ARGS", "{}") or "{}")
+_WF_WORKSPACES = json.loads(os.environ.pop("HOXI_WF_WORKSPACES", "[]") or "[]")
 _WF_SCRIPT = sys.stdin.read()
 
 class ToolError(Exception):
@@ -56,47 +56,51 @@ def log(*values):
     sys.stderr.write(line + "\n")
     sys.stderr.flush()
 
-def call_tool(_tool_name, /, *pos_args, **kwargs):
-    if pos_args:
-        if len(pos_args) == 1 and isinstance(pos_args[0], dict) and not kwargs:
-            call_args = dict(pos_args[0])
+def _make_call_tool(_wf_url, _wf_token):
+    def call_tool(_tool_name, /, *pos_args, **kwargs):
+        if pos_args:
+            if len(pos_args) == 1 and isinstance(pos_args[0], dict) and not kwargs:
+                call_args = dict(pos_args[0])
+            else:
+                raise TypeError("call_tool expects call_tool(_tool_name, /, **kwargs) or call_tool(_tool_name, /, dict_args)")
         else:
-            raise TypeError("call_tool expects call_tool(_tool_name, /, **kwargs) or call_tool(_tool_name, /, dict_args)")
-    else:
-        call_args = dict(kwargs)
-    payload = json.dumps({"tool": str(_tool_name), "arguments": call_args}).encode("utf-8")
-    req = urllib.request.Request(
-        _WF_URL,
-        data=payload,
-        method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": "Bearer " + _WF_TOKEN,
-        },
-    )
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    try:
-        with opener.open(req, timeout=180) as resp:
-            body = resp.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", errors="replace")
+            call_args = dict(kwargs)
+        payload = json.dumps({"tool": str(_tool_name), "arguments": call_args}).encode("utf-8")
+        req = urllib.request.Request(
+            _wf_url,
+            data=payload,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": "Bearer " + _wf_token,
+            },
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
-            err_doc = json.loads(body)
-            raise ToolError(_tool_name, err_doc.get("error", body), denied=err_doc.get("denied", False))
-        except ToolError:
-            raise
-        except Exception:
-            raise ToolError(_tool_name, f"HTTP {e.code}: {body}", denied=(e.code == 403))
-    except Exception as e:
-        raise ToolError(_tool_name, str(e), denied=False)
-    doc = json.loads(body)
-    if not doc.get("ok"):
-        raise ToolError(_tool_name, doc.get("error", "tool call failed"), denied=doc.get("denied", False))
-    return doc.get("result")
+            with opener.open(req, timeout=180) as resp:
+                body = resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", errors="replace")
+            try:
+                err_doc = json.loads(body)
+                raise ToolError(_tool_name, err_doc.get("error", body), denied=err_doc.get("denied", False))
+            except ToolError:
+                raise
+            except Exception:
+                raise ToolError(_tool_name, f"HTTP {e.code}: {body}", denied=(e.code == 403))
+        except Exception as e:
+            raise ToolError(_tool_name, str(e), denied=False)
+        doc = json.loads(body)
+        if not doc.get("ok"):
+            raise ToolError(_tool_name, doc.get("error", "tool call failed"), denied=doc.get("denied", False))
+        return doc.get("result")
+    return call_tool
+
+_call_tool = _make_call_tool(os.environ.pop("HOXI_WF_URL"), os.environ.pop("HOXI_WF_TOKEN"))
 
 _ns = {
     "__name__": "__main__",
-    "call_tool": call_tool,
+    "call_tool": _call_tool,
     "ToolError": ToolError,
     "log": log,
     "args": _WF_ARGS,
@@ -176,9 +180,9 @@ func (g *Gateway) listToolsFromWorkflowEndpoint(ctx context.Context, ep workflow
 				Name        string `json:"name"`
 				Description string `json:"description"`
 				Annotations struct {
-					ReadOnlyHint    bool `json:"readOnlyHint"`
-					DestructiveHint bool `json:"destructiveHint"`
-					OpenWorldHint   bool `json:"openWorldHint"`
+					ReadOnlyHint    bool  `json:"readOnlyHint"`
+					DestructiveHint *bool `json:"destructiveHint"`
+					OpenWorldHint   bool  `json:"openWorldHint"`
 				} `json:"annotations"`
 			} `json:"tools"`
 		} `json:"result"`
@@ -193,13 +197,14 @@ func (g *Gateway) listToolsFromWorkflowEndpoint(ctx context.Context, ep workflow
 			continue
 		}
 		out = append(out, runner.WorkflowToolMetadata{
-			Server:            ep.ServerName,
-			Name:              name,
-			Description:       strings.TrimSpace(t.Description),
-			ReadOnlyHint:      t.Annotations.ReadOnlyHint,
-			DestructiveHint:   t.Annotations.DestructiveHint,
-			OpenWorldHint:     t.Annotations.OpenWorldHint,
-			IsLocalWorkServer: ep.IsLocalWorkServer,
+			Server:             ep.ServerName,
+			Name:               name,
+			Description:        strings.TrimSpace(t.Description),
+			ReadOnlyHint:       t.Annotations.ReadOnlyHint,
+			DestructiveHint:    t.Annotations.DestructiveHint != nil && *t.Annotations.DestructiveHint,
+			DestructiveHintSet: t.Annotations.DestructiveHint != nil,
+			OpenWorldHint:      t.Annotations.OpenWorldHint,
+			IsLocalWorkServer:  ep.IsLocalWorkServer,
 		})
 	}
 	return out, nil
@@ -354,6 +359,51 @@ func (g *Gateway) executeWorkflowMCPTool(
 	if len(params.Script) > workflowMaxScriptBytes {
 		return workflowMCPTextResult(map[string]any{"ok": false, "error": "workflow script exceeds 64 KiB limit"}, true), nil
 	}
+
+	effMode := strings.TrimSpace(grant.mode)
+	if effMode == "" && g.runner != nil && g.runner.Store() != nil {
+		if rec, ok := g.runner.Store().Meta(grant.sessionID); ok {
+			effMode = strings.TrimSpace(rec.Mode)
+		}
+	}
+	lowerMode := strings.ToLower(effMode)
+	readOnlyMode := lowerMode == "plan" || lowerMode == "ask"
+	policyMode := runner.ApprovalModeAuto
+	if g.runner != nil {
+		policyMode = g.runner.ApprovalPolicy().Mode
+	}
+	if readOnlyMode {
+		if !shellpolicy.IsReadOnlyWorkflowScript(params.Script) {
+			return workflowMCPTextResult(map[string]any{
+				"ok":     false,
+				"denied": true,
+				"error":  "workflow script is not read-only and is denied in " + effMode + " mode",
+			}, true), nil
+		}
+		if !sandbox.CanApply() {
+			return workflowMCPTextResult(map[string]any{
+				"ok":     false,
+				"denied": true,
+				"error":  "read-only workflow execution requires OS sandboxing",
+			}, true), nil
+		}
+	} else if policyMode == runner.ApprovalModeUnattended {
+		if shellpolicy.IsRiskyWorkflowScript(params.Script) {
+			return workflowMCPTextResult(map[string]any{
+				"ok":     false,
+				"denied": true,
+				"error":  "workflow script exceeds deterministic call_tool policy and is denied in unattended mode",
+			}, true), nil
+		}
+		if !sandbox.CanApply() {
+			return workflowMCPTextResult(map[string]any{
+				"ok":     false,
+				"denied": true,
+				"error":  "unattended workflow execution requires OS sandboxing",
+			}, true), nil
+		}
+	}
+
 	timeoutSec := params.TimeoutSeconds
 	if timeoutSec <= 0 {
 		timeoutSec = workflowDefaultTimeoutSec
@@ -390,8 +440,19 @@ func (g *Gateway) executeWorkflowMCPTool(
 		callCount     int
 		sessionCache  sync.Map
 		approvedInRun = make(map[string]bool)
+		approvalLocks = make(map[string]*sync.Mutex)
 		catalogMu     sync.Mutex
 	)
+	getApprovalLock := func(rk string) *sync.Mutex {
+		auditMu.Lock()
+		mu := approvalLocks[rk]
+		if mu == nil {
+			mu = &sync.Mutex{}
+			approvalLocks[rk] = mu
+		}
+		auditMu.Unlock()
+		return mu
+	}
 
 	cbMux := http.NewServeMux()
 	cbMux.HandleFunc("/call", func(w http.ResponseWriter, cbReq *http.Request) {
@@ -454,11 +515,32 @@ func (g *Gateway) executeWorkflowMCPTool(
 		decision := g.runner.EvaluateWorkflowToolCall(grant.sessionID, grant.mode, entry.Meta, callReq.Arguments)
 		if !decision.Allowed {
 			runKey := strings.ToLower(strings.TrimSpace(entry.Meta.Server)) + "\x00" + strings.ToLower(toolName)
+			if !decision.RequiresApproval {
+				auditMu.Lock()
+				audits = append(audits, workflowCallAudit{
+					Tool:       toolName,
+					Server:     entry.Meta.Server,
+					Allowed:    false,
+					Denied:     true,
+					Error:      decision.Reason,
+					DurationMs: time.Since(start).Milliseconds(),
+				})
+				auditMu.Unlock()
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "denied": true, "error": decision.Reason})
+				return
+			}
+			// Serialize interactive approval prompts per (server, tool) within this run
+			// so concurrent call_tool invocations do not pop duplicate approval dialogs.
+			rkMu := getApprovalLock(runKey)
+			rkMu.Lock()
 			auditMu.Lock()
-			alreadyApprovedInRun := decision.RequiresApproval && approvedInRun[runKey]
+			alreadyApprovedInRun := approvedInRun[runKey]
 			auditMu.Unlock()
 			if !alreadyApprovedInRun {
-				if decision.RequiresApproval {
+				// Re-check policy in case a prior serialized caller acquired an "always" grant.
+				recheck := g.runner.EvaluateWorkflowToolCall(grant.sessionID, grant.mode, entry.Meta, callReq.Arguments)
+				if !recheck.Allowed {
 					ok, _, reason := g.runner.RequestWorkflowToolApproval(
 						cbReq.Context(),
 						grant.sessionID,
@@ -473,8 +555,9 @@ func (g *Gateway) executeWorkflowMCPTool(
 						approvedInRun[runKey] = true
 						auditMu.Unlock()
 					} else {
+						rkMu.Unlock()
 						if strings.TrimSpace(reason) == "" {
-							reason = decision.Reason
+							reason = recheck.Reason
 						}
 						auditMu.Lock()
 						audits = append(audits, workflowCallAudit{
@@ -490,22 +573,9 @@ func (g *Gateway) executeWorkflowMCPTool(
 						_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "denied": true, "error": reason})
 						return
 					}
-				} else {
-					auditMu.Lock()
-					audits = append(audits, workflowCallAudit{
-						Tool:       toolName,
-						Server:     entry.Meta.Server,
-						Allowed:    false,
-						Denied:     true,
-						Error:      decision.Reason,
-						DurationMs: time.Since(start).Milliseconds(),
-					})
-					auditMu.Unlock()
-					w.WriteHeader(http.StatusForbidden)
-					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "denied": true, "error": decision.Reason})
-					return
 				}
 			}
+			rkMu.Unlock()
 		}
 
 		res, callErr := g.invokeWorkflowToolEntry(cbReq.Context(), grant, entry, callReq.Arguments, &sessionCache)
@@ -554,13 +624,37 @@ func (g *Gateway) executeWorkflowMCPTool(
 	}
 	wsJSON, _ := json.Marshal(workspaces)
 
-	cmd := subproc.CommandContext(runCtx, pythonBin, "-u", "-c", workflowPythonHarness)
+	scratchDir, err := os.MkdirTemp("", "hoxi-wf-*")
+	if err != nil {
+		return workflowMCPTextResult(map[string]any{"ok": false, "error": "failed to allocate workflow scratch directory"}, true), nil
+	}
+	defer os.RemoveAll(scratchDir)
+
+	var cmd *exec.Cmd
+	if sandbox.CanApply() {
+		cbTCP, ok := ln.Addr().(*net.TCPAddr)
+		if !ok || cbTCP.Port <= 0 {
+			return workflowMCPTextResult(map[string]any{"ok": false, "denied": true, "error": "invalid workflow callback address"}, true), nil
+		}
+		prof, profErr := sandbox.WorkflowProfile(grant.directory, scratchDir, cbTCP.Port, readOnlyMode)
+		if profErr != nil {
+			return workflowMCPTextResult(map[string]any{"ok": false, "denied": true, "error": "workflow sandbox unavailable: " + profErr.Error()}, true), nil
+		}
+		execPath, execArgs, wrapErr := sandbox.WrapExec(prof, pythonBin, []string{"-u", "-c", workflowPythonHarness})
+		if wrapErr != nil {
+			return workflowMCPTextResult(map[string]any{"ok": false, "denied": true, "error": "failed to apply workflow sandbox: " + wrapErr.Error()}, true), nil
+		}
+		cmd = subproc.CommandContext(runCtx, execPath, execArgs...)
+	} else {
+		cmd = subproc.CommandContext(runCtx, pythonBin, "-u", "-c", workflowPythonHarness)
+	}
 	cmd.Dir = grant.directory
 	cmd.Stdin = strings.NewReader(params.Script)
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + os.Getenv("HOME"),
-		"TMPDIR=" + os.TempDir(),
+		"TMPDIR=" + scratchDir,
+		"PYTHONDONTWRITEBYTECODE=1",
 		"NO_PROXY=127.0.0.1,localhost,::1",
 		"no_proxy=127.0.0.1,localhost,::1",
 		"HOXI_WF_URL=http://" + ln.Addr().String() + "/call",

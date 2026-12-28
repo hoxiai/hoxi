@@ -266,11 +266,76 @@ func isProtectedWorktreePath(base, target string) bool {
 	return err != nil || isProtectedRelPath(rel)
 }
 
+func hasDotDotSegment(p string) bool {
+	for _, seg := range strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveDotDotPathWithSymlinks walks an absolute path segment-by-segment,
+// resolving symlinks before applying ".." so symlink_dir/.. follows POSIX
+// kernel semantics rather than collapsing lexically before EvalSymlinks.
+func resolveDotDotPathWithSymlinks(raw string, depth int) (string, bool) {
+	if depth > 40 {
+		return "", false
+	}
+	if !filepath.IsAbs(raw) {
+		return resolvePathWithSymlinks(filepath.Clean(raw), depth+1)
+	}
+	vol := filepath.VolumeName(raw)
+	rest := strings.TrimPrefix(raw, vol)
+	cur := vol + string(filepath.Separator)
+	parts := strings.FieldsFunc(rest, func(r rune) bool { return r == '/' || r == '\\' })
+	for i, seg := range parts {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			cur = filepath.Dir(cur)
+			continue
+		}
+		next := filepath.Join(cur, seg)
+		info, err := os.Lstat(next)
+		if err == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				link, err := os.Readlink(next)
+				if err != nil {
+					return "", false
+				}
+				if !filepath.IsAbs(link) {
+					link = filepath.Join(cur, link)
+				}
+				joined := link
+				for _, rem := range parts[i+1:] {
+					if rem != "" {
+						joined += string(filepath.Separator) + rem
+					}
+				}
+				return resolvePathWithSymlinks(joined, depth+1)
+			}
+		} else if !os.IsNotExist(err) {
+			return "", false
+		}
+		cur = next
+	}
+	return cur, true
+}
+
 func resolvePathWithSymlinks(p string, depth int) (string, bool) {
 	if depth > 40 {
 		return "", false
 	}
-	p = filepath.Clean(strings.TrimSpace(p))
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return "", false
+	}
+	if hasDotDotSegment(trimmed) && filepath.IsAbs(trimmed) {
+		return resolveDotDotPathWithSymlinks(trimmed, depth)
+	}
+	p = filepath.Clean(trimmed)
 	if p == "" {
 		return "", false
 	}

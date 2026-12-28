@@ -5,6 +5,12 @@ import { cleanPolicyPath } from "./policy-paths.js";
 
 export const BACKGROUND_CONTROL_PATTERN = String.raw`(?:\.hoxi/(?:browser-profile-background|computer-background-only|approval-project-grants\.json)|/api/hoxi/(?:computer/background-only|permission/project-grants))(?:$|[/\s;&|)'"*?.])`;
 
+// A .env-style secret file, .envrc, or private key file under any directory.
+// Shared across permission-policy.js, unattended-policy.js, and workflow-tool.js.
+export const ENV_FILE_PATTERN = String.raw`(?:^|[\s'"=(@<>:,])(?:[^\s;&|]*\/)?\.en(?:v(?:\.(?:local|prod(?:uction)?|dev(?:elopment)?|stag(?:e|ing)|test(?:ing)?|ci|preview|secret\w*|key\w*|private\w*|bak|backup)(?:\.local)?)?|\?|\*)(?:$|[\s;&|)'"*?])`;
+export const ENVRC_FILE_PATTERN = String.raw`(?:^|[\s'"=(@<>:,])(?:[^\s;&|]*\/)?\.envrc(?:$|[\s;&|)'"*?])`;
+export const KEY_FILE_PATTERN = String.raw`(?:^|[\s'"=(@<>:,])(?:[^\s;&|]*\/)?(?:\*|[A-Za-z0-9_?][A-Za-z0-9_.*?-]*|\.[A-Za-z0-9_?][A-Za-z0-9_.*?-]*)\.(?:pem|key|p12|pfx)(?:$|[\s;&|)'"*?])`;
+
 export const PROTECTED_PATH_SEGMENTS = new Set([".git", ".agents", ".opencode", ".claude", ".hoxi", ".envrc"]);
 
 // Shell/credential dotfiles and OS-level execution hooks are the only
@@ -192,13 +198,7 @@ function splitWorkAppWorkspacePathLexical(rawPath) {
   const stack = [];
   for (const seg of parts.slice(4)) {
     if (!seg || seg === ".") continue;
-    if (seg === "..") {
-      if (stack.length === 0) return null;
-      const prev = stack[stack.length - 1];
-      if (prev === "_dirname_" || prev === "_hoxi_dirname_" || /[*?[\]{}$`]/.test(prev)) return null;
-      stack.pop();
-      continue;
-    }
+    if (seg === "..") return null;
     stack.push(seg);
   }
   return { wsKey: `${scopeSeg}/${appSeg}/${storeSeg}`, rel: stack.join("/") };

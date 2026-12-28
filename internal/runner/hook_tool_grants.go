@@ -18,15 +18,23 @@ func mcpServerGrantName(tool string, args map[string]interface{}) string {
 		}
 		return srv
 	}
+	isReservedHostMCP := func(srv string) bool {
+		return srv == "" || srv == "hoxi-browser" || srv == "hoxi_browser" ||
+			srv == "hoxi-workflow" || srv == "hoxi_workflow" || srv == "hoxi"
+	}
 	switch lower {
 	case "mcp_call_tool", "mcp_list_tools":
-		return validServer(firstString(args["server"]))
+		srv := validServer(firstString(args["server"]))
+		if isReservedHostMCP(srv) {
+			return ""
+		}
+		return srv
 	case "call_mcp_tool", "list_mcp_resources", "read_mcp_resource":
 		if hasFoldedKeyCollision(args, "servername") || hasFoldedKeyCollision(args, "server") || hasFoldedKeyCollision(args, "server_name") {
 			return ""
 		}
 		srv := validServer(firstString(foldedStringArg(args, "ServerName"), foldedStringArg(args, "server"), foldedStringArg(args, "server_name")))
-		if srv == "" || srv == "hoxi-browser" || srv == "hoxi" {
+		if isReservedHostMCP(srv) {
 			return ""
 		}
 		return srv
@@ -35,7 +43,7 @@ func mcpServerGrantName(tool string, args map[string]interface{}) string {
 		rest := strings.TrimPrefix(lower, "mcp__")
 		if idx := strings.Index(rest, "__"); idx > 0 && idx+2 < len(rest) {
 			srv := validServer(rest[:idx])
-			if srv != "" && srv != "hoxi-browser" && srv != "hoxi" {
+			if !isReservedHostMCP(srv) {
 				return srv
 			}
 		}

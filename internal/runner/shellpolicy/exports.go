@@ -184,3 +184,5 @@ func TrustedProcessControlTool(name string) bool { return trustedProcessControlT
 func IsTrustedWindowsKillPath(realPath string, getenv func(string) string) bool {
 	return isTrustedWindowsKillPath(realPath, getenv)
 }
+func IsRiskyWorkflowScript(script string) bool    { return isRiskyWorkflowScript(script) }
+func IsReadOnlyWorkflowScript(script string) bool { return isReadOnlyWorkflowScript(script) }

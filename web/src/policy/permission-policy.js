@@ -38,9 +38,13 @@ import {
   permissionToolNameForArgs,
   sensitiveOutsideOwnSession,
 } from "./external-path-risk.js";
-import { BACKGROUND_CONTROL_PATTERN } from "./hoxi-path-risk.js";
+import { BACKGROUND_CONTROL_PATTERN, ENVRC_FILE_PATTERN, ENV_FILE_PATTERN, KEY_FILE_PATTERN } from "./hoxi-path-risk.js";
+import { isRiskyHoxiWorkflowRequest } from "./workflow-tool.js";
 
 export {
+  ENVRC_FILE_PATTERN,
+  ENV_FILE_PATTERN,
+  KEY_FILE_PATTERN,
   READ_PERMISSIONS,
   externalDirectoryTargets,
   isOwnSessionRecordRead,
@@ -50,13 +54,6 @@ export {
   isSecretPath,
   isSensitiveExternalPath,
 };
-
-// A .env-style secret file or an .envrc under any directory (`apps/web/.env`).
-// The unattended secret scan uses the same two; mirrors envFilePattern in
-// internal/runner/permission_policy.go.
-export const ENV_FILE_PATTERN = String.raw`(?:^|[\s'"=(@<>:,])(?:[^\s;&|]*\/)?\.en(?:v(?:\.(?:local|prod(?:uction)?|dev(?:elopment)?|stag(?:e|ing)|test(?:ing)?|ci|preview|secret\w*|key\w*|private\w*|bak|backup)(?:\.local)?)?|\?|\*)(?:$|[\s;&|)'"*?])`;
-export const ENVRC_FILE_PATTERN = String.raw`(?:^|[\s'"=(@<>:,])(?:[^\s;&|]*\/)?\.envrc(?:$|[\s;&|)'"*?])`;
-export const KEY_FILE_PATTERN = String.raw`(?:^|[\s'"=(@<>:,])(?:[^\s;&|]*\/)?(?:\*|[A-Za-z0-9_?][A-Za-z0-9_.*?-]*|\.[A-Za-z0-9_?][A-Za-z0-9_.*?-]*)\.(?:pem|key|p12|pfx)(?:$|[\s;&|)'"*?])`;
 
 const DESTRUCTIVE_RE = new RegExp(
   [
@@ -694,7 +691,7 @@ export function isDestructivePermissionRequest(input) {
   if (permission === "doom_loop") return true;
   const hoxiTools = hoxiToolsAction(input);
   if (hoxiTools.isHoxiTools) return hoxiTools.action !== "discover" && hoxiTools.action !== "inspect";
-  if (isMutatingHoxiData(input) || isMutatingHoxiSchedule(input) || isHoxiBrowserUpload(input)) return true;
+  if (isMutatingHoxiData(input) || isMutatingHoxiSchedule(input) || isHoxiBrowserUpload(input) || isRiskyHoxiWorkflowRequest(input, shellWords)) return true;
   if (hasNonCanonicalClaudeSkillPath(input)) return true;
   if (permission === "external_directory") {
     // OpenCode raises this for every read/write outside the session directory,

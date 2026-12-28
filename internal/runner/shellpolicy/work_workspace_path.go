@@ -1,6 +1,7 @@
 package shellpolicy
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -63,10 +64,40 @@ func isValidWorkWorkspaceStoreSeg(seg string) bool {
 // Root-owned homes (/root/.hoxi, /var/root/.hoxi) and arbitrary /.hoxi paths
 // are intentionally excluded.
 func matchGlobalHoxiHomePrefix(slash string) (rest string, ok bool) {
-	if slash == "" {
+	if slash == "" || !strings.Contains(slash, "/workspaces/") {
 		return "", false
 	}
-	for _, root := range hoxiHomeSlashCandidates() {
+	for _, prefix := range []string{"~/.hoxi/", "$home/.hoxi/", "${home}/.hoxi/"} {
+		if strings.HasPrefix(slash, prefix) {
+			return slash[len(prefix):], true
+		}
+	}
+	if !isAbsOrRootedPath(slash) {
+		return "", false
+	}
+	roots := append([]string(nil), hoxiHomeSlashCandidates()...)
+	if home, err := os.UserHomeDir(); err == nil {
+		if trimmedHome := strings.TrimSpace(home); trimmedHome != "" && isAbsOrRootedPath(trimmedHome) {
+			homeHoxi := filepath.Join(filepath.Clean(trimmedHome), ".hoxi")
+			addRoot := func(p string) {
+				s := strings.TrimRight(strings.ToLower(filepath.ToSlash(filepath.Clean(p))), "/")
+				if s == "" {
+					return
+				}
+				for _, existing := range roots {
+					if existing == s {
+						return
+					}
+				}
+				roots = append(roots, s)
+			}
+			addRoot(homeHoxi)
+			if real, ok := resolvePathWithSymlinks(homeHoxi, 0); ok && real != "" {
+				addRoot(real)
+			}
+		}
+	}
+	for _, root := range roots {
 		rootDir := root + "/"
 		blocked := false
 		for _, sp := range sensitiveExternalPrefixes {
@@ -80,11 +111,6 @@ func matchGlobalHoxiHomePrefix(slash string) (rest string, ok bool) {
 		}
 		if strings.HasPrefix(slash, root+"/") {
 			return slash[len(root)+1:], true
-		}
-	}
-	for _, prefix := range []string{"~/.hoxi/", "$home/.hoxi/", "${home}/.hoxi/"} {
-		if strings.HasPrefix(slash, prefix) {
-			return slash[len(prefix):], true
 		}
 	}
 	parts := strings.Split(strings.TrimLeft(slash, "/"), "/")
@@ -115,6 +141,9 @@ func splitWorkAppWorkspacePathLexical(rawPath string) (wsKey, rel string, ok boo
 		return "", "", false
 	}
 	slash := strings.TrimRight(strings.ToLower(filepath.ToSlash(trimmed)), "/")
+	if !strings.Contains(slash, "/workspaces/") {
+		return "", "", false
+	}
 	rest, matched := matchGlobalHoxiHomePrefix(slash)
 	if !matched {
 		return "", "", false
@@ -133,42 +162,82 @@ func splitWorkAppWorkspacePathLexical(rawPath string) (wsKey, rel string, ok boo
 			continue
 		}
 		if seg == ".." {
-			if len(stack) == 0 {
-				return "", "", false
-			}
-			prev := stack[len(stack)-1]
-			if prev == "_dirname_" || prev == "_hoxi_dirname_" || strings.ContainsAny(prev, "*?[]{}$`") {
-				return "", "", false
-			}
-			stack = stack[:len(stack)-1]
-			continue
+			// Fail closed on any parent traversal inside a Work App workspace
+			// so symlink_dir/../<secret> can never be lexically collapsed.
+			return "", "", false
 		}
 		stack = append(stack, seg)
 	}
 	return scopeSeg + "/" + appSeg + "/" + storeSeg, strings.Join(stack, "/"), true
 }
 
+func expandWorkWorkspacePathForVerify(rawPath string) (string, bool) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\x00\r\n") {
+		return "", false
+	}
+	if filepath.IsAbs(trimmed) {
+		return trimmed, true
+	}
+	slash := filepath.ToSlash(trimmed)
+	lower := strings.ToLower(slash)
+	var rest string
+	var home string
+	switch {
+	case strings.HasPrefix(lower, "~/"):
+		rest = slash[2:]
+		if h, err := os.UserHomeDir(); err == nil {
+			home = strings.TrimSpace(h)
+		}
+	case strings.HasPrefix(lower, "$home/"):
+		rest = slash[len("$home/"):]
+		home = strings.TrimSpace(os.Getenv("HOME"))
+		if home == "" {
+			if h, err := os.UserHomeDir(); err == nil {
+				home = strings.TrimSpace(h)
+			}
+		}
+	case strings.HasPrefix(lower, "${home}/"):
+		rest = slash[len("${home}/"):]
+		home = strings.TrimSpace(os.Getenv("HOME"))
+		if home == "" {
+			if h, err := os.UserHomeDir(); err == nil {
+				home = strings.TrimSpace(h)
+			}
+		}
+	default:
+		return "", false
+	}
+	if home == "" || !filepath.IsAbs(home) {
+		return "", false
+	}
+	return filepath.Join(home, filepath.FromSlash(rest)), true
+}
+
 // isVerifiedWorkAppWorkspacePath reports whether rawPath targets a valid Work
-// App store workspace both lexically and (for absolute paths) after symlink
-// resolution, guaranteeing that symlinks cannot escape into global ~/.hoxi
-// state, another store workspace, or outside the workspace.
+// App store workspace both lexically (with zero ".." segments) and after
+// symlink resolution (including expanded "~/" and "$HOME/" forms), guaranteeing
+// that symlinks cannot escape into global ~/.hoxi state, another store
+// workspace, or outside the workspace.
 func isVerifiedWorkAppWorkspacePath(rawPath string) bool {
 	trimmed := strings.TrimSpace(rawPath)
 	lexKey, _, ok := splitWorkAppWorkspacePathLexical(trimmed)
 	if !ok {
 		return false
 	}
-	if filepath.IsAbs(trimmed) {
-		real, okReal := resolvePathWithSymlinks(trimmed, 0)
-		if !okReal || real == "" {
-			return false
-		}
-		realKey, _, realOK := splitWorkAppWorkspacePathLexical(real)
-		if !realOK || realKey != lexKey {
-			return false
-		}
+	if filepath.Separator != '\\' && isWindowsDriveAbs(trimmed) {
+		return true
 	}
-	return true
+	expanded, okExp := expandWorkWorkspacePathForVerify(trimmed)
+	if !okExp {
+		return false
+	}
+	real, okReal := resolvePathWithSymlinks(expanded, 0)
+	if !okReal || real == "" {
+		return false
+	}
+	realKey, _, realOK := splitWorkAppWorkspacePathLexical(real)
+	return realOK && realKey == lexKey
 }
 
 func stripWorkAppWorkspacePrefix(slash string) (string, bool) {

@@ -174,3 +174,78 @@ func TestRestartCheckpointCapturesInterruptedToolsSubagentsAndSchedules(t *testi
 		t.Fatalf("expected cancelled schedule not to be listed in recovery prompt:\n%s", prompt)
 	}
 }
+
+func TestRestartCheckpointFiltersReturnedTaskIDAndElapsedTimers(t *testing.T) {
+	hoxiHome := t.TempDir()
+	t.Setenv("HOXI_HOME", hoxiHome)
+	wsDir := initTestGitRepo(t)
+	storeDir := filepath.Join(hoxiHome, "sessions")
+	svc := NewService(wsDir, worktree.NewManager(wsDir), statusbar.NewTracker(), storeDir)
+	t.Cleanup(svc.CloseAll)
+
+	rec, _, err := svc.CreateSession(CreateSessionRequest{
+		Title:     "Schedule Filter Test",
+		Directory: wsDir,
+		Runtime:   string(RuntimeAntigravity),
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	nowMs := time.Now().UnixMilli()
+	svc.store.UpsertTurnInfo(rec.ID, MessageInfo{
+		ID: "msg_u_1", SessionID: rec.ID, Role: "user", Time: MessageTime{Created: nowMs - 70000},
+	})
+	svc.store.UpsertTurnInfo(rec.ID, MessageInfo{
+		ID: "msg_a_1", SessionID: rec.ID, Role: "assistant", Time: MessageTime{Created: nowMs - 65000},
+	})
+	for _, part := range []MessagePart{
+		{
+			ID: "prt_sch_killed_by_task_id", SessionID: rec.ID, MessageID: "msg_a_1",
+			Type: "tool", CallID: "call_sch_uuid_1", Tool: "schedule",
+			State: &ToolState{
+				Status: "completed",
+				Input:  map[string]any{"CronExpression": "*/5 * * * *", "Prompt": "Killed via returned TaskId"},
+				Output: "Scheduled taskId: conv_123/task-7",
+				Time:   &PartTime{Start: nowMs - 30000, End: nowMs - 29000},
+			},
+		},
+		{
+			ID: "prt_kill_by_task_id", SessionID: rec.ID, MessageID: "msg_a_1",
+			Type: "tool", CallID: "call_kill_7", Tool: "manage_task",
+			State: &ToolState{
+				Status: "completed",
+				Input:  map[string]any{"Action": "kill", "TaskId": "conv_123/task-7"},
+			},
+		},
+		{
+			ID: "prt_sch_elapsed", SessionID: rec.ID, MessageID: "msg_a_1",
+			Type: "tool", CallID: "call_sch_elapsed", Tool: "schedule",
+			State: &ToolState{
+				Status: "completed",
+				Input:  map[string]any{"DurationSeconds": float64(10), "Prompt": "Already elapsed timer"},
+				Time:   &PartTime{Start: nowMs - 61000, End: nowMs - 60000},
+			},
+		},
+		{
+			ID: "prt_sch_live", SessionID: rec.ID, MessageID: "msg_a_1",
+			Type: "tool", CallID: "call_sch_live", Tool: "schedule",
+			State: &ToolState{
+				Status:   "completed",
+				Input:    map[string]any{"DurationSeconds": float64(120), "Prompt": "Still active timer"},
+				Metadata: map[string]any{"taskId": "conv_123/task-9"},
+				Time:     &PartTime{Start: nowMs - 6000, End: nowMs - 5000},
+			},
+		},
+	} {
+		svc.store.UpsertTurnPart(rec.ID, part)
+	}
+
+	cp := svc.collectRestartCheckpoint(rec.ID, "conv_123", nil)
+	if len(cp.InterruptedSchedules) != 1 {
+		t.Fatalf("expected exactly 1 active schedule, got %+v", cp.InterruptedSchedules)
+	}
+	if cp.InterruptedSchedules[0].ID != "conv_123/task-9" || cp.InterruptedSchedules[0].Prompt != "Still active timer" {
+		t.Fatalf("unexpected surviving schedule: %+v", cp.InterruptedSchedules[0])
+	}
+}
