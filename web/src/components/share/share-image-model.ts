@@ -16,7 +16,8 @@ import {
 import { expandInlineThinkingParts, extractVisibleAssistantText } from "../timeline/context-activity-parts";
 import { replaceRichFencesForReadableExport } from "../timeline/rich-view-spec";
 import { normalizeReasoningText } from "../timeline/ThoughtBox";
-import { formatToolDisplayName, isTodoTool, meaningfulToolTitle } from "../timeline/tool-taxonomy";
+import { formatToolDisplayName, isMcpTool, isTodoTool, meaningfulToolTitle } from "../timeline/tool-taxonomy";
+import { resolveMcpToolDisplay } from "../timeline/mcp-tool-display";
 
 export interface ShareTurnInput {
   info: MessageInfo;
@@ -357,6 +358,11 @@ function buildShareContextBlock(
 function extractToolDetail(part: ToolPart): string {
   const state = part.state;
   const input = (state.input || {}) as Record<string, unknown>;
+
+  if (isMcpTool(part.tool)) {
+    const mcp = resolveMcpToolDisplay(part);
+    if (mcp?.label) return truncateInline(mcp.label, 54);
+  }
 
   const title = meaningfulToolTitle(state.title, part.tool);
   if (title) return truncateInline(title, 54);

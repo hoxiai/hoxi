@@ -83,7 +83,7 @@ function summarizeSubagentTelemetry(subId: string) {
     const cmd = extractCommand(activeTool);
     const desc = extractDescription(activeTool);
     const detail = file ? getFilename(file) : cmd ? `$ ${cmd}` : desc || "";
-    const toolLabel = formatToolDisplayName(activeTool.tool);
+    const toolLabel = formatToolDisplayName(activeTool.tool, activeTool);
     currentStepLabel = detail ? `${toolLabel} ${detail}` : toolLabel;
   }
 

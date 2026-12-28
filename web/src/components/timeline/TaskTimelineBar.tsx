@@ -22,7 +22,7 @@ import "./task-timeline.css";
 import TranscriptSearchBar from "./TranscriptSearchBar";
 import { expandInlineThinkingParts, extractVisibleAssistantText } from "./context-activity-parts";
 import { extractMarkdownHeadings } from "./markdown-parser";
-import { formatToolDisplayName, isAgentReportTool } from "./tool-card-helpers";
+import { extractDescription, formatToolDisplayName, isAgentReportTool } from "./tool-card-helpers";
 import { resolveAgentReportView } from "./agent-report-display";
 import { t } from "../../i18n";
 import { formatElapsedSeconds } from "./duration-label";
@@ -211,10 +211,11 @@ function classifyPart(
       return { kind: "explore", color: "var(--text-muted)", label, weight: 40 };
     }
     if (tp.state.status === "error") {
+      const desc = extractDescription(tp);
       return {
         kind: "error",
         color: "var(--status-danger)",
-        label: `${t("toolCard.stateError")}: ${displayTool}`,
+        label: desc ? `${t("toolCard.stateError")}: ${displayTool} · ${desc}` : `${t("toolCard.stateError")}: ${displayTool}`,
         weight: 95,
       };
     }
@@ -244,10 +245,11 @@ function classifyPart(
         weight: 90,
       };
     }
+    const detail = String(tp.state.input?.filePath || tp.state.input?.path || tp.state.input?.pattern || "") || extractDescription(tp);
     return {
       kind: "explore",
       color: "#60a5fa",
-      label: `${displayTool}: ${String(tp.state.input?.filePath || tp.state.input?.path || tp.state.input?.pattern || "") || displayTool}`,
+      label: detail ? `${displayTool}: ${detail}` : displayTool,
       weight: 50,
     };
   }

@@ -6,6 +6,7 @@ import "../src/__tests__/sse.test";
 import "../src/__tests__/sse-reconnect.test";
 import "../src/__tests__/provider-health.test";
 import "../src/__tests__/tool-card-display.test";
+import "../src/__tests__/mcp-tool-display.test";
 import "../src/__tests__/agent-report-display.test";
 import "../src/__tests__/read-tool-display.test";
 import "../src/__tests__/shell-command-summary.test";

@@ -475,6 +475,12 @@ func (t *TurnTranslator) handleAgyToolStep(su *agyStepUpdate, now int64) []SSEEv
 		if planned := t.editPayloads.lookupPlannedToolArgs(su.StepIndex, "manage_task"); planned != nil {
 			rawParams = mergeAgyEditParams(rawParams, planned)
 		}
+	} else if t.editPayloads != nil && strings.EqualFold(strings.TrimSpace(rawName), "call_mcp_tool") &&
+		agyParamsLackMCPPayload(rawParams) {
+		wait := firstString(rawParams["ToolName"], rawParams["toolName"], rawParams["tool_name"], rawParams["tool"]) == ""
+		if planned := t.editPayloads.lookupPlannedToolArgsWithWait(su.StepIndex, "call_mcp_tool", wait); planned != nil {
+			rawParams = mergeAgyEditParams(rawParams, planned)
+		}
 	}
 	normTool, title, cleanInput := normalizeRunnerTool(rawName, rawParams)
 	endMs := now

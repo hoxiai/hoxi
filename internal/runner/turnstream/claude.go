@@ -642,7 +642,37 @@ func normalizeRunnerTool(rawName string, rawParams map[string]interface{}) (norm
 	if title != "" && (strings.EqualFold(title, rawName) || isBareToolIdentifier(title)) {
 		title = ""
 	}
+	if title == "" {
+		title = mcpToolFallbackTitle(normTool, clean)
+	}
 	return normTool, title, clean
+}
+
+func mcpToolFallbackTitle(normTool string, clean map[string]interface{}) string {
+	switch normTool {
+	case "call_mcp_tool", "mcp_call_tool":
+		srv := firstString(clean["ServerName"], clean["serverName"], clean["server_name"], clean["server"])
+		tn := firstString(clean["ToolName"], clean["toolName"], clean["tool_name"], clean["tool"])
+		if srv != "" && tn != "" {
+			return srv + ":" + tn
+		}
+		return firstNonEmptyStr(tn, srv)
+	case "mcp_list_tools":
+		srv := firstString(clean["server"], clean["ServerName"], clean["serverName"], clean["server_name"])
+		tn := firstString(clean["tool"], clean["ToolName"], clean["toolName"], clean["tool_name"])
+		if srv != "" && tn != "" {
+			return srv + ":" + tn
+		}
+		return srv
+	}
+	if strings.HasPrefix(normTool, "mcp__") {
+		rest := strings.TrimPrefix(normTool, "mcp__")
+		if sep := strings.Index(rest, "__"); sep > 0 && sep+2 < len(rest) {
+			return rest[:sep] + ":" + rest[sep+2:]
+		}
+		return rest
+	}
+	return ""
 }
 
 // isBareToolIdentifier reports snake_case, dot- or camel-free tool names such as

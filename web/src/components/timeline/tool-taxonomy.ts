@@ -3,6 +3,7 @@ import type { IconName } from "../icons";
 import { t } from "../../i18n";
 import type { MessagePart } from "../../services/sse-types";
 import { resolveAgentReportView } from "./agent-report-display";
+import { isMcpBrowserCall, isMcpToolName, resolveMcpToolDisplay } from "./mcp-tool-display";
 
 type ToolPart = Extract<MessagePart, { type: "tool" }>;
 
@@ -55,19 +56,26 @@ function lower(tool: string): string {
   return (tool || "").toLowerCase();
 }
 
+export function isMcpTool(tool: string): boolean {
+  return isMcpToolName(tool);
+}
+
 export function isShellTool(tool: string): boolean {
   const name = lower(tool);
+  if (isMcpTool(name)) return false;
   return SHELL_TOOLS.has(name) || name.includes("bash") || name.includes("shell");
 }
 
 export function isReadTool(tool: string): boolean {
   const name = lower(tool);
-  if (name === "video_read") return false;
+  if (name === "video_read" || isMcpTool(name)) return false;
   return READ_TOOLS.has(name) || name.endsWith("_read");
 }
 
 export function isSearchTool(tool: string): boolean {
-  return SEARCH_TOOLS.has(lower(tool)) || lower(tool).includes("grep");
+  const name = lower(tool);
+  if (isMcpTool(name)) return false;
+  return SEARCH_TOOLS.has(name) || name.includes("grep");
 }
 
 export function isListTool(tool: string): boolean {
@@ -84,6 +92,7 @@ export function isTodoTool(tool: string): boolean {
 
 export function isTaskTool(tool: string): boolean {
   const name = lower(tool);
+  if (isMcpTool(name)) return false;
   return TASK_TOOLS.has(name) || name.includes("subagent");
 }
 
@@ -103,8 +112,11 @@ export function isComputerTool(tool: string): boolean {
   return lower(tool) === "hoxi_computer";
 }
 
-export function isBrowserTool(tool: string): boolean {
+export function isBrowserTool(tool: string, part?: ToolPart): boolean {
   const name = lower(tool);
+  if (isMcpTool(name)) {
+    return isMcpBrowserCall(part) || name.endsWith("__hoxi_browser");
+  }
   return name === "hoxi_browser" || name.startsWith("browser_") || name.startsWith("capture_browser_") ||
     name === "click_browser_pixel" || name === "execute_browser_javascript" || name === "open_browser_url";
 }
@@ -157,12 +169,18 @@ function isEditTool(tool: string): boolean {
 
 export function isEditingTool(tool: string): boolean {
   const name = lower(tool);
-  if (isTodoTool(name) || isReadTool(name) || isSearchOrListTool(name)) return false;
+  if (isMcpTool(name) || isTodoTool(name) || isReadTool(name) || isSearchOrListTool(name)) return false;
   return isWriteTool(name) || isPatchTool(name) || isEditTool(name);
 }
 
 export function kiloToolIconName(tool: string, part?: ToolPart): IconName {
   const name = lower(tool);
+  if (isMcpTool(name)) {
+    if (part) return resolveMcpToolDisplay(part)?.icon ?? "mcp";
+    if (name.endsWith("__hoxi_browser")) return "window-cursor";
+    if (name.endsWith("__hoxi_ask_question")) return "bubble-5";
+    return "mcp";
+  }
   if (isShellTool(name)) return "console";
   if (isEditingTool(name)) return "code-lines";
   if (isReadTool(name)) return "glasses";
@@ -198,6 +216,17 @@ export function formatToolDisplayName(tool: string, part?: ToolPart): string {
   if (name === "agent_status" || name === "manage_subagents") return t("toolCard.actionCheckSubagents");
   if (name === "goal_report") return t("toolCard.actionGoalReport");
   if (name === "plan_consent") return t("toolCard.actionPlanConsent");
+  if (isMcpTool(name)) {
+    if (part) {
+      const mcp = resolveMcpToolDisplay(part);
+      if (mcp) return mcp.action;
+    }
+    if (name === "mcp_list_tools") return t("toolCard.actionMcpList");
+    if (name.endsWith("__hoxi_browser")) return t("toolCard.actionBrowser");
+    if (name.endsWith("__hoxi_ask_question")) return t("toolCard.actionQuestion");
+    if (name.endsWith("__hoxi_run_workflow")) return t("toolCard.actionWorkflow");
+    return t("toolCard.actionMcp");
+  }
   if (isQuestionTool(name)) return t("toolCard.actionQuestion");
   if (isComputerTool(name)) return t("toolCard.actionComputer");
   if (isBrowserTool(name)) return t("toolCard.actionBrowser");
@@ -212,9 +241,6 @@ export function formatToolDisplayName(tool: string, part?: ToolPart): string {
   if (isSpeechGenTool(name)) return t("toolCard.actionSpeech");
   if (name === "hoxi_music") return t("toolCard.actionMusic");
   if (name === "hoxi_sound") return t("toolCard.actionSound");
-  if (name === "call_mcp_tool" || name === "mcp_call_tool" || name === "mcp_list_tools" || name.startsWith("mcp__")) {
-    return t("toolCard.actionMcp");
-  }
   if (isSkillTool(name)) return t("toolCard.actionSkill");
   if (isShellTool(name)) return t("toolCard.actionShell");
   if (isTodoTool(name)) return t("toolCard.actionTodo");

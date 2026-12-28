@@ -148,6 +148,10 @@ func (c *agyEditPayloadCursor) lookupCommandSummary(stepIndex int, rawParams map
 }
 
 func (c *agyEditPayloadCursor) lookupPlannedToolArgs(stepIndex int, toolName string) map[string]interface{} {
+	return c.lookupPlannedToolArgsWithWait(stepIndex, toolName, true)
+}
+
+func (c *agyEditPayloadCursor) lookupPlannedToolArgsWithWait(stepIndex int, toolName string, waitIfMissing bool) map[string]interface{} {
 	if c == nil || stepIndex <= 0 {
 		return nil
 	}
@@ -155,7 +159,7 @@ func (c *agyEditPayloadCursor) lookupPlannedToolArgs(stepIndex int, toolName str
 	if call, ok := c.cmdByStep[stepIndex]; ok && strings.EqualFold(call.Name, toolName) {
 		return call.Args
 	}
-	if c.hasTranscriptFile() {
+	if waitIfMissing && c.hasTranscriptFile() {
 		time.Sleep(30 * time.Millisecond)
 		c.pull()
 		if call, ok := c.cmdByStep[stepIndex]; ok && strings.EqualFold(call.Name, toolName) {
@@ -269,7 +273,9 @@ func (c *agyEditPayloadCursor) pull() {
 				} else if strings.EqualFold(call.Name, "run_command") ||
 					strings.EqualFold(call.Name, "invoke_subagent") ||
 					strings.EqualFold(call.Name, "send_message") ||
-					strings.EqualFold(call.Name, "manage_subagents") {
+					strings.EqualFold(call.Name, "manage_subagents") ||
+					strings.EqualFold(call.Name, "manage_task") ||
+					strings.EqualFold(call.Name, "call_mcp_tool") {
 					call.Args = decodeAgyToolArgs(call.Args)
 					execStep := row.StepIndex + 1 + i
 					c.cmdByStep[execStep] = call
@@ -303,9 +309,34 @@ func mergeAgyEditParams(stdout, planned map[string]interface{}) map[string]inter
 		if s, ok := v.(string); ok && strings.TrimSpace(s) == "" {
 			continue
 		}
+		if m, ok := v.(map[string]interface{}); ok && len(m) == 0 {
+			if prev, hasPrev := merged[k].(map[string]interface{}); hasPrev && len(prev) > 0 {
+				continue
+			}
+		}
 		merged[k] = v
 	}
 	return merged
+}
+
+func agyParamsLackMCPPayload(params map[string]interface{}) bool {
+	if firstString(params["ToolName"], params["toolName"], params["tool_name"], params["tool"]) == "" {
+		return true
+	}
+	args := params["Arguments"]
+	if args == nil {
+		args = params["arguments"]
+	}
+	if args == nil {
+		return true
+	}
+	if m, ok := args.(map[string]interface{}); ok && len(m) == 0 {
+		return true
+	}
+	if s, ok := args.(string); ok && strings.TrimSpace(s) == "" {
+		return true
+	}
+	return false
 }
 
 // agyParamsLackEditPayload reports whether stdout omitted the text of an edit,
@@ -368,6 +399,14 @@ func preserveToolEditInput(next *MessagePart, prev MessagePart) {
 			next.State.Title = prev.State.Title
 		}
 	}
+	if next.Tool == "call_mcp_tool" && prev.Tool == "call_mcp_tool" {
+		if agyParamsLackMCPPayload(next.State.Input) && !agyParamsLackMCPPayload(prev.State.Input) {
+			next.State.Input = mergeAgyEditParams(next.State.Input, prev.State.Input)
+		}
+		if next.State.Title == "" && prev.State.Title != "" {
+			next.State.Title = prev.State.Title
+		}
+	}
 	if next.Tool == "question" && prev.Tool == "question" {
 		if !hasQuestionsInput(next.State.Input) && hasQuestionsInput(prev.State.Input) {
 			next.State.Input = mergeAgyEditParams(next.State.Input, prev.State.Input)
@@ -423,6 +462,12 @@ func partNeedsAgyEditHydration(part MessagePart) bool {
 	if part.Tool == "bash" {
 		return firstString(part.State.Input["toolSummary"], part.State.Input["toolAction"], part.State.Input["description"]) == ""
 	}
+	if part.Tool == "call_mcp_tool" {
+		if firstString(part.State.Input["ToolName"], part.State.Input["toolName"], part.State.Input["tool_name"], part.State.Input["tool"]) == "" {
+			return true
+		}
+		return strings.TrimSpace(part.State.Title) == "" && agyParamsLackMCPPayload(part.State.Input)
+	}
 	if part.Tool == "question" {
 		return !hasQuestionsInput(part.State.Input)
 	}
@@ -452,7 +497,7 @@ func loadAgyTranscriptEditsByStep(conversationID string) map[int]agyToolCall {
 					continue
 				}
 				for i, call := range row.ToolCalls {
-					if agyEditPayloadNames[call.Name] || strings.EqualFold(call.Name, "run_command") || isQuestionToolName(call.Name) {
+					if agyEditPayloadNames[call.Name] || strings.EqualFold(call.Name, "run_command") || strings.EqualFold(call.Name, "call_mcp_tool") || isQuestionToolName(call.Name) {
 						call.Args = decodeAgyToolArgs(call.Args)
 						byStep[row.StepIndex+1+i] = call
 					}
@@ -504,6 +549,20 @@ func hydrateAgyTranscriptEditParts(externalID string, turns []MessageTurn) bool 
 					if !reflect.DeepEqual(part.State.Input, cleanInput) || (part.State.Title == "" && title != "") {
 						part.State.Input = cleanInput
 						if part.State.Title == "" || part.State.Title == "run_command" {
+							part.State.Title = title
+						}
+						changed = true
+					}
+				}
+				continue
+			}
+			if part.Tool == "call_mcp_tool" {
+				if call, found := byStep[stepIdx]; found && strings.EqualFold(call.Name, "call_mcp_tool") && partNeedsAgyEditHydration(*part) {
+					merged := mergeAgyEditParams(part.State.Input, call.Args)
+					_, title, cleanInput := normalizeRunnerTool(call.Name, merged)
+					if !reflect.DeepEqual(part.State.Input, cleanInput) || (part.State.Title == "" && title != "") {
+						part.State.Input = cleanInput
+						if part.State.Title == "" || strings.EqualFold(part.State.Title, "call_mcp_tool") {
 							part.State.Title = title
 						}
 						changed = true

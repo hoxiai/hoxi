@@ -60,6 +60,7 @@ export const toolCard = {
   actionData: "Data API",
   openBrowser: "Open browser preview",
   actionMcp: "MCP tool",
+  actionMcpList: "List MCP tools",
   actionSkill: "Read skill",
   skillReadPending: "Waiting to read skill",
   skillReading: "Reading skill",

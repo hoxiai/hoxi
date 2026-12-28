@@ -33,11 +33,12 @@ import {
   ActionIconButton,
   extractCommand, extractDescription, extractExitCode,
   extractShellOutput, extractTargetFile, formatToolDisplayName,
-  InlineDiagnosticsDisplay, isAgentReportTool, isBrowserTool, isComputerTool, isEditingTool, isQuestionTool, isReadTool, isShellTool, isShellAwaitingFirstOutput,
+  InlineDiagnosticsDisplay, isAgentReportTool, isBrowserTool, isComputerTool, isEditingTool, isMcpTool, isQuestionTool, isReadTool, isShellTool, isShellAwaitingFirstOutput,
   isTaskTool, isTodoTool, kiloToolIconName, processCarriageReturns, resolveToolMediaAttachments,
   ToolCardExpandedBody, type ToolPart,
 } from "./tool-card-helpers";
 import { resolveAgentReportView } from "./agent-report-display";
+import { resolveMcpToolDisplay } from "./mcp-tool-display";
 import { parseReadOutputStats } from "./read-tool-display";
 import { LoadedContextFilesDrawer } from "./ReadToolBody";
 import { FileTargetHeader, SkillReadRow } from "./tool-card-headers";
@@ -186,6 +187,9 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
   // A task's description often restates the session title; shorten or replace it.
   const headerDescription = createMemo(() => {
     const desc = description();
+    if (isMcpTool(props.part.tool)) {
+      return { label: desc, full: resolveMcpToolDisplay(props.part)?.full || desc };
+    }
     if (!isTask() || !desc) return { label: desc, full: desc };
     return resolveSubagentTitle(props.part.sessionID, childSessionID(), desc);
   });
@@ -534,7 +538,7 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
               )}
             </Show>
 
-            <Show when={isBrowserTool(props.part.tool)}>
+            <Show when={isBrowserTool(props.part.tool, props.part)}>
               <ActionIconButton
                 variant="accent"
                 label={t("toolCard.openBrowser")}
@@ -706,10 +710,10 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
         </div>
 
         <ToolMissingMediaCard part={props.part} />
-        <Show when={isBrowserTool(props.part.tool) && props.part.state.status === "error" && isBrowserEngineMissing(props.part.state.error)}>
+        <Show when={isBrowserTool(props.part.tool, props.part) && props.part.state.status === "error" && isBrowserEngineMissing(props.part.state.error)}>
           <BrowserEnginePicker recovery />
         </Show>
-        <Show when={isBrowserTool(props.part.tool) && props.part.state.status === "error" && browserKeychainHint(props.part.state.error)}>
+        <Show when={isBrowserTool(props.part.tool, props.part) && props.part.state.status === "error" && browserKeychainHint(props.part.state.error)}>
           {hint => <p role="alert" class="my-1 rounded-lg border border-[var(--border-subtle)] p-2.5 text-xs leading-relaxed text-[var(--text-secondary)]">{hint()}</p>}
         </Show>
 

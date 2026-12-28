@@ -13,6 +13,7 @@ import ReadToolBody, { ToolMediaAttachmentsStrip } from "./ReadToolBody";
 import ShellOutputView from "./ShellOutputView";
 import ToolOutputView, { ToolErrorBlock } from "./ToolOutputView";
 import { resolveAgentReportView } from "./agent-report-display";
+import { formatBrowserActionSummary, resolveMcpToolDisplay } from "./mcp-tool-display";
 import { sanitizeDisplayToolInput } from "./read-tool-display";
 import { resolveToolRichView } from "./rich-view-spec";
 import { t } from "../../i18n";
@@ -26,6 +27,7 @@ import {
   isGeneratedAudioTool,
   isVideoGenTool,
   isImageGenTool,
+  isMcpTool,
   isQuestionTool,
   isReadTool,
   isSearchOrListTool,
@@ -105,6 +107,7 @@ export {
   isBrowserTool,
   isComputerTool,
   isEditingTool,
+  isMcpTool,
   isQuestionTool,
   isReadTool,
   isSearchOrListTool,
@@ -156,6 +159,7 @@ function extractRawField(raw: string, key: string): string | undefined {
 const RAW_KEYS = [
   "filePath", "file_path", "path", "file", "TargetFile", "targetFile", "target_file", "command", "cmd",
   "description", "toolSummary", "toolAction", "pattern", "include", "url", "subagent_type", "patchText", "patch", "diff", "name", "action", "procId", "key", "text",
+  "server", "tool", "ServerName", "ToolName", "serverName", "toolName", "server_name", "tool_name",
 ] as const;
 
 export function resolveToolInput(part: ToolPart): Record<string, any> {
@@ -187,7 +191,7 @@ export function stripLegacyPatchStatus(raw: string): string {
 
 export function extractTargetFile(part: ToolPart): string | null {
   const toolLower = (part.tool || "").toLowerCase();
-  if (toolLower === "glob" || toolLower === "grep") return null;
+  if (toolLower === "glob" || toolLower === "grep" || isMcpTool(toolLower)) return null;
   const input = resolveToolInput(part);
   const metaFiles = part.state.status !== "pending" ? part.state.metadata?.files : undefined;
   const firstMeta = Array.isArray(metaFiles) ? metaFiles[0] : undefined;
@@ -322,30 +326,13 @@ export function extractDescription(part: ToolPart): string {
     }
     if (action) return action;
   }
-  if (isBrowserTool(part.tool)) {
-    const action = typeof input.action === "string" ? input.action.trim() : "";
-    const sel = typeof input.selector === "string" && input.selector.trim()
-      ? input.selector.trim()
-      : typeof input.x === "number" && typeof input.y === "number"
-        ? `(${Math.round(input.x)}, ${Math.round(input.y)})`
-        : "";
-    if ((action === "navigate" || action === "tab_new") && typeof input.url === "string" && input.url.trim()) {
-      return `${action} ${input.url.trim()}`;
-    }
-    if (action === "click" || action === "hover") return sel ? `${action} ${sel}` : action;
-    if (action === "type" || action === "select") {
-      const txt = typeof input.text === "string" ? (input.text.length > 28 ? `${input.text.slice(0, 28)}…` : input.text) : "";
-      const keySuf = action === "type" && typeof input.key === "string" && input.key.trim() ? ` + ${input.key.trim()}` : "";
-      return `${action}${sel ? ` ${sel}` : ""}${txt ? ` "${txt}"` : ""}${keySuf}`;
-    }
-    if (action === "wait") {
-      const ms = typeof input.timeoutMs === "number" ? ` (${input.timeoutMs}ms)` : "";
-      return `wait${sel ? ` ${sel}` : ""}${ms}`;
-    }
-    if (action === "key" && typeof input.key === "string") return `key ${input.key}`;
-    if (action === "scroll") return `scroll Δ(${input.deltaX ?? 0}, ${input.deltaY ?? 0})`;
-    if (action === "tab_select" && typeof input.tabID === "string") return `tab_select ${input.tabID}`;
-    if (action) return action;
+  if (isMcpTool(part.tool)) {
+    const mcp = resolveMcpToolDisplay(part, input);
+    if (mcp?.label) return mcp.label;
+  }
+  if (isBrowserTool(part.tool, part)) {
+    const summary = formatBrowserActionSummary(input);
+    if (summary) return summary;
   }
   const toolLower = (part.tool || "").toLowerCase();
   if (toolLower === "hoxi_code_index" || toolLower === "code_search" || toolLower === "symbol_inspect" || toolLower === "impact_analysis") {

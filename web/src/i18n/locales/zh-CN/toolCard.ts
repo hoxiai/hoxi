@@ -61,6 +61,7 @@ export const toolCard: ToolCardI18n = {
   actionData: "数据接口",
   openBrowser: "打开浏览器预览",
   actionMcp: "MCP 工具",
+  actionMcpList: "查询 MCP 工具",
   actionSkill: "读取技能",
   skillReadPending: "等待读取技能",
   skillReading: "正在读取技能",

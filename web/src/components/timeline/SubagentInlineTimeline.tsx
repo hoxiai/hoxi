@@ -49,7 +49,7 @@ export function resolveSubagentCurrentStepLabel(
   const cmd = extractCommand(activeTool);
   const desc = extractDescription(activeTool);
   const detail = file ? getFilename(file) : cmd ? `$ ${cmd}` : desc;
-  const toolLabel = formatToolDisplayName(activeTool.tool);
+  const toolLabel = formatToolDisplayName(activeTool.tool, activeTool);
   return detail ? `${toolLabel} ${detail}` : toolLabel;
 }
 
@@ -206,7 +206,7 @@ export default function SubagentInlineTimeline(props: {
                           name={
                             toolPart.state.status === "error" || interrupted()
                               ? "circle-ban-sign"
-                              : kiloToolIconName(toolPart.tool)
+                              : kiloToolIconName(toolPart.tool, toolPart)
                           }
                           size="small"
                           class={
@@ -224,14 +224,14 @@ export default function SubagentInlineTimeline(props: {
                           <Icon name="circle-check" size="small" />
                         </span>
                         <span class="[grid-area:1/1] inline-flex items-center text-[var(--text-secondary)] opacity-0 transition-opacity duration-150 group-hover/substep:opacity-100">
-                          <Icon name={kiloToolIconName(toolPart.tool)} size="small" />
+                          <Icon name={kiloToolIconName(toolPart.tool, toolPart)} size="small" />
                         </span>
                       </span>
                     </Show>
                   </Show>
 
                   <span class="font-medium text-[12px] text-[var(--text-secondary)] shrink-0 max-w-[65%] truncate" title={shellStep()?.action}>
-                    {shellStep()?.action ?? formatToolDisplayName(toolPart.tool)}
+                    {shellStep()?.action ?? formatToolDisplayName(toolPart.tool, toolPart)}
                   </span>
 
                   <Show
