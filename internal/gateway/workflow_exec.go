@@ -104,7 +104,7 @@ def _make_call_tool(_wf_url, _wf_token):
         )
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
-            with opener.open(req, timeout=180) as resp:
+            with opener.open(req) as resp:
                 body = resp.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", errors="replace")
@@ -673,6 +673,11 @@ func (g *Gateway) executeWorkflowMCPTool(
 	}
 	defer ln.Close()
 
+	runCtx, cancelRun := context.WithCancel(r.Context())
+	defer cancelRun()
+	execBudget := newWorkflowExecBudget(time.Duration(timeoutSec)*time.Second, cancelRun)
+	defer execBudget.Stop()
+
 	var (
 		auditMu       sync.Mutex
 		audits        []workflowCallAudit
@@ -780,6 +785,7 @@ func (g *Gateway) executeWorkflowMCPTool(
 				// Re-check policy in case a prior serialized caller acquired an "always" grant.
 				recheck := g.runner.EvaluateWorkflowToolCall(grant.sessionID, grant.mode, entry.Meta, callReq.Arguments)
 				if !recheck.Allowed {
+					execBudget.Pause()
 					ok, _, reason := g.runner.RequestWorkflowToolApproval(
 						cbReq.Context(),
 						grant.sessionID,
@@ -789,6 +795,7 @@ func (g *Gateway) executeWorkflowMCPTool(
 						entry.Meta,
 						callReq.Arguments,
 					)
+					execBudget.Resume()
 					if ok {
 						auditMu.Lock()
 						approvedInRun[runKey] = true
@@ -848,9 +855,6 @@ func (g *Gateway) executeWorkflowMCPTool(
 		shutCancel()
 	}()
 
-	runCtx, cancel := context.WithTimeout(r.Context(), time.Duration(timeoutSec)*time.Second)
-	defer cancel()
-
 	workspaces := []string{grant.directory}
 	if g.runner != nil {
 		if roots := g.runner.SessionReadRoots(grant.sessionID); len(roots) > 0 {
@@ -905,7 +909,9 @@ func (g *Gateway) executeWorkflowMCPTool(
 	cmd.Stdout = &boundedBuffer{buf: &stdout, limit: workflowMaxOutputBytes}
 	cmd.Stderr = &boundedBuffer{buf: &stderr, limit: workflowMaxOutputBytes}
 
+	execBudget.Start()
 	runErr := cmd.Run()
+	execBudget.Stop()
 
 	auditMu.Lock()
 	auditCopy := append([]workflowCallAudit(nil), audits...)
@@ -925,19 +931,152 @@ func (g *Gateway) executeWorkflowMCPTool(
 		}
 	}
 
-	errMsg := strings.TrimSpace(stderr.String())
-	if errMsg == "" && runErr != nil {
-		errMsg = runErr.Error()
+	stderrText := strings.TrimSpace(stderr.String())
+	var partialLogs []string
+	if stderrText != "" {
+		for _, line := range strings.Split(stderrText, "\n") {
+			if trimmed := strings.TrimSpace(line); trimmed != "" {
+				partialLogs = append(partialLogs, trimmed)
+			}
+		}
 	}
-	if errMsg == "" {
+	errMsg := ""
+	if execBudget.TimedOut() {
+		errMsg = fmt.Sprintf("workflow execution timed out after %ds (excluding approval wait)", timeoutSec)
+	} else if stderrText != "" {
+		errMsg = stderrText
+	} else if runErr != nil {
+		errMsg = runErr.Error()
+	} else {
 		errMsg = "workflow exited without structured output"
 	}
-	return workflowMCPTextResult(map[string]any{
+	payload := map[string]any{
 		"ok":        false,
 		"error":     errMsg,
 		"stdout":    strings.TrimSpace(rawOut),
 		"toolCalls": auditCopy,
-	}, true), nil
+	}
+	if len(partialLogs) > 0 {
+		payload["logs"] = partialLogs
+	}
+	return workflowMCPTextResult(payload, true), nil
+}
+
+type workflowExecBudget struct {
+	mu          sync.Mutex
+	limit       time.Duration
+	remaining   time.Duration
+	started     bool
+	activeSince time.Time
+	pausedCount int
+	stopped     bool
+	expired     bool
+	timer       *time.Timer
+	onExpire    func()
+}
+
+func newWorkflowExecBudget(limit time.Duration, onExpire func()) *workflowExecBudget {
+	return &workflowExecBudget{
+		limit:     limit,
+		remaining: limit,
+		onExpire:  onExpire,
+	}
+}
+
+func (b *workflowExecBudget) Start() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.started || b.stopped {
+		return
+	}
+	b.started = true
+	if b.remaining <= 0 {
+		b.expireLocked()
+		return
+	}
+	if b.pausedCount == 0 {
+		b.activeSince = time.Now()
+		b.timer = time.AfterFunc(b.remaining, b.onTimer)
+	}
+}
+
+func (b *workflowExecBudget) Pause() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.stopped {
+		return
+	}
+	b.pausedCount++
+	if b.pausedCount == 1 && b.started {
+		if b.timer != nil {
+			b.timer.Stop()
+			b.timer = nil
+		}
+		if elapsed := time.Since(b.activeSince); elapsed > 0 {
+			b.remaining -= elapsed
+			if b.remaining < 0 {
+				b.remaining = 0
+			}
+		}
+	}
+}
+
+func (b *workflowExecBudget) Resume() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.stopped || b.pausedCount == 0 {
+		return
+	}
+	b.pausedCount--
+	if b.pausedCount == 0 && b.started {
+		if b.remaining <= 0 {
+			b.expireLocked()
+			return
+		}
+		b.activeSince = time.Now()
+		b.timer = time.AfterFunc(b.remaining, b.onTimer)
+	}
+}
+
+func (b *workflowExecBudget) Stop() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.stopped = true
+	if b.timer != nil {
+		b.timer.Stop()
+		b.timer = nil
+	}
+}
+
+func (b *workflowExecBudget) TimedOut() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.expired
+}
+
+func (b *workflowExecBudget) onTimer() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.stopped || b.pausedCount > 0 {
+		return
+	}
+	b.expireLocked()
+}
+
+func (b *workflowExecBudget) expireLocked() {
+	if b.stopped {
+		return
+	}
+	b.stopped = true
+	b.expired = true
+	b.remaining = 0
+	if b.timer != nil {
+		b.timer.Stop()
+		b.timer = nil
+	}
+	if b.onExpire != nil {
+		go b.onExpire()
+	}
 }
 
 func workflowMCPTextResult(payload map[string]any, failed bool) map[string]any {
