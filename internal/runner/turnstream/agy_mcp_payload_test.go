@@ -20,9 +20,9 @@ func TestNormalizeRunnerToolMCPFallbackTitles(t *testing.T) {
 		{
 			name:     "agy call_mcp_tool",
 			rawName:  "call_mcp_tool",
-			params:   map[string]interface{}{"ServerName": "shopark-mcp", "ToolName": "shopark_product_save_draft"},
+			params:   map[string]interface{}{"ServerName": "store-mcp", "ToolName": "store_product_save_draft"},
 			wantTool: "call_mcp_tool",
-			wantTit:  "shopark-mcp:shopark_product_save_draft",
+			wantTit:  "store-mcp:store_product_save_draft",
 		},
 		{
 			name:     "claude mcp prefixed tool",
@@ -41,9 +41,9 @@ func TestNormalizeRunnerToolMCPFallbackTitles(t *testing.T) {
 		{
 			name:     "native mcp_list_tools with server",
 			rawName:  "mcp_list_tools",
-			params:   map[string]interface{}{"server": "shopark-mcp"},
+			params:   map[string]interface{}{"server": "store-mcp"},
 			wantTool: "mcp_list_tools",
-			wantTit:  "shopark-mcp",
+			wantTit:  "store-mcp",
 		},
 	}
 
@@ -68,7 +68,7 @@ func TestAgyCallMCPToolTranscriptBackfillAndHydration(t *testing.T) {
 	}
 	rows := strings.Join([]string{
 		`{"step_index":0,"type":"USER_INPUT","content":"Upload product photo"}`,
-		`{"step_index":1,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"\"work-local-shopark\"","ToolName":"\"shopark_local_media_upload\"","Arguments":"{\"localPath\":\"/tmp/hero-01.jpg\"}"}}]}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"\"work-local-store\"","ToolName":"\"store_local_media_upload\"","Arguments":"{\"localPath\":\"/tmp/hero-01.jpg\"}"}}]}`,
 	}, "\n") + "\n"
 	if err := os.WriteFile(filepath.Join(logDir, "transcript.jsonl"), []byte(rows), 0o600); err != nil {
 		t.Fatal(err)
@@ -84,10 +84,10 @@ func TestAgyCallMCPToolTranscriptBackfillAndHydration(t *testing.T) {
 	if !ok || livePart.State == nil {
 		t.Fatalf("missing live call_mcp_tool part")
 	}
-	if livePart.State.Title != "work-local-shopark:shopark_local_media_upload" {
-		t.Fatalf("live Title = %q, want work-local-shopark:shopark_local_media_upload", livePart.State.Title)
+	if livePart.State.Title != "work-local-store:store_local_media_upload" {
+		t.Fatalf("live Title = %q, want work-local-store:store_local_media_upload", livePart.State.Title)
 	}
-	if livePart.State.Input["ToolName"] != "shopark_local_media_upload" {
+	if livePart.State.Input["ToolName"] != "store_local_media_upload" {
 		t.Fatalf("live Input missing ToolName: %+v", livePart.State.Input)
 	}
 	argsMap, ok := livePart.State.Input["Arguments"].(map[string]interface{})
@@ -117,7 +117,7 @@ func TestAgyCallMCPToolTranscriptBackfillAndHydration(t *testing.T) {
 		t.Fatal("expected hydrateAgyTranscriptEditParts to hydrate call_mcp_tool part")
 	}
 	hydrated := turns[0].Parts[0]
-	if hydrated.State.Title != "work-local-shopark:shopark_local_media_upload" || hydrated.State.Input["ServerName"] != "work-local-shopark" {
+	if hydrated.State.Title != "work-local-store:store_local_media_upload" || hydrated.State.Input["ServerName"] != "work-local-store" {
 		t.Fatalf("unexpected hydrated part: title=%q input=%+v", hydrated.State.Title, hydrated.State.Input)
 	}
 	// Second pass must be a no-op once hydrated.

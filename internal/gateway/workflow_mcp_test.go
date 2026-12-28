@@ -635,14 +635,14 @@ func TestWorkflowBatchUpdateApprovalOnceAndHardDenyInvariant(t *testing.T) {
 				"id":      rpc.ID,
 				"result": map[string]any{
 					"tools": []map[string]any{
-						{"name": "shopark_product_update", "description": "Update product fields"},
-						{"name": "shopark_product_publish", "description": "Publish product live"},
+						{"name": "store_product_update", "description": "Update product fields"},
+						{"name": "store_product_publish", "description": "Publish product live"},
 					},
 				},
 			})
 		case "tools/call":
 			switch rpc.Params.Name {
-			case "shopark_product_update":
+			case "store_product_update":
 				n := updateCalls.Add(1)
 				raw, _ := json.Marshal(map[string]any{"updated": int(n), "name": rpc.Params.Arguments["name"]})
 				_ = json.NewEncoder(w).Encode(map[string]any{
@@ -653,7 +653,7 @@ func TestWorkflowBatchUpdateApprovalOnceAndHardDenyInvariant(t *testing.T) {
 						"content": []map[string]any{{"type": "text", "text": string(raw)}},
 					},
 				})
-			case "shopark_product_publish":
+			case "store_product_publish":
 				publishCalls.Add(1)
 				w.WriteHeader(http.StatusInternalServerError)
 			}
@@ -680,7 +680,7 @@ func TestWorkflowBatchUpdateApprovalOnceAndHardDenyInvariant(t *testing.T) {
 	g.mux.HandleFunc(workflowMCPPath, g.handleWorkflowMCP)
 	g.SetConfiguredMCPResolver(func(string) map[string]any {
 		return map[string]any{
-			"shopark-mcp": map[string]any{"type": "remote", "url": remoteMCP.URL, "enabled": true},
+			"store-mcp": map[string]any{"type": "remote", "url": remoteMCP.URL, "enabled": true},
 		}
 	})
 
@@ -688,7 +688,7 @@ func TestWorkflowBatchUpdateApprovalOnceAndHardDenyInvariant(t *testing.T) {
 	defer cleanup()
 	authHdr := entry["headers"].(map[string]string)["Authorization"]
 
-	// 1. tools/list lists shopark_product_update as approval-gated and never lists publish.
+	// 1. tools/list lists store_product_update as approval-gated and never lists publish.
 	listReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5494"+workflowMCPPath, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`))
 	listReq.Host = "127.0.0.1:5494"
 	listReq.RemoteAddr = "127.0.0.1:12345"
@@ -696,11 +696,11 @@ func TestWorkflowBatchUpdateApprovalOnceAndHardDenyInvariant(t *testing.T) {
 	listReq.Header.Set("Authorization", authHdr)
 	listW := httptest.NewRecorder()
 	g.mux.ServeHTTP(listW, listReq)
-	if !strings.Contains(listW.Body.String(), "shopark_product_update") || strings.Contains(listW.Body.String(), "shopark_product_publish") {
+	if !strings.Contains(listW.Body.String(), "store_product_update") || strings.Contains(listW.Body.String(), "store_product_publish") {
 		t.Fatalf("unexpected tools/list description: %s", listW.Body.String())
 	}
 
-	// 2. Approve "once" on the first shopark_product_update call; all 3 batch updates in
+	// 2. Approve "once" on the first store_product_update call; all 3 batch updates in
 	//    the same workflow run proceed with only ONE approval prompt, while publish stays hard-denied.
 	events, unsub := runnerSvc.Subscribe(rec.ID)
 	defer unsub()
@@ -735,10 +735,10 @@ func TestWorkflowBatchUpdateApprovalOnceAndHardDenyInvariant(t *testing.T) {
 	script := `
 out = []
 for i in range(3):
-    out.append(call_tool("shopark_product_update", id=i, name=f"prod-{i}"))
+    out.append(call_tool("store_product_update", id=i, name=f"prod-{i}"))
 pub_denied = False
 try:
-    call_tool("shopark_product_publish", id=1)
+    call_tool("store_product_publish", id=1)
 except ToolError as e:
     pub_denied = bool(e.denied)
 result = {"count": len(out), "pubDenied": pub_denied}

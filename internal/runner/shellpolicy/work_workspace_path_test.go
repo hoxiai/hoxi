@@ -10,8 +10,8 @@ func TestWorkAppDefaultWorkspaceMinimalExemptionAndSecurity(t *testing.T) {
 	hoxiHome := filepath.Join(t.TempDir(), ".hoxi")
 	t.Setenv("HOXI_HOME", hoxiHome)
 
-	wsRoot := filepath.Join(hoxiHome, "workspaces", "default", "shopark", "10")
-	otherWSRoot := filepath.Join(hoxiHome, "workspaces", "default", "shopark", "11")
+	wsRoot := filepath.Join(hoxiHome, "workspaces", "default", "demo-app", "10")
+	otherWSRoot := filepath.Join(hoxiHome, "workspaces", "default", "demo-app", "11")
 	if err := os.MkdirAll(filepath.Join(wsRoot, "inputs"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -73,12 +73,12 @@ func TestWorkAppDefaultWorkspaceMinimalExemptionAndSecurity(t *testing.T) {
 		goodImg,
 		goodTmp,
 		goodAtt,
-		"~/.hoxi/workspaces/default/shopark/10/inputs/a.png",
-		"/Users/alice/.hoxi/workspaces/default/shopark/10/inputs/a.png",
-		"/Users/alice/.hoxi/workspaces/default/shopark/~53746f726541/inputs/a.png",
-		"/Users/alice/.hoxi/workspaces/default/shopark/10/.hoxi/tmp/run.log",
-		"/Users/alice/.hoxi/workspaces/default/shopark/10/.hoxi/attachments/a.png",
-		`C:\Users\alice\.hoxi\workspaces\default\shopark\10\inputs\a.png`,
+		"~/.hoxi/workspaces/default/demo-app/10/inputs/a.png",
+		"/Users/alice/.hoxi/workspaces/default/demo-app/10/inputs/a.png",
+		"/Users/alice/.hoxi/workspaces/default/demo-app/~53746f726541/inputs/a.png",
+		"/Users/alice/.hoxi/workspaces/default/demo-app/10/.hoxi/tmp/run.log",
+		"/Users/alice/.hoxi/workspaces/default/demo-app/10/.hoxi/attachments/a.png",
+		`C:\Users\alice\.hoxi\workspaces\default\demo-app\10\inputs\a.png`,
 	}
 	for _, p := range allowedPaths {
 		if isGlobalHoxiHomePath(p) {
@@ -117,16 +117,16 @@ func TestWorkAppDefaultWorkspaceMinimalExemptionAndSecurity(t *testing.T) {
 		"~/.hoxi/workspaces",
 		"~/.hoxi/workspaces/",
 		"~/.hoxi/workspaces/default",
-		"~/.hoxi/workspaces/default/shopark",
+		"~/.hoxi/workspaces/default/demo-app",
 		"~/.hoxi/workspaces/../auth.json",
-		"~/.hoxi/workspaces/default/shopark/10/../11/a.png",
-		"~/.hoxi/workspaces/default/shopark/10/inputs/../../auth.json",
-		"~/.hoxi/workspaces/default/shopark/10/.hoxi/models.json",
-		"~/.hoxi/workspaces/default/shopark/10/.hoxi/hooks/pre.sh",
-		"~/.hoxi/workspaces/default/shopark/10/.env",
-		"~/.hoxi/workspaces/default/shopark/10/.env.production",
-		"~/.hoxi/workspaces/default/shopark/10/server.key",
-		"~/.hoxi/workspaces/default/shopark/10/cert.pem",
+		"~/.hoxi/workspaces/default/demo-app/10/../11/a.png",
+		"~/.hoxi/workspaces/default/demo-app/10/inputs/../../auth.json",
+		"~/.hoxi/workspaces/default/demo-app/10/.hoxi/models.json",
+		"~/.hoxi/workspaces/default/demo-app/10/.hoxi/hooks/pre.sh",
+		"~/.hoxi/workspaces/default/demo-app/10/.env",
+		"~/.hoxi/workspaces/default/demo-app/10/.env.production",
+		"~/.hoxi/workspaces/default/demo-app/10/server.key",
+		"~/.hoxi/workspaces/default/demo-app/10/cert.pem",
 		"~/.hoxi/work/credentials.json",
 		"~/.hoxi/auth.json",
 		"~/.hoxi/models.json",
@@ -135,7 +135,7 @@ func TestWorkAppDefaultWorkspaceMinimalExemptionAndSecurity(t *testing.T) {
 		"~/.hoxi/browser-profile/Cookies",
 		"~/.hoxi/apple-signing/AuthKey.p8",
 		"~/.hoxi/approval-policy.json",
-		"/root/.hoxi/workspaces/default/shopark/10/inputs/a.png",
+		"/root/.hoxi/workspaces/default/demo-app/10/inputs/a.png",
 	}
 	for _, p := range mustBlockAll {
 		if !IsSecretFilePath(p) && !IsSensitiveExternalPath(p) && !IsProtectedRelPath(p) {
@@ -152,9 +152,9 @@ func TestWorkAppDefaultWorkspaceMinimalExemptionAndSecurity(t *testing.T) {
 	// .git and hoxi.json inside the workspace remain protected for edits/writes.
 	for _, p := range []string{
 		wsGitCfg,
-		"~/.hoxi/workspaces/default/shopark/10/.git/config",
-		"~/.hoxi/workspaces/default/shopark/10/hoxi.json",
-		"~/.hoxi/workspaces/default/shopark/10/.vscode/settings.json",
+		"~/.hoxi/workspaces/default/demo-app/10/.git/config",
+		"~/.hoxi/workspaces/default/demo-app/10/hoxi.json",
+		"~/.hoxi/workspaces/default/demo-app/10/.vscode/settings.json",
 	} {
 		if !IsProtectedRelPath(p) {
 			t.Errorf("expected IsProtectedRelPath(%q) = true", p)
@@ -215,7 +215,7 @@ func TestWorkAppWorkspaceTildeHomeAndSymlinkDotDotBlocked(t *testing.T) {
 	t.Setenv("HOME", fakeHome)
 	t.Setenv("HOXI_HOME", hoxiHome)
 
-	wsRoot := filepath.Join(hoxiHome, "workspaces", "default", "shopark", "10")
+	wsRoot := filepath.Join(hoxiHome, "workspaces", "default", "demo-app", "10")
 	if err := os.MkdirAll(filepath.Join(wsRoot, "inputs"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -243,9 +243,9 @@ func TestWorkAppWorkspaceTildeHomeAndSymlinkDotDotBlocked(t *testing.T) {
 
 	// Legitimate tilde and $HOME paths stay allowed.
 	for _, allowed := range []string{
-		"~/.hoxi/workspaces/default/shopark/10/inputs/ok.png",
-		"$HOME/.hoxi/workspaces/default/shopark/10/inputs/ok.png",
-		"${HOME}/.hoxi/workspaces/default/shopark/10/inputs/ok.png",
+		"~/.hoxi/workspaces/default/demo-app/10/inputs/ok.png",
+		"$HOME/.hoxi/workspaces/default/demo-app/10/inputs/ok.png",
+		"${HOME}/.hoxi/workspaces/default/demo-app/10/inputs/ok.png",
 	} {
 		if isGlobalHoxiHomePath(allowed) || IsSensitiveExternalPath(allowed) || IsSensitiveExternalReadPath(allowed) || IsSecretFilePath(allowed) {
 			t.Errorf("legitimate workspace path %q should be allowed", allowed)
@@ -254,12 +254,12 @@ func TestWorkAppWorkspaceTildeHomeAndSymlinkDotDotBlocked(t *testing.T) {
 
 	// Symlink escape via ~/, $HOME/, ${HOME}/ and symlink_dir/../auth.json must ALL be blocked!
 	for _, bypass := range []string{
-		"~/.hoxi/workspaces/default/shopark/10/inputs/escape-auth.png",
-		"$HOME/.hoxi/workspaces/default/shopark/10/inputs/escape-auth.png",
-		"${HOME}/.hoxi/workspaces/default/shopark/10/inputs/escape-auth.png",
+		"~/.hoxi/workspaces/default/demo-app/10/inputs/escape-auth.png",
+		"$HOME/.hoxi/workspaces/default/demo-app/10/inputs/escape-auth.png",
+		"${HOME}/.hoxi/workspaces/default/demo-app/10/inputs/escape-auth.png",
 		filepath.Join(wsRoot, "link") + "/../auth.json",
-		"~/.hoxi/workspaces/default/shopark/10/link/../auth.json",
-		"$HOME/.hoxi/workspaces/default/shopark/10/link/../auth.json",
+		"~/.hoxi/workspaces/default/demo-app/10/link/../auth.json",
+		"$HOME/.hoxi/workspaces/default/demo-app/10/link/../auth.json",
 		filepath.Join(wsRoot, "inputs") + "/../inputs/ok.png",
 	} {
 		if !isGlobalHoxiHomePath(bypass) {

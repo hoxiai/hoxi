@@ -24,11 +24,11 @@ func TestEvaluateWorkflowToolCallCrossRuntimeSessionGrantAndHardDenies(t *testin
 		t.Fatalf("CreateSession: %v", err)
 	}
 
-	updateMeta := WorkflowToolMetadata{Server: "shopark-mcp", Name: "shopark_product_update"}
-	publishMeta := WorkflowToolMetadata{Server: "shopark-mcp", Name: "shopark_product_publish"}
-	deleteMeta := WorkflowToolMetadata{Server: "shopark-mcp", Name: "shopark_product_delete"}
-	billingMeta := WorkflowToolMetadata{Server: "shopark-mcp", Name: "shopark_billing_charge"}
-	destructiveMeta := WorkflowToolMetadata{Server: "shopark-mcp", Name: "shopark_custom_op", DestructiveHint: true}
+	updateMeta := WorkflowToolMetadata{Server: "store-mcp", Name: "store_product_update"}
+	publishMeta := WorkflowToolMetadata{Server: "store-mcp", Name: "store_product_publish"}
+	deleteMeta := WorkflowToolMetadata{Server: "store-mcp", Name: "store_product_delete"}
+	billingMeta := WorkflowToolMetadata{Server: "store-mcp", Name: "store_billing_charge"}
+	destructiveMeta := WorkflowToolMetadata{Server: "store-mcp", Name: "store_custom_op", DestructiveHint: true}
 
 	// 1. Before any grant: non-destructive update requires explicit Hoxi approval,
 	//    while publish/delete/billing/destructiveHint are hard-denied (RequiresApproval=false).
@@ -59,7 +59,7 @@ func TestEvaluateWorkflowToolCallCrossRuntimeSessionGrantAndHardDenies(t *testin
 
 	// 3. Cross-runtime MCP server session grant (e.g. Antigravity call_mcp_tool "Always allow")
 	//    authorizes non-destructive update tools on that server, while publish/delete stay hard-denied!
-	svc.gate.addToolAlways(info.ID, "tool:call_mcp_tool:server:shopark-mcp", "call_mcp_tool", "call_mcp_tool (shopark-mcp)", "desktop")
+	svc.gate.addToolAlways(info.ID, "tool:call_mcp_tool:server:store-mcp", "call_mcp_tool", "call_mcp_tool (store-mcp)", "desktop")
 	dg := svc.EvaluateWorkflowToolCall(info.ID, "build", updateMeta, map[string]any{"id": 99})
 	if !dg.Allowed || dg.Classification != "session-authorized" {
 		t.Fatalf("expected session-authorized after MCP server grant, got %+v", dg)
@@ -73,16 +73,16 @@ func TestEvaluateWorkflowToolCallCrossRuntimeSessionGrantAndHardDenies(t *testin
 
 	// 4. Expanded hard-deny verbs stay blocked even after server-wide grant.
 	for _, name := range []string{
-		"shopark_order_cancel",
-		"shopark_order_fulfill",
-		"shopark_product_status_set",
-		"shopark_product_status_batch_set",
-		"shopark_webhook_save",
-		"shopark_api_key_create",
-		"shopark_customer_ban",
+		"store_order_cancel",
+		"store_order_fulfill",
+		"store_product_status_set",
+		"store_product_status_batch_set",
+		"store_webhook_save",
+		"store_api_key_create",
+		"store_customer_ban",
 		"query_sql",
 	} {
-		hd := svc.EvaluateWorkflowToolCall(info.ID, "build", WorkflowToolMetadata{Server: "shopark-mcp", Name: name}, nil)
+		hd := svc.EvaluateWorkflowToolCall(info.ID, "build", WorkflowToolMetadata{Server: "store-mcp", Name: name}, nil)
 		if hd.Allowed || hd.RequiresApproval || hd.Classification != "denied" {
 			t.Fatalf("expected hard deny for %s even with server grant, got %+v", name, hd)
 		}

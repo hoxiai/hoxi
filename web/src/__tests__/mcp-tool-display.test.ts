@@ -95,52 +95,52 @@ describe("MCP tool display", () => {
     const upload = mkTool("call_mcp_tool", {
       status: "error",
       input: {
-        ServerName: "work-local-shopark",
-        ToolName: "shopark_local_media_upload",
-        Arguments: { localPath: "/Users/hugh/Desktop/products/hero-01.jpg", token: "secret-tok-123" },
+        ServerName: "work-local-store",
+        ToolName: "store_local_media_upload",
+        Arguments: { localPath: "/Users/dev/Desktop/products/hero-01.jpg", token: "secret-tok-123" },
       },
     });
     assertEqual(formatToolDisplayName(upload.tool, upload), zh.actionMcp);
     assertEqual(extractTargetFile(upload), null);
-    assertEqual(extractDescription(upload), "shopark_local_media_upload · hero-01.jpg");
-    assertEqual(resolveMcpToolDisplay(upload)?.full, "work-local-shopark / shopark_local_media_upload · hero-01.jpg");
-    assertEqual(summarizeStepTarget(upload), "shopark_local_media_upload · hero-01.jpg");
+    assertEqual(extractDescription(upload), "store_local_media_upload · hero-01.jpg");
+    assertEqual(resolveMcpToolDisplay(upload)?.full, "work-local-store / store_local_media_upload · hero-01.jpg");
+    assertEqual(summarizeStepTarget(upload), "store_local_media_upload · hero-01.jpg");
 
     const saveDraft = mkTool("call_mcp_tool", {
       input: {
-        ServerName: "shopark-mcp",
-        ToolName: "shopark_product_save_draft",
+        ServerName: "store-mcp",
+        ToolName: "store_product_save_draft",
         Arguments: { title: "\u6237\u5916\u9632\u6c34\u51b2\u950b\u8863", sku: "JK-001" },
       },
     });
-    assertEqual(extractDescription(saveDraft), "shopark_product_save_draft · \u6237\u5916\u9632\u6c34\u51b2\u950b\u8863");
+    assertEqual(extractDescription(saveDraft), "store_product_save_draft · \u6237\u5916\u9632\u6c34\u51b2\u950b\u8863");
 
     const publish = mkTool("call_mcp_tool", {
       input: {
-        ServerName: "shopark-mcp",
-        ToolName: "shopark_entity_publish",
+        ServerName: "store-mcp",
+        ToolName: "store_entity_publish",
         Arguments: { entityType: "product", entityId: 1042 },
       },
     });
-    assertEqual(extractDescription(publish), "shopark_entity_publish · product #1042");
+    assertEqual(extractDescription(publish), "store_entity_publish · product #1042");
 
     const storeStatus = mkTool("call_mcp_tool", {
       input: {
-        ServerName: "shopark-mcp",
+        ServerName: "store-mcp",
         ToolName: "commerce.store.status",
         Arguments: {},
       },
     });
-    assertEqual(extractDescription(storeStatus), "shopark-mcp / commerce.store.status");
+    assertEqual(extractDescription(storeStatus), "store-mcp / commerce.store.status");
 
     const approvalRecord = mkTool("call_mcp_tool", {
       input: {
-        ServerName: "work-local-shopark",
-        ToolName: "shopark_local_approval_inbox",
+        ServerName: "work-local-store",
+        ToolName: "store_local_approval_inbox",
         Arguments: { action: "record", entry: { title: "New product publish review", entityType: "product", entityId: 99 } },
       },
     });
-    assertEqual(extractDescription(approvalRecord), "shopark_local_approval_inbox · record · New product publish review");
+    assertEqual(extractDescription(approvalRecord), "store_local_approval_inbox · record · New product publish review");
   });
 
   it("formats Claude/OpenCode mcp__* tools without misclassifying as file edits/reads/shells", () => {
@@ -154,14 +154,14 @@ describe("MCP tool display", () => {
     assertEqual(formatToolDisplayName(ghIssue.tool, ghIssue), en.actionMcp);
     assertEqual(extractDescription(ghIssue), "github / create_issue · Show concrete MCP tool details");
 
-    const editLikeMcp = mkTool("mcp__shopark__shopark_product_edit", {
+    const editLikeMcp = mkTool("mcp__store__store_product_edit", {
       input: { path: "/remote/product/12", productId: "p-12" },
     });
     assertEqual(isEditingTool(editLikeMcp.tool), false);
-    assertEqual(isReadTool("mcp__shopark__order_read"), false);
+    assertEqual(isReadTool("mcp__store__order_read"), false);
     assertEqual(isShellTool("mcp__runner__bash_exec"), false);
     assertEqual(extractTargetFile(editLikeMcp), null);
-    assertEqual(extractDescription(editLikeMcp), "shopark_product_edit · 12");
+    assertEqual(extractDescription(editLikeMcp), "store_product_edit · 12");
   });
 
   it("formats native mcp_call_tool, mcp_list_tools, pending streaming raw JSON, and redacts secrets", () => {
@@ -181,10 +181,10 @@ describe("MCP tool display", () => {
 
     const listServer = mkTool("mcp_list_tools", {
       status: "running",
-      input: { server: "shopark-mcp", tool: "shopark_product_save_draft" },
+      input: { server: "store-mcp", tool: "store_product_save_draft" },
     });
     assertEqual(formatToolDisplayName(listServer.tool, listServer), zh.actionMcpList);
-    assertEqual(extractDescription(listServer), "shopark-mcp / shopark_product_save_draft");
+    assertEqual(extractDescription(listServer), "store-mcp / store_product_save_draft");
 
     const listAllDone = mkTool("mcp_list_tools", {
       status: "completed",
@@ -196,9 +196,9 @@ describe("MCP tool display", () => {
     const pendingRaw = mkTool("call_mcp_tool", {
       status: "pending",
       input: {},
-      raw: '{"ServerName":"shopark-mcp","ToolName":"shopark_product_save_draft","Arguments":',
+      raw: '{"ServerName":"store-mcp","ToolName":"store_product_save_draft","Arguments":',
     });
-    assertEqual(extractDescription(pendingRaw), "shopark_product_save_draft");
+    assertEqual(extractDescription(pendingRaw), "store_product_save_draft");
 
     const secretOnly = mkTool("mcp_call_tool", {
       input: {

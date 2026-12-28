@@ -26,7 +26,7 @@ func isValidWorkWorkspaceIdent(seg string) bool {
 }
 
 // isValidWorkWorkspaceStoreSeg reports whether seg matches a safe storeId
-// directory segment created by workapps.SanitizeStoreWorkspaceSegment: either
+// directory segment created for an isolated workspace store directory: either
 // a lowercase safe key without ".." or a "~<even-hex>" encoded segment.
 func isValidWorkWorkspaceStoreSeg(seg string) bool {
 	if seg == "" || seg == "." || seg == ".." || len(seg) > 257 || strings.Contains(seg, "..") {
