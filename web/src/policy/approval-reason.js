@@ -341,6 +341,10 @@ export function explainPermissionRequest(input, options = {}) {
   const tool = String(meta.tool || input?.tool?.name || "").toLowerCase().trim();
 
   if (perm === "doom_loop") return { code: "doom_loop", severity: "danger" };
+  if (perm === "hoxi_mcp_guard" || tool === "hoxi_mcp_guard") {
+    const srv = typeof meta.mcpGuardServer === "string" ? meta.mcpGuardServer.trim() : "";
+    return srv ? { code: "mcp_guard", severity: "danger", detail: srv } : { code: "mcp_guard", severity: "danger" };
+  }
   if (perm === "hoxi_computer" || tool === "hoxi_computer") return { code: "computer_use", severity: "danger" };
   if (tool === "unsandboxed") return { code: "unsandboxed", severity: "danger", detail: "unsandboxed" };
   if (meta.productionSSH === true) {

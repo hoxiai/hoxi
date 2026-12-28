@@ -1265,5 +1265,11 @@
     "request": { "permission": "write", "patterns": ["/repo/.hoxi/commands/changelog.md"] },
     "categories": [],
     "nonExemptable": true
+  },
+  {
+    "name": "hoxi_mcp_guard is non-exemptable",
+    "request": { "permission": "hoxi_mcp_guard", "patterns": ["demo-mcp"], "metadata": { "tool": "hoxi_mcp_guard", "mcpGuardServer": "demo-mcp" } },
+    "categories": [],
+    "nonExemptable": true
   }
 ]

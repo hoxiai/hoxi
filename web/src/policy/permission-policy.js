@@ -688,7 +688,7 @@ function isHoxiBrowserUpload(input) {
 export function isDestructivePermissionRequest(input) {
   const permission = String(input?.permission || input?.type || "").toLowerCase();
   if (permission === "hoxi_computer" || String(input?.metadata?.tool || "").toLowerCase() === "hoxi_computer") return true;
-  if (permission === "doom_loop") return true;
+  if (permission === "doom_loop" || permission === "hoxi_mcp_guard") return true;
   const hoxiTools = hoxiToolsAction(input);
   if (hoxiTools.isHoxiTools) return hoxiTools.action !== "discover" && hoxiTools.action !== "inspect";
   if (isMutatingHoxiData(input) || isMutatingHoxiSchedule(input) || isHoxiBrowserUpload(input) || isRiskyHoxiWorkflowRequest(input, shellWords)) return true;

@@ -31,6 +31,7 @@ import {
   formatMemberPoints,
   hasWindowsWindowControls,
   isMacDesktopPlatform,
+  mcpGuardAlerts,
   requestCloseSettingsModal,
   requestSettingsTab,
   toggleTheme,
@@ -205,6 +206,7 @@ export default function SettingsModal() {
           id: "extensions",
           label: () => t("settings.tabExtensions"),
           icon: Blocks,
+          badge: () => mcpGuardAlerts().length,
           keywords: () => [
             "Skills",
             "MCP",
@@ -540,7 +542,13 @@ export default function SettingsModal() {
                                 <span class="whitespace-nowrap sm:truncate">{item.label()}</span>
                               </span>
                               <Show when={badgeVal() > 0}>
-                                <span class="shrink-0 rounded-full bg-[var(--bg-inset)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+                                <span
+                                  class={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[11px] ${
+                                    item.id === "extensions"
+                                      ? "border border-[var(--danger-border)] bg-[var(--danger-surface)] font-semibold text-[var(--danger-text)]"
+                                      : "bg-[var(--bg-inset)] text-[var(--text-secondary)]"
+                                  }`}
+                                >
                                   {badgeVal()}
                                 </span>
                               </Show>

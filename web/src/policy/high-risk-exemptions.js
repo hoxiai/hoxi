@@ -655,7 +655,7 @@ export function classifyHighRiskRequest(input, options = {}) {
     .trim();
   const worktree = String(options?.worktree || meta.worktree || "").trim();
 
-  if (perm === "hoxi_computer" || tool === "hoxi_computer" || perm === "doom_loop") {
+  if (perm === "hoxi_computer" || tool === "hoxi_computer" || perm === "doom_loop" || perm === "hoxi_mcp_guard" || tool === "hoxi_mcp_guard") {
     return { categories: [], nonExemptable: true };
   }
   if (perm === "hoxi_tools" || tool === "hoxi_tools" || tool.startsWith("hoxi_tools_")) {

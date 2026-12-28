@@ -168,7 +168,7 @@ func approvalAutoApprovesIsolatedWithScope(item map[string]interface{}, pol Appr
 
 func approvalAutoApprovesBaseline(item map[string]interface{}, pol ApprovalPolicy, rules map[string]interface{}, worktree string, isolated bool, scope sandbox.PathScope) bool {
 	req := parsePermissionRequest(item)
-	if req.isComputerUse() || isMutatingHoxiSchedule(item) || isHoxiBrowserUpload(item) || isRiskyHoxiWorkflowRequest(item) {
+	if req.isComputerUse() || req.permission == "hoxi_mcp_guard" || isMutatingHoxiSchedule(item) || isHoxiBrowserUpload(item) || isRiskyHoxiWorkflowRequest(item) {
 		return false
 	}
 	if pol.Mode == ApprovalModeUnattended && isolated {
@@ -541,7 +541,7 @@ func isDestructivePermissionRequest(item map[string]interface{}) bool {
 	}
 	perm := req.permission
 	meta := req.meta
-	if perm == "doom_loop" {
+	if perm == "doom_loop" || perm == "hoxi_mcp_guard" {
 		return true
 	}
 	if isHoxiTools, action := hoxiToolsAction(item); isHoxiTools {

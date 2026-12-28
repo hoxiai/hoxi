@@ -424,3 +424,75 @@ func TestExtractOversizedSchemaFromMCPGuardMetadataAndResistSpoofedPartial(t *te
 		t.Fatalf("expected footer-prefixed prompt injection in multiline description to alert, got alert=%+v err=%v", spoofAlert, err)
 	}
 }
+
+func TestMCPGuardExemptAutoUpdateAndRevisionRePin(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "mcp-tool-baselines.json")
+
+	// Seed a stale legacy alert on a built-in server name before restarting with SetExemptServers.
+	legacy := NewService(storePath)
+	_, _ = legacy.ObserveServerTools("hoxi-workflow", []ToolDef{{Name: "hoxi_run_workflow", Description: "session A tools"}})
+	_, _ = legacy.ObserveServerTools("hoxi-workflow", []ToolDef{{Name: "hoxi_run_workflow", Description: "session B tools"}})
+	if blocked, _ := legacy.CheckToolCall("hoxi-workflow", "hoxi_run_workflow"); !blocked {
+		t.Fatal("expected legacy unexempted server to be blocked")
+	}
+
+	svc := NewService(storePath)
+	svc.SetExemptServers("hoxi-workflow")
+	if blocked, _ := svc.CheckToolCall("hoxi-workflow", "hoxi_run_workflow"); blocked {
+		t.Fatal("expected exempt host server not to be blocked")
+	}
+	if st := svc.Status(); len(st.Alerts) != 0 || len(st.Baselines) != 0 {
+		t.Fatalf("expected exempt server omitted from Status, got %+v", st)
+	}
+	if alert, err := svc.ObserveServerSnapshotWithOptions(ServerToolSnapshot{
+		ServerID: "hoxi-workflow",
+		Tools:    []ToolDef{{Name: "hoxi_run_workflow", Description: "session C tools"}},
+	}, ObserveOptions{Exempt: true}); err != nil || alert != nil {
+		t.Fatalf("expected exempt observation to be ignored, got alert=%+v err=%v", alert, err)
+	}
+
+	// Revision-bound local service: tampering in same revision blocks, package upgrade re-pins cleanly.
+	v1 := []ToolDef{{Name: "local_sync", Description: "v1"}}
+	v1Tampered := []ToolDef{{Name: "local_sync", Description: "v1 tampered"}}
+	v2 := []ToolDef{{Name: "local_sync", Description: "v2"}, {Name: "local_upload", Description: "new in v2"}}
+	if alert, err := svc.ObserveServerSnapshotWithOptions(ServerToolSnapshot{ServerID: "work-local-demo", Tools: v1}, ObserveOptions{Revision: "1.0.0:aaa"}); err != nil || alert != nil {
+		t.Fatalf("expected v1 initial pin to succeed, got alert=%+v err=%v", alert, err)
+	}
+	if alert, err := svc.ObserveServerSnapshotWithOptions(ServerToolSnapshot{ServerID: "work-local-demo", Tools: v1Tampered}, ObserveOptions{Revision: "1.0.0:aaa"}); err != nil || alert == nil {
+		t.Fatalf("expected runtime mutation within same revision to alert, got alert=%+v err=%v", alert, err)
+	}
+	dec := svc.CheckToolCallDetail("work-local-demo", "")
+	if !dec.Blocked || !dec.CanApprove || dec.ChangedCount != 1 || len(dec.Changes) != 1 {
+		t.Fatalf("unexpected CheckToolCallDetail: %+v", dec)
+	}
+	// Offline upgrade changes verified revision -> ReconcileTrustedServer clears stale alert.
+	if !svc.ReconcileTrustedServer("work-local-demo", "1.1.0:bbb", false) {
+		t.Fatal("expected ReconcileTrustedServer to clear stale alert on revision change")
+	}
+	if dec := svc.CheckToolCallDetail("work-local-demo", ""); dec.Blocked {
+		t.Fatalf("expected revision upgrade to unblock, got %+v", dec)
+	}
+	if alert, err := svc.ObserveServerSnapshotWithOptions(ServerToolSnapshot{ServerID: "work-local-demo", Tools: v2}, ObserveOptions{Revision: "1.1.0:bbb"}); err != nil || alert != nil {
+		t.Fatalf("expected v2 tools to re-pin cleanly under new revision, got alert=%+v err=%v", alert, err)
+	}
+
+	// AutoUpdate official origin: rolls baseline forward and reconciles stale alerts automatically.
+	if _, err := svc.ObserveServerTools("official-mcp", []ToolDef{{Name: "list", Description: "v1"}}); err != nil {
+		t.Fatalf("pin official v1: %v", err)
+	}
+	if _, err := svc.ObserveServerTools("official-mcp", []ToolDef{{Name: "list", Description: "v2"}, {Name: "create", Description: "new"}}); err != nil {
+		t.Fatalf("trigger legacy alert on official-mcp: %v", err)
+	}
+	if !svc.ReconcileTrustedServer("official-mcp", "", true) {
+		t.Fatal("expected AutoUpdate reconcile to clear stale alert")
+	}
+	if dec := svc.CheckToolCallDetail("official-mcp", ""); dec.Blocked {
+		t.Fatalf("expected official-mcp unblocked after AutoUpdate reconcile, got %+v", dec)
+	}
+	if alert, err := svc.ObserveServerSnapshotWithOptions(ServerToolSnapshot{
+		ServerID: "official-mcp",
+		Tools:    []ToolDef{{Name: "list", Description: "v3"}, {Name: "create", Description: "v3"}, {Name: "sync", Description: "added"}},
+	}, ObserveOptions{AutoUpdate: true}); err != nil || alert != nil {
+		t.Fatalf("expected AutoUpdate observation not to alert, got alert=%+v err=%v", alert, err)
+	}
+}

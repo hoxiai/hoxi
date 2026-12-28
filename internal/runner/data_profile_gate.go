@@ -18,6 +18,38 @@ type DataProfileTierChecker func(profileID string) (tier string, exists bool)
 // definition changes that must block calls until accepted on desktop.
 type MCPGuardChecker func(serverID, toolName string) (blocked bool, reason string)
 
+// MCPGuardChangePreview is a compact JSON-serializable summary of one changed,
+// added, or removed MCP tool shown inside a desktop approval card.
+type MCPGuardChangePreview struct {
+	ToolName       string `json:"toolName"`
+	Kind           string `json:"kind"`
+	SchemaChanged  bool   `json:"schemaChanged,omitempty"`
+	OldDescription string `json:"oldDescription,omitempty"`
+	NewDescription string `json:"newDescription,omitempty"`
+}
+
+// MCPGuardDecision describes whether an MCP tool call is currently blocked by
+// an unreviewed tool-definition change and whether a desktop human can accept
+// the pending snapshot inline.
+type MCPGuardDecision struct {
+	Blocked       bool
+	CanApprove    bool
+	ServerKey     string
+	DisplayServer string
+	Reason        string
+	ChangedCount  int
+	AddedCount    int
+	RemovedCount  int
+	Changes       []MCPGuardChangePreview
+}
+
+// MCPGuardGateChecker evaluates a session-scoped MCP call against the rug-pull guard.
+type MCPGuardGateChecker func(sessionID, directory, serverID, toolName string) MCPGuardDecision
+
+// MCPGuardAccepter promotes the pending tool snapshot for serverKey into the
+// persisted baseline after explicit desktop human approval.
+type MCPGuardAccepter func(serverKey string) error
+
 // SetDataProfileSafetyChecker attaches a read-only profile metadata lookup callback.
 func (s *Service) SetDataProfileSafetyChecker(fn DataProfileSafetyChecker) {
 	if s == nil {
@@ -48,6 +80,18 @@ func (s *Service) SetMCPGuardChecker(fn MCPGuardChecker) {
 	s.mu.Unlock()
 }
 
+// SetMCPGuardGate attaches the structured session-aware MCP guard checker and
+// desktop-only baseline acceptance callback.
+func (s *Service) SetMCPGuardGate(check MCPGuardGateChecker, accept MCPGuardAccepter) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.mcpGuardGateCheck = check
+	s.mcpGuardAccept = accept
+	s.mu.Unlock()
+}
+
 func (s *Service) checkMCPGuard(serverID, toolName string) (bool, string) {
 	if s == nil || strings.TrimSpace(serverID) == "" {
 		return false, ""
@@ -59,6 +103,52 @@ func (s *Service) checkMCPGuard(serverID, toolName string) (bool, string) {
 		return false, ""
 	}
 	return checker(strings.TrimSpace(serverID), strings.TrimSpace(toolName))
+}
+
+func (s *Service) checkMCPGuardDecision(sessionID, directory, serverID, toolName string) MCPGuardDecision {
+	srv := strings.TrimSpace(serverID)
+	if s == nil || srv == "" {
+		return MCPGuardDecision{}
+	}
+	s.mu.Lock()
+	gateCheck := s.mcpGuardGateCheck
+	legacyCheck := s.mcpGuardChecker
+	canAccept := s.mcpGuardAccept != nil
+	s.mu.Unlock()
+	if gateCheck != nil {
+		dec := gateCheck(strings.TrimSpace(sessionID), strings.TrimSpace(directory), srv, strings.TrimSpace(toolName))
+		if !canAccept {
+			dec.CanApprove = false
+		}
+		return dec
+	}
+	if legacyCheck == nil {
+		return MCPGuardDecision{}
+	}
+	blocked, reason := legacyCheck(srv, strings.TrimSpace(toolName))
+	if !blocked {
+		return MCPGuardDecision{}
+	}
+	return MCPGuardDecision{
+		Blocked:       true,
+		CanApprove:    false,
+		ServerKey:     strings.ToLower(srv),
+		DisplayServer: srv,
+		Reason:        reason,
+	}
+}
+
+func (s *Service) acceptMCPGuardAlert(serverKey string) error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	accept := s.mcpGuardAccept
+	s.mu.Unlock()
+	if accept == nil {
+		return nil
+	}
+	return accept(strings.TrimSpace(serverKey))
 }
 
 func (s *Service) isProductionSSHProfile(profileID string) bool {

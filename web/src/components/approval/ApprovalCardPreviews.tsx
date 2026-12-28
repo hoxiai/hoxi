@@ -10,7 +10,8 @@ import {
   Folder,
   SlidersHorizontal,
 } from "lucide-solid";
-import { openChangedFileInInspector } from "../../store/workspace";
+import { openChangedFileInInspector, openSettingsModal } from "../../store/workspace";
+import type { PermissionRequest } from "../../services/sse-types";
 import { DiffChanges, FileIcon } from "../icons";
 import FileDiffBlock from "../inspector/LazyFileDiffBlock";
 import { t } from "../../i18n";
@@ -352,6 +353,102 @@ export function ApprovalRuleAccordion(props: {
               );
             }}
           </For>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
+interface MCPGuardChangeItem {
+  toolName: string;
+  kind: string;
+  schemaChanged?: boolean;
+  oldDescription?: string;
+  newDescription?: string;
+}
+
+/**
+ * Compact diff preview for desktop-only `hoxi_mcp_guard` approvals so the user
+ * can inspect changed/added MCP tools directly inside the chat or Work dock.
+ */
+export function ApprovalMCPGuardPreview(props: { request: PermissionRequest }) {
+  const targetTool = createMemo(() => {
+    const raw = props.request.metadata?.mcpGuardTool;
+    return typeof raw === "string" ? raw.trim() : "";
+  });
+  const changes = createMemo<MCPGuardChangeItem[]>(() => {
+    const raw = props.request.metadata?.mcpGuardChanges;
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(
+      (item): item is MCPGuardChangeItem =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        typeof (item as MCPGuardChangeItem).toolName === "string" &&
+        typeof (item as MCPGuardChangeItem).kind === "string"
+    );
+  });
+  const totalCount = createMemo(() => {
+    const m = props.request.metadata ?? {};
+    const sum =
+      (Number(m.mcpGuardChangedCount) || 0) +
+      (Number(m.mcpGuardAddedCount) || 0) +
+      (Number(m.mcpGuardRemovedCount) || 0);
+    return Math.max(sum, changes().length);
+  });
+  const visibleChanges = createMemo(() => changes().slice(0, 6));
+  const hiddenCount = createMemo(() => Math.max(0, totalCount() - visibleChanges().length));
+
+  return (
+    <div class="space-y-1.5 rounded-lg border border-[var(--danger-border)]/50 bg-[var(--bg-panel)]/85 p-2.5 text-[11.5px]">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <Show when={targetTool()}>
+          <span class="font-mono text-[11px] text-[var(--text-secondary)]">
+            {t("approval.mcpGuardTargetTool", { tool: targetTool() })}
+          </span>
+        </Show>
+        <button
+          type="button"
+          onClick={() => openSettingsModal("extensions")}
+          class="ml-auto inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent-primary)] hover:underline cursor-pointer"
+        >
+          <span>{t("approval.mcpGuardOpenExtensions")}</span>
+          <ExternalLink size={10} />
+        </button>
+      </div>
+      <Show when={visibleChanges().length > 0}>
+        <div class="max-h-[160px] overflow-y-auto space-y-1">
+          <For each={visibleChanges()}>
+            {(ch) => (
+              <div class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-inset)]/60 px-2 py-1 space-y-0.5">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="font-mono font-semibold text-[var(--text-primary)]">{ch.toolName}</span>
+                  <span class="rounded bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--text-secondary)]">
+                    {ch.kind}
+                  </span>
+                  <Show when={ch.schemaChanged}>
+                    <span class="rounded bg-[var(--danger-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--danger-text)]">
+                      {t("settings.mcpGuardSchemaChangedBadge")}
+                    </span>
+                  </Show>
+                </div>
+                <Show when={ch.oldDescription && ch.oldDescription !== ch.newDescription}>
+                  <div class="font-mono text-[10.5px] text-[var(--danger-text)] line-through opacity-85 break-words">
+                    {ch.oldDescription}
+                  </div>
+                </Show>
+                <Show when={ch.newDescription && ch.oldDescription !== ch.newDescription}>
+                  <div class="font-mono text-[10.5px] text-[var(--ok-text)] break-words">
+                    {ch.newDescription}
+                  </div>
+                </Show>
+              </div>
+            )}
+          </For>
+        </div>
+      </Show>
+      <Show when={hiddenCount() > 0}>
+        <div class="text-[11px] text-[var(--text-muted)]">
+          {t("approval.mcpGuardMoreChanges", { count: hiddenCount() })}
         </div>
       </Show>
     </div>

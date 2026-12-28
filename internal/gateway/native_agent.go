@@ -54,7 +54,7 @@ type gatewayNativeAgent struct {
 	repoMap          agent.RepoMapHook
 	codeIndexDirty   func(dir string)
 	onFilesEdited    func(sessionID, dir string, paths []string)
-	onMCPToolsListed func(text string, metadata map[string]any)
+	onMCPToolsListed func(sessionID, dir, text string, metadata map[string]any)
 	mcpConfig        func() map[string]any
 	directoryConfig  func(string) map[string]any
 	sessionMCP       func(sessionID, directory string) map[string]any
@@ -265,7 +265,7 @@ func (g *gatewayNativeAgent) RunTurn(ctx context.Context, req runner.NativeTurnR
 			if string(evt.Kind) == runner.NativeEventToolCompleted &&
 				strings.EqualFold(strings.TrimSpace(evt.ToolName), "mcp_list_tools") {
 				if g.onMCPToolsListed != nil {
-					g.onMCPToolsListed(evt.Text, meta)
+					g.onMCPToolsListed(req.SessionID, req.WorktreeDir, evt.Text, meta)
 				}
 				meta = stripInternalMCPGuardMetadata(meta)
 			}

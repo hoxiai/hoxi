@@ -34,6 +34,7 @@ export function ApprovalCardActions(props: {
   sessionClasses: string[];
   sessionClassLabel: string;
   alwaysButtonLabel: string;
+  onceButtonLabel?: string;
   alwaysTitle?: string;
   onReply: (mode: PermissionReplyMode) => void;
   onGrantClass: (scope?: "session" | "project") => void;
@@ -93,7 +94,7 @@ export function ApprovalCardActions(props: {
               >
                 <Check size={12} />
               </Show>
-              {t("approval.allowOnce")}
+              {props.onceButtonLabel || t("approval.allowOnce")}
             </button>
             <Show when={props.devOffer}>
               <For each={["session", "project"] as const}>

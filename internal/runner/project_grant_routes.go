@@ -222,7 +222,7 @@ func fallbackApprovalReason(item map[string]any, source string) string {
 		return "explicit_project_rule"
 	}
 	switch permissionName(item) {
-	case "doom_loop", "hoxi_computer", "hoxi_schedule", "video_read", "hoxi_music", "hoxi_sound":
+	case "doom_loop", "hoxi_computer", "hoxi_schedule", "hoxi_mcp_guard", "video_read", "hoxi_music", "hoxi_sound":
 		return permissionName(item)
 	}
 	if meta["externalDirectory"] == true {

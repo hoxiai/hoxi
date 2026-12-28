@@ -273,6 +273,7 @@ export function extraBackendApprovalCategories(
 export function approvalToolBadgeLabel(request: PermissionRequest): string {
   const perm = String(request.permission || "").trim();
   const metaTool = typeof request.metadata?.tool === "string" ? request.metadata.tool.trim() : "";
+  if (perm === "hoxi_mcp_guard" || metaTool === "hoxi_mcp_guard") return "MCP Guard";
   if ((!perm || perm === "tool") && metaTool) return metaTool;
   return perm || metaTool || "tool";
 }

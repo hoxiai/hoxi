@@ -153,8 +153,8 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 		}
 		if lowerTool == "webfetch" || lowerTool == "websearch" || lowerTool == "mcp_call_tool" {
 			if lowerTool == "mcp_call_tool" {
-				if blocked, reason := s.checkMCPGuard(foldedStringArg(args, "server"), foldedStringArg(args, "tool")); blocked {
-					return fmt.Errorf("%s", reason)
+				if err := s.enforceMCPGuard(ctx, cred, effRec, args, req.CallID); err != nil {
+					return err
 				}
 			}
 			approved, reason := s.gateToolOrExplicitAsk(fakeHTTP, cred, req.ToolName, args, req.CallID, req.ForceAsk)

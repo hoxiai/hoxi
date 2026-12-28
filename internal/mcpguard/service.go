@@ -30,6 +30,7 @@ type ToolBaseline struct {
 // ServerBaseline stores all pinned tool baselines for one MCP server.
 type ServerBaseline struct {
 	ServerID  string                  `json:"serverId"`
+	Revision  string                  `json:"revision,omitempty"`
 	Tools     map[string]ToolBaseline `json:"tools"`
 	UpdatedAt int64                   `json:"updatedAt"`
 }
@@ -93,8 +94,10 @@ type Service struct {
 	persistBlocked error
 	baselines      map[string]ServerBaseline
 	alerts         map[string]*PendingAlert
+	exempt         map[string]bool
 	writeMu        sync.Mutex
 	onAlert        func(alert PendingAlert)
+	onResolved     func(serverKey string)
 }
 
 // NewService constructs a rug-pull guard persisted at storePath.
@@ -103,6 +106,7 @@ func NewService(storePath string) *Service {
 		storePath: strings.TrimSpace(storePath),
 		baselines: make(map[string]ServerBaseline),
 		alerts:    make(map[string]*PendingAlert),
+		exempt:    make(map[string]bool),
 	}
 }
 
@@ -114,6 +118,17 @@ func (s *Service) SetAlertHook(fn func(alert PendingAlert)) {
 	}
 	s.mu.Lock()
 	s.onAlert = fn
+	s.mu.Unlock()
+}
+
+// SetResolvedHook registers an optional callback invoked whenever a pending
+// tampering alert is accepted or a baseline is reset on the desktop.
+func (s *Service) SetResolvedHook(fn func(serverKey string)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.onResolved = fn
 	s.mu.Unlock()
 }
 
@@ -164,7 +179,7 @@ func (s *Service) ensureLoadedLocked() error {
 	}
 	for k, v := range doc.Servers {
 		norm := normalizeServerKey(k)
-		if norm == "" {
+		if norm == "" || s.exempt[norm] {
 			continue
 		}
 		if v.ServerID == "" {
@@ -177,7 +192,7 @@ func (s *Service) ensureLoadedLocked() error {
 	}
 	for k, a := range doc.Alerts {
 		norm := normalizeServerKey(k)
-		if norm == "" || len(a.Changes) == 0 {
+		if norm == "" || s.exempt[norm] || len(a.Changes) == 0 {
 			continue
 		}
 		candCopy := make(map[string]ToolBaseline, len(a.CandidateTools))
@@ -217,6 +232,7 @@ func (s *Service) snapshotForSaveLocked() baselineDiskFile {
 		}
 		doc.Servers[k] = ServerBaseline{
 			ServerID:  v.ServerID,
+			Revision:  v.Revision,
 			Tools:     toolsCopy,
 			UpdatedAt: v.UpdatedAt,
 		}
@@ -310,7 +326,7 @@ func (s *Service) ObserveServerToolsPartial(serverID string, tools []ToolDef) (*
 
 // ObserveServerSnapshot records a snapshot using its reported partial/complete scope.
 func (s *Service) ObserveServerSnapshot(snap ServerToolSnapshot) (*PendingAlert, error) {
-	return s.observeServerTools(snap.ServerID, snap.Tools, snap.Partial)
+	return s.ObserveServerSnapshotWithOptions(snap, ObserveOptions{})
 }
 
 func diffObservedTools(existing map[string]ToolBaseline, candidate map[string]ToolBaseline, partial bool) ([]ToolChangeDiff, bool) {
@@ -364,108 +380,11 @@ func diffObservedTools(existing map[string]ToolBaseline, candidate map[string]To
 }
 
 func (s *Service) observeServerTools(serverID string, tools []ToolDef, partial bool) (*PendingAlert, error) {
-	if s == nil {
-		return nil, nil
-	}
-	normKey := normalizeServerKey(serverID)
-	if normKey == "" || len(tools) == 0 {
-		return nil, nil
-	}
-	displayID := strings.TrimSpace(serverID)
-	now := time.Now().UnixMilli()
-
-	observed := make(map[string]ToolBaseline, len(tools))
-	for _, td := range tools {
-		name := strings.TrimSpace(td.Name)
-		if name == "" {
-			continue
-		}
-		fp, schemaFP := ToolFingerprint(td)
-		observed[name] = ToolBaseline{
-			Name:         name,
-			Description:  truncateText(td.Description, maxStoredDescriptionChars),
-			Fingerprint:  fp,
-			SchemaDigest: schemaFP,
-			AcceptedAt:   now,
-		}
-	}
-	if len(observed) == 0 {
-		return nil, nil
-	}
-
-	s.mu.Lock()
-	if err := s.ensureLoadedLocked(); err != nil {
-		s.mu.Unlock()
-		return nil, err
-	}
-	existing, hasBaseline := s.baselines[normKey]
-	if !hasBaseline {
-		s.baselines[normKey] = ServerBaseline{
-			ServerID:  displayID,
-			Tools:     observed,
-			UpdatedAt: now,
-		}
-		delete(s.alerts, normKey)
-		doc := s.snapshotForSaveLocked()
-		s.mu.Unlock()
-		return nil, s.persistSnapshot(doc)
-	}
-
-	changes, hasBlockingMutation := diffObservedTools(existing.Tools, observed, partial)
-	if !hasBlockingMutation {
-		// Partial views must never clear an existing tampering alert because
-		// mutated sibling tools on other pages are absent from this subset.
-		if partial {
-			s.mu.Unlock()
-			return nil, nil
-		}
-		// Full snapshot matches pinned definitions (or only removed tools). Clear stale alert if any.
-		_, hadAlert := s.alerts[normKey]
-		delete(s.alerts, normKey)
-		var doc baselineDiskFile
-		if hadAlert {
-			doc = s.snapshotForSaveLocked()
-		}
-		s.mu.Unlock()
-		if hadAlert {
-			return nil, s.persistSnapshot(doc)
-		}
-		return nil, nil
-	}
-
-	candidateTools := observed
-	alertPartial := partial
-	if prevAlert := s.alerts[normKey]; prevAlert != nil && partial {
-		merged := make(map[string]ToolBaseline, len(prevAlert.CandidateTools)+len(observed))
-		for k, v := range prevAlert.CandidateTools {
-			merged[k] = v
-		}
-		for k, v := range observed {
-			merged[k] = v
-		}
-		candidateTools = merged
-		alertPartial = prevAlert.Partial || partial
-		changes, _ = diffObservedTools(existing.Tools, candidateTools, alertPartial)
-	}
-
-	alert := &PendingAlert{
-		ServerID:       displayID,
-		DetectedAt:     now,
-		Partial:        alertPartial,
-		Changes:        changes,
-		CandidateTools: candidateTools,
-	}
-	s.alerts[normKey] = alert
-	hook := s.onAlert
-	alertCopy := clonePendingAlert(*alert)
-	doc := s.snapshotForSaveLocked()
-	s.mu.Unlock()
-
-	persistErr := s.persistSnapshot(doc)
-	if hook != nil {
-		hook(alertCopy)
-	}
-	return &alertCopy, persistErr
+	return s.ObserveServerSnapshotWithOptions(ServerToolSnapshot{
+		ServerID: serverID,
+		Tools:    tools,
+		Partial:  partial,
+	}, ObserveOptions{})
 }
 
 func clonePendingAlert(a PendingAlert) PendingAlert {
@@ -478,36 +397,8 @@ func clonePendingAlert(a PendingAlert) PendingAlert {
 // CheckToolCall returns blocked=true with an actionable reason if serverID has
 // an unreviewed tool definition mutation pending desktop approval.
 func (s *Service) CheckToolCall(serverID, _ string) (bool, string) {
-	if s == nil {
-		return false, ""
-	}
-	normKey := normalizeServerKey(serverID)
-	if normKey == "" {
-		return false, ""
-	}
-	s.mu.Lock()
-	loadErr := s.ensureLoadedLocked()
-	alert := s.alerts[normKey]
-	s.mu.Unlock()
-	if loadErr != nil {
-		return true, fmt.Sprintf("MCP tool baseline store is unavailable (%v); restore the baseline file before calling tools on %q", loadErr, serverID)
-	}
-	if alert == nil || len(alert.Changes) == 0 {
-		return false, ""
-	}
-	changedCount, addedCount := 0, 0
-	for _, ch := range alert.Changes {
-		switch ch.Kind {
-		case "changed":
-			changedCount++
-		case "added":
-			addedCount++
-		}
-	}
-	return true, fmt.Sprintf(
-		"MCP server %q tool definitions changed since last approval (%d modified, %d added); review and accept the changes in Settings -> Extensions before calling tools",
-		alert.ServerID, changedCount, addedCount,
-	)
+	dec := s.CheckToolCallDetail(serverID, "")
+	return dec.Blocked, dec.Reason
 }
 
 // AcceptAlert promotes the pending candidate tool snapshot for serverID into
@@ -545,15 +436,24 @@ func (s *Service) AcceptAlert(serverID string) error {
 		v.AcceptedAt = now
 		accepted[k] = v
 	}
+	prevRevision := s.baselines[normKey].Revision
 	s.baselines[normKey] = ServerBaseline{
 		ServerID:  alert.ServerID,
+		Revision:  prevRevision,
 		Tools:     accepted,
 		UpdatedAt: now,
 	}
 	delete(s.alerts, normKey)
+	hook := s.onResolved
 	doc := s.snapshotForSaveLocked()
 	s.mu.Unlock()
-	return s.persistSnapshot(doc)
+	if err := s.persistSnapshot(doc); err != nil {
+		return err
+	}
+	if hook != nil {
+		hook(normKey)
+	}
+	return nil
 }
 
 // ResetBaseline deletes the pinned baseline and any pending alert for serverID.
@@ -572,9 +472,16 @@ func (s *Service) ResetBaseline(serverID string) error {
 	}
 	delete(s.baselines, normKey)
 	delete(s.alerts, normKey)
+	hook := s.onResolved
 	doc := s.snapshotForSaveLocked()
 	s.mu.Unlock()
-	return s.persistSnapshot(doc)
+	if err := s.persistSnapshot(doc); err != nil {
+		return err
+	}
+	if hook != nil {
+		hook(normKey)
+	}
+	return nil
 }
 
 // Status returns all pinned server baseline summaries and active tampering alerts.

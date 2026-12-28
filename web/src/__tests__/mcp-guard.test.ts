@@ -6,6 +6,13 @@ import {
   mcpGuardBaselines,
   resetMCPGuardBaseline,
 } from "../store/mcp-guard";
+import { approvalToolBadgeLabel } from "../components/approval/approval-helpers";
+import { approvalReasonLabel } from "../store/approval-records";
+import {
+  classifyHighRiskRequest,
+  explainPermissionRequest,
+  isDestructivePermissionRequest,
+} from "../store/workspace";
 import { assertEqual, describe, it } from "./test-harness";
 
 function makeJSONResponse(body: unknown, status = 200): Response {
@@ -67,5 +74,29 @@ describe("MCP tool rug-pull guard store & API", () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it("classifies hoxi_mcp_guard requests as non-exemptable destructive desktop approvals", () => {
+    const req = {
+      id: "per_rnr_desktop_1",
+      sessionID: "ses_1",
+      permission: "hoxi_mcp_guard",
+      patterns: ["demo-mcp"],
+      always: [],
+      metadata: {
+        tool: "hoxi_mcp_guard",
+        mcpGuardServer: "demo-mcp",
+        desktopOnly: true,
+        destructive: true,
+      },
+    };
+    assertEqual(isDestructivePermissionRequest(req), true);
+    assertEqual(classifyHighRiskRequest(req).nonExemptable, true);
+    const reason = explainPermissionRequest(req);
+    assertEqual(reason.code, "mcp_guard");
+    assertEqual(reason.severity, "danger");
+    assertEqual(reason.detail, "demo-mcp");
+    assertEqual(approvalToolBadgeLabel(req), "MCP Guard");
+    assertEqual(Boolean(approvalReasonLabel("mcp_guard")), true);
   });
 });

@@ -39,6 +39,7 @@ const reasonLabels: Record<string, TxKey> = {
   patch_secret: "approval.reasonSecretRead", patch_protected: "approval.reasonProtectedPath", patch_remove: "approval.patchRemovesFile",
   patch_policy: "approval.reasonModePolicy", patch_external: "approval.reasonExternalPath", video_read: "timeline.videoReadApproval",
   hoxi_music: "approval.audioGenerationOnce", hoxi_sound: "approval.audioGenerationOnce", hoxi_schedule: "approval.reasonExternalTool",
+  mcp_guard: "approval.reasonMcpGuard", hoxi_mcp_guard: "approval.reasonMcpGuard",
 };
 
 export function approvalReasonLabel(category?: string): string {

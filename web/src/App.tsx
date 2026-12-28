@@ -269,6 +269,7 @@ function DesktopApp() {
         void loadAgents();
         void loadGitAttribution();
         void loadSchedules().catch(() => {});
+        void loadMCPGuardStatus().catch(() => {});
         if (surfaceExtension.enabled) {
           surfaceExtension.syncCollabTasks?.();
         }
@@ -323,6 +324,7 @@ function DesktopApp() {
               refreshActiveConvoyPlans(),
               refreshActiveSessionDelegations(),
               loadSchedules(),
+              loadMCPGuardStatus(),
               surfaceExtension.enabled ? Promise.resolve(surfaceExtension.syncCollabTasks?.()) : Promise.resolve(),
               workspace.rootDir
                 ? bootstrapProjectSessions(workspace.rootDir, false, workspace.activeProjectID)

@@ -152,7 +152,7 @@ func approvalDecisionIsolatedWithScope(item map[string]interface{}, pol Approval
 		return false, false, nil
 	}
 	req := parsePermissionRequest(item)
-	if req.isComputerUse() || isMutatingHoxiSchedule(item) {
+	if req.isComputerUse() || req.permission == "hoxi_mcp_guard" || isMutatingHoxiSchedule(item) {
 		return false, false, nil
 	}
 	cls := classifyHighRiskRequest(item, worktree)
@@ -185,7 +185,7 @@ func classifyHighRiskRequest(item map[string]interface{}, worktree string) HighR
 	meta := req.meta
 	worktree = req.resolveWorktree(worktree)
 
-	if req.isComputerUse() || perm == "doom_loop" {
+	if req.isComputerUse() || perm == "doom_loop" || perm == "hoxi_mcp_guard" {
 		acc.nonExemptable = true
 		return acc.finish()
 	}

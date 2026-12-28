@@ -99,6 +99,8 @@ type Service struct {
 	dataProfileChecker     DataProfileSafetyChecker
 	dataProfileTierChecker DataProfileTierChecker
 	mcpGuardChecker        MCPGuardChecker
+	mcpGuardGateCheck      MCPGuardGateChecker
+	mcpGuardAccept         MCPGuardAccepter
 	onPolicySaved          func()
 	onSummary              func(sessionID, body string)
 	onDeleted              func(sessionID string)

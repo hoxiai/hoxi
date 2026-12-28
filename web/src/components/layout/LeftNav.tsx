@@ -5,7 +5,7 @@ import {
   archivedSavedWorkspaces, archiveSession, autoArchiveSweepVersion, createProjectSessionLists,
   discardSession, focusFirstAttentionSession, getCachedProjectSessions, getInitialCodeProjectDir,
   healTransientSidebarProjectMode, isDefaultWorkspacePath, isInvalidProjectPath, isSessionArchived,
-  isWorkSurfacePath, startNewThreadDraft, normalizeFolderPath, openCreateWorkspaceModal,
+  isWorkSurfacePath, mcpGuardAlerts, startNewThreadDraft, normalizeFolderPath, openCreateWorkspaceModal,
   openHandoffModal, openManageWorkspacesModal, openSettingsModal, reorderProjects,
   resolveDefaultProjectDir, resolveRootSessionID, selectSession, setProjectOrder, setWorkspace,
   switchSidebarNavTab, switchWorkspace, unarchiveSession, workspace, workspaceDisplayName,
@@ -778,9 +778,14 @@ export default function LeftNav() {
       </div>
 
       {surfaceExtension.renderAccountMenu?.() ?? (
-        <button type="button" onClick={() => openSettingsModal("general")}
+        <button type="button" onClick={() => openSettingsModal(mcpGuardAlerts().length > 0 ? "extensions" : "general")}
+          title={mcpGuardAlerts().length > 0 ? t("approval.mcpGuardAlertBadgeTitle", { count: mcpGuardAlerts().length }) : t("settings.modalTitle")}
           class="mt-auto flex items-center gap-2 rounded-lg px-3 py-2 text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer">
-          <Icon name="settings-gear" size="small" />{t("settings.modalTitle")}
+          <Icon name="settings-gear" size="small" />
+          <span class="truncate">{t("settings.modalTitle")}</span>
+          <Show when={mcpGuardAlerts().length > 0}>
+            <span class="ml-auto rounded-full border border-[var(--danger-border)] bg-[var(--danger-surface)] px-1.5 py-0.5 font-mono text-[10.5px] font-semibold leading-none text-[var(--danger-text)]">{mcpGuardAlerts().length}</span>
+          </Show>
         </button>
       )}
       <QuickApprovalPopover />

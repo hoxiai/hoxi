@@ -161,7 +161,7 @@ func unattendedHardDeny(item map[string]interface{}, worktree string) string {
 		}
 		return ""
 	}
-	if perm == "doom_loop" {
+	if perm == "doom_loop" || perm == "hoxi_mcp_guard" {
 		return unattendedCategoryTool
 	}
 	return ""

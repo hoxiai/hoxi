@@ -46,6 +46,7 @@ import { confirmAction } from "../settings/confirm-dialog";
 import { ApprovalCardActions, type ApprovalBusyState } from "./ApprovalCardActions";
 import {
   ApprovalDiffList,
+  ApprovalMCPGuardPreview,
   ApprovalPatchPreview,
   ApprovalRuleAccordion,
   ApprovalTargetFileList,
@@ -157,6 +158,7 @@ export default function ApprovalGateCard(props: {
   const isDestructive = createMemo(() => isDestructivePermissionRequest(props.request));
   const isRunner = createMemo(() => isRunnerPermissionID(props.request.id));
   const isDoomLoop = () => props.request.permission === "doom_loop";
+  const isMCPGuard = () => props.request.permission === "hoxi_mcp_guard";
   const isProductionSSH = () => props.request.metadata?.productionSSH === true;
   const isExplicitAskOnceOnly = () =>
     props.request.metadata?.explicitAskOnceOnly === true ||
@@ -209,6 +211,11 @@ export default function ApprovalGateCard(props: {
       return t("approval.audioGenerationOnce");
     }
     if (props.request.permission === "video_read") return t("timeline.videoReadApproval");
+    if (isMCPGuard()) {
+      const m = props.request.metadata ?? {};
+      const srv = typeof m.mcpGuardServer === "string" && m.mcpGuardServer.trim() ? m.mcpGuardServer.trim() : props.request.patterns?.[0] || "MCP";
+      return t("approval.reasonMcpGuardSummary", { server: srv, changed: Number(m.mcpGuardChangedCount) || 0, added: Number(m.mcpGuardAddedCount) || 0 });
+    }
     if (oneTimePathScope()) return t("approval.reasonPathScope");
     switch (patchReason()) {
       case "patch_external":
@@ -610,6 +617,7 @@ export default function ApprovalGateCard(props: {
               when={
                 props.request.patterns?.length &&
                 diffs().length === 0 &&
+                !isMCPGuard() &&
                 !(props.request.permission === "hoxi_computer" && toolArgsText())
               }
             >
@@ -660,7 +668,10 @@ export default function ApprovalGateCard(props: {
             </div>
           )}
         </Show>
-        <Show when={!isDoomLoop() && !patchReason() && toolArgsText()}>
+        <Show when={isMCPGuard()}>
+          <ApprovalMCPGuardPreview request={props.request} />
+        </Show>
+        <Show when={!isDoomLoop() && !isMCPGuard() && !patchReason() && toolArgsText()}>
           <div class="space-y-1">
             <div class="text-[10.5px] font-medium text-[var(--text-muted)]">
               {t("approval.toolArgsLabel")}
@@ -749,6 +760,7 @@ export default function ApprovalGateCard(props: {
         showSessionGrantButton={
           props.request.permission !== "hoxi_computer" &&
           props.request.permission !== "hoxi_schedule" &&
+          props.request.permission !== "hoxi_mcp_guard" &&
           props.request.permission !== "video_read" &&
           !isDesktopOnly() &&
           !grantUnavailable() &&
@@ -760,6 +772,7 @@ export default function ApprovalGateCard(props: {
         sessionClasses={sessionClasses()}
         sessionClassLabel={sessionClassLabel()}
         alwaysButtonLabel={alwaysButtonLabel()}
+        onceButtonLabel={isMCPGuard() ? t("approval.acceptMcpChangesAndContinue") : undefined}
         alwaysTitle={
           sessionClasses().length > 0
             ? t("approval.sessionClassScope", {
