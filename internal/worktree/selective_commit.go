@@ -96,8 +96,17 @@ func (m *worktreeManager) CommitAndPushWorktreeFiles(
 }
 
 func resolveSelectiveCommitTarget(workDir string, files []string) (string, []string, error) {
+	return resolveSelectiveCommitTargetWithRegistration(workDir, files, true)
+}
+
+func resolveSelectiveCommitTargetReadOnly(workDir string, files []string) (string, []string, error) {
+	return resolveSelectiveCommitTargetWithRegistration(workDir, files, false)
+}
+
+func resolveSelectiveCommitTargetWithRegistration(workDir string, files []string, registerActive bool) (string, []string, error) {
 	baseDir := filepath.Clean(strings.TrimSpace(workDir))
 	var chosenRoot string
+	var chosenNestedDir string
 	var chosenIsNested bool
 	resolvedFiles := make([]string, 0, len(files))
 
@@ -124,7 +133,7 @@ func resolveSelectiveCommitTarget(workDir string, files []string) (string, []str
 			return "", nil, fmt.Errorf("invalid selected file %q", raw)
 		}
 
-		repoDir, subRel := resolveRepoForRelPath(baseDir, filepath.FromSlash(cleaned))
+		repoDir, subRel := findRepoForRelPath(baseDir, filepath.FromSlash(cleaned))
 		isNested := filepath.Clean(repoDir) != baseDir
 		if isNested {
 			if !regularFileStaysWithinRepo(baseDir, repoDir) {
@@ -136,6 +145,7 @@ func resolveSelectiveCommitTarget(workDir string, files []string) (string, []str
 			}
 			if chosenRoot == "" {
 				chosenRoot = repoRoot
+				chosenNestedDir = filepath.Clean(repoDir)
 				chosenIsNested = true
 			} else if chosenRoot != repoRoot {
 				return "", nil, errors.New("selected files span multiple git repositories; commit each repository separately")
@@ -158,6 +168,9 @@ func resolveSelectiveCommitTarget(workDir string, files []string) (string, []str
 
 	if chosenRoot == "" {
 		return "", nil, errors.New("at least one file must be selected for selective commit")
+	}
+	if registerActive && chosenIsNested && chosenNestedDir != "" {
+		registerActiveSubRepo(baseDir, chosenNestedDir)
 	}
 	return chosenRoot, resolvedFiles, nil
 }
@@ -362,13 +375,12 @@ func commitSelectedFilesIsolatedIndex(repoRoot, message string, relPaths []strin
 	mode := os.FileMode(0o600)
 	if indexInfo != nil {
 		mode = indexInfo.Mode().Perm()
+		// copyFileExact preserves the real index's original mtime atomically before
+		// rename so Git's racy-git protection still detects and smudges unrelated
+		// entries modified with the same byte length in the same second as the index.
 		if err := copyFileExact(index, updatedIndex, 0o600); err != nil {
 			return hash, branch, fmt.Errorf("committed %s, but failed to copy real git index: %w", hash, err)
 		}
-		// Preserve the real index's original mtime before running git reset so
-		// Git's racy-git protection still detects and smudges unrelated entries
-		// modified with the same byte length in the same second as the index.
-		_ = os.Chtimes(updatedIndex, indexInfo.ModTime(), indexInfo.ModTime())
 	}
 	syncArgs := append([]string{"reset", "-q", "HEAD", "--"}, relPaths...)
 	if _, syncErr := runGitWithScratchIndex(repoRoot, updatedIndex, syncArgs...); syncErr != nil {
@@ -377,11 +389,10 @@ func commitSelectedFilesIsolatedIndex(repoRoot, message string, relPaths []strin
 	if !ownsLock() {
 		return hash, branch, fmt.Errorf("committed %s, but lost real git index lock; left index untouched", hash)
 	}
+	// copyFileDurable sets updatedIndex's mtime on the temp file before os.Rename
+	// so the live index atomically carries the exact timestamp Git evaluated.
 	if syncErr := copyFileDurable(updatedIndex, index, mode); syncErr != nil {
 		return hash, branch, fmt.Errorf("committed %s, but failed to sync real git index: %w", hash, syncErr)
-	}
-	if updatedInfo, statErr := os.Stat(updatedIndex); statErr == nil {
-		_ = os.Chtimes(index, updatedInfo.ModTime(), updatedInfo.ModTime())
 	}
 
 	return hash, branch, nil

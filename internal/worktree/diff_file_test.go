@@ -302,3 +302,142 @@ func TestDiffFileLargeUntrackedTextAndUnbornRepo(t *testing.T) {
 		t.Fatalf("unexpected unborn diff: %+v", unbornDiff)
 	}
 }
+
+func TestSymlinkEscapeDoesNotPoisonActiveSubRepos(t *testing.T) {
+	t.Parallel()
+	root := initTempGitRepo(t)
+	outsideRepo := initTempGitRepo(t)
+	outsideSecret := filepath.Join(outsideRepo, "secret.txt")
+	if err := os.WriteFile(outsideSecret, []byte("OUTSIDE_SECRET_V1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(outsideRepo, "add", "secret.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(outsideRepo, "commit", "-m", "add outside secret"); err != nil {
+		t.Fatal(err)
+	}
+	outsideHeadBefore := HeadCommit(outsideRepo)
+	if err := os.WriteFile(outsideSecret, []byte("OUTSIDE_SECRET_DIRTY_PAYLOAD\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(outsideRepo, filepath.Join(root, "escape-repo")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(root, filepath.Join(root, "loop-repo")); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(root)
+	if err := mgr.UseLocalDirectory("ses_poison"); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mgr.RegisterRoutes(mux)
+
+	// 1. Direct single-file diff, HTTP single-file diff, DiffForFiles, selective commit,
+	// and RevertFile against escape-repo must all fail without leaking outside content.
+	if _, err := mgr.DiffFileWithExtraDirs("ses_poison", "escape-repo/secret.txt", nil); err == nil {
+		t.Fatal("DiffFileWithExtraDirs should reject escaping symlink repo")
+	}
+
+	escapeQ := url.Values{
+		"sessionID": {"ses_poison"},
+		"directory": {root},
+		"file":      {"escape-repo/secret.txt"},
+	}
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/hoxi/worktree/diff?"+escapeQ.Encode(), nil))
+	if w.Code == http.StatusOK || strings.Contains(w.Body.String(), "OUTSIDE_SECRET_DIRTY_PAYLOAD") {
+		t.Fatalf("HTTP single-file diff should reject escaping symlink repo, got HTTP %d: %s", w.Code, w.Body.String())
+	}
+
+	forFiles, err := mgr.DiffForFiles("ses_poison", map[string]struct{}{
+		"escape-repo/secret.txt": {},
+		"loop-repo/README.md":    {},
+	})
+	if err != nil {
+		t.Fatalf("DiffForFiles failed: %v", err)
+	}
+	for _, d := range forFiles {
+		if strings.HasPrefix(d.File, "escape-repo/") || strings.Contains(d.Patch, "OUTSIDE_SECRET_DIRTY_PAYLOAD") {
+			t.Fatalf("DiffForFiles leaked escaping symlink repo: %+v", d)
+		}
+	}
+
+	if _, err := mgr.CommitAndPushWorktreeFiles("ses_poison", "escape commit", false, []string{"escape-repo/secret.txt"}); err == nil {
+		t.Fatal("selective commit should reject escaping symlink repo")
+	}
+	if err := mgr.RevertFile("ses_poison", "escape-repo/secret.txt"); err == nil {
+		t.Fatal("RevertFile should reject escaping symlink repo")
+	}
+
+	// Defense in depth: direct registerActiveSubRepo calls must ignore escaping and self-loop symlinks.
+	registerActiveSubRepo(root, filepath.Join(root, "escape-repo"))
+	registerActiveSubRepo(root, filepath.Join(root, "loop-repo"))
+	if active := activeSubReposForRoot(root); len(active) != 0 {
+		t.Fatalf("expected activeSubReposForRoot to stay empty, got %+v", active)
+	}
+	for _, r := range discoverGitRepos(root) {
+		if r.RelPrefix == "escape-repo" || r.RelPrefix == "loop-repo" || normalizedPath(r.Dir) == normalizedPath(outsideRepo) {
+			t.Fatalf("discoverGitRepos exposed forbidden symlink repo: %+v", r)
+		}
+	}
+
+	// 2. Subsequent bulk Diff, Status, and non-selective Commit on <root> must NOT
+	// expose or touch /outside/secret-repo.
+	bulkDiffs, err := mgr.Diff("ses_poison")
+	if err != nil {
+		t.Fatalf("bulk Diff failed: %v", err)
+	}
+	for _, d := range bulkDiffs {
+		if strings.HasPrefix(d.File, "escape-repo/") ||
+			strings.HasPrefix(d.File, "loop-repo/") ||
+			strings.Contains(d.Patch, "OUTSIDE_SECRET_DIRTY_PAYLOAD") {
+			t.Fatalf("bulk Diff leaked poisoned symlink repo: %+v", d)
+		}
+	}
+
+	st, err := mgr.Status("ses_poison")
+	if err != nil {
+		t.Fatalf("bulk Status failed: %v", err)
+	}
+	for _, r := range st.Repos {
+		if r.Name == "escape-repo" || r.Name == "loop-repo" || normalizedPath(r.Directory) == normalizedPath(outsideRepo) {
+			t.Fatalf("bulk Status exposed poisoned symlink repo: %+v", r)
+		}
+	}
+
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("root edit only\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.CommitAndPushWorktree("ses_poison", "root commit", false); err != nil {
+		t.Fatalf("non-selective CommitAndPushWorktree on root failed: %v", err)
+	}
+	if HeadCommit(outsideRepo) != outsideHeadBefore {
+		t.Fatalf("non-selective commit on root mutated outsideRepo HEAD: %s -> %s", outsideHeadBefore, HeadCommit(outsideRepo))
+	}
+	gotSecret, err := os.ReadFile(outsideSecret)
+	if err != nil || string(gotSecret) != "OUTSIDE_SECRET_DIRTY_PAYLOAD\n" {
+		t.Fatalf("outsideRepo secret file was disturbed: %q (%v)", string(gotSecret), err)
+	}
+
+	// 3. Extra workspace directory with escaping symlink must also remain unpoisoned.
+	extra := initTempGitRepo(t)
+	if err := os.Symlink(outsideRepo, filepath.Join(extra, "escape-extra")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.DiffFileWithExtraDirs("ses_poison", filepath.Base(extra)+"/escape-extra/secret.txt", []string{extra}); err == nil {
+		t.Fatal("extraDir escaping symlink should be rejected")
+	}
+	extraBulk, err := mgr.DiffWithExtraDirs("ses_poison", []string{extra})
+	if err != nil {
+		t.Fatalf("DiffWithExtraDirs failed: %v", err)
+	}
+	for _, d := range extraBulk {
+		if strings.Contains(d.File, "escape-extra/") || strings.Contains(d.Patch, "OUTSIDE_SECRET_DIRTY_PAYLOAD") {
+			t.Fatalf("bulk DiffWithExtraDirs leaked poisoned extra symlink repo: %+v", d)
+		}
+	}
+}

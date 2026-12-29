@@ -270,3 +270,36 @@ func truncatePatchOnBoundary(patch string, limit int) string {
 	}
 	return sub
 }
+
+func regularFileStaysWithinRepo(repoDir, fullPath string) bool {
+	resolvedRepo, errRepo := filepath.EvalSymlinks(repoDir)
+	if errRepo != nil {
+		return false
+	}
+	return regularFileStaysWithinResolvedRepo(filepath.Clean(resolvedRepo), fullPath)
+}
+
+func regularFileStaysWithinResolvedRepo(resolvedRepo, fullPath string) bool {
+	resolvedFile, errFile := filepath.EvalSymlinks(fullPath)
+	if errFile != nil {
+		return false
+	}
+	resolvedFile = filepath.Clean(resolvedFile)
+	return resolvedFile == resolvedRepo || strings.HasPrefix(resolvedFile, resolvedRepo+string(filepath.Separator))
+}
+
+// subRepoStaysWithinRoot reports whether subRepoDir resolves strictly beneath
+// baseDir, rejecting symlink escapes to external directories and self-loops.
+func subRepoStaysWithinRoot(baseDir, subRepoDir string) bool {
+	resolvedBase, errBase := filepath.EvalSymlinks(baseDir)
+	if errBase != nil {
+		return false
+	}
+	resolvedSub, errSub := filepath.EvalSymlinks(subRepoDir)
+	if errSub != nil {
+		return false
+	}
+	resolvedBase = filepath.Clean(resolvedBase)
+	resolvedSub = filepath.Clean(resolvedSub)
+	return resolvedSub != resolvedBase && strings.HasPrefix(resolvedSub, resolvedBase+string(filepath.Separator))
+}

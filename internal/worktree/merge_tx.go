@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/hoxiai/hoxi/internal/subproc"
 )
@@ -79,6 +80,10 @@ func resolveGitIndexFile(repoRoot string) (string, error) {
 }
 
 func writeReaderAtomic(r io.Reader, dst string, mode os.FileMode, syncFile bool) error {
+	return writeReaderAtomicWithModTime(r, dst, mode, syncFile, time.Time{})
+}
+
+func writeReaderAtomicWithModTime(r io.Reader, dst string, mode os.FileMode, syncFile bool, modTime time.Time) error {
 	dir := filepath.Dir(dst)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -113,6 +118,9 @@ func writeReaderAtomic(r io.Reader, dst string, mode os.FileMode, syncFile bool)
 		_ = os.Remove(tmpDst)
 		return err
 	}
+	if !modTime.IsZero() {
+		_ = os.Chtimes(tmpDst, modTime, modTime)
+	}
 	if err := os.Rename(tmpDst, dst); err != nil {
 		_ = os.Remove(tmpDst)
 		return err
@@ -126,7 +134,11 @@ func copyFileExact(src, dst string, mode os.FileMode) error {
 		return err
 	}
 	defer in.Close()
-	return writeReaderAtomic(in, dst, mode, false)
+	var modTime time.Time
+	if info, statErr := in.Stat(); statErr == nil {
+		modTime = info.ModTime()
+	}
+	return writeReaderAtomicWithModTime(in, dst, mode, false, modTime)
 }
 
 func copyFileDurable(src, dst string, mode os.FileMode) error {
@@ -135,7 +147,11 @@ func copyFileDurable(src, dst string, mode os.FileMode) error {
 		return err
 	}
 	defer in.Close()
-	return writeReaderAtomic(in, dst, mode, true)
+	var modTime time.Time
+	if info, statErr := in.Stat(); statErr == nil {
+		modTime = info.ModTime()
+	}
+	return writeReaderAtomicWithModTime(in, dst, mode, true, modTime)
 }
 
 func hasDotGitSegment(rel string) bool {

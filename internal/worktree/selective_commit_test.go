@@ -485,3 +485,225 @@ func TestSelectiveCommitPreservesRacyIndexDetectionForUnselectedSameSizeEdit(t *
 		t.Fatalf("expected unselected same-size racy edit b.txt to remain dirty in git status, got %q", status)
 	}
 }
+
+type recordedLedgerCall struct {
+	scope           string
+	sessionID       string
+	clientRequestID string
+	digest          string
+	meta            map[string]string
+}
+
+type stubCommitLedger struct {
+	admitted  []recordedLedgerCall
+	completed []string
+	aborted   []string
+	unknown   []string
+}
+
+func (l *stubCommitLedger) AdmitCommit(scope, sessionID, clientRequestID, digest string, meta map[string]string) CommitAdmissionDecision {
+	cloned := make(map[string]string, len(meta))
+	for k, v := range meta {
+		cloned[k] = v
+	}
+	l.admitted = append(l.admitted, recordedLedgerCall{
+		scope:           scope,
+		sessionID:       sessionID,
+		clientRequestID: clientRequestID,
+		digest:          digest,
+		meta:            cloned,
+	})
+	return CommitAdmissionDecision{State: CommitAdmissionNew}
+}
+
+func (l *stubCommitLedger) CompleteCommit(scope, clientRequestID string, _ int, _ []byte) {
+	l.completed = append(l.completed, scope+":"+clientRequestID)
+}
+
+func (l *stubCommitLedger) AbortUncommittedCommit(scope, clientRequestID string) {
+	l.aborted = append(l.aborted, scope+":"+clientRequestID)
+}
+
+func (l *stubCommitLedger) MarkCommitUnknown(scope, clientRequestID, _ string) {
+	l.unknown = append(l.unknown, scope+":"+clientRequestID)
+}
+
+func TestSelectiveCommitNestedRepoRecordsNestedWorkDirAndPreHeadInLedger(t *testing.T) {
+	t.Parallel()
+	// Case 1: Nested Git repo inside a parent Git repo.
+	root := initTempGitRepo(t)
+	parentHead := ObserveGitHead(root)
+
+	adminDir := filepath.Join(root, "admin")
+	initNestedGitRepo(t, adminDir)
+	fileA := filepath.Join(adminDir, "src", "a.vue")
+	fileB := filepath.Join(adminDir, "src", "b.vue")
+	if err := os.MkdirAll(filepath.Dir(fileA), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fileA, []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fileB, []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(adminDir, "add", "-A"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(adminDir, "commit", "-m", "init admin"); err != nil {
+		t.Fatal(err)
+	}
+	adminHeadBefore := ObserveGitHead(adminDir)
+	if adminHeadBefore == "" || adminHeadBefore == parentHead {
+		t.Fatalf("expected distinct parent (%q) and admin (%q) HEAD SHAs", parentHead, adminHeadBefore)
+	}
+	canonicalAdmin, err := resolveCanonicalGitRoot(adminDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(fileA, []byte("v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Also add an escaping symlink repo to ensure ledger pre-resolution does not poison activeSubReposByRoot.
+	outsideRepo := initTempGitRepo(t)
+	if err := os.WriteFile(filepath.Join(outsideRepo, "README.md"), []byte("outside\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideRepo, filepath.Join(root, "escape-repo")); err != nil {
+		t.Fatal(err)
+	}
+
+	ledger := &stubCommitLedger{}
+	mgr := NewManager(root)
+	mgr.SetCommitLedger(ledger)
+	if err := mgr.UseLocalDirectory("ses_nested_ledger"); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mgr.RegisterRoutes(mux)
+
+	postCommit := func(payload map[string]any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(payload)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/hoxi/worktree/commit", bytes.NewReader(raw)))
+		return rec
+	}
+
+	rec := postCommit(map[string]any{
+		"sessionID":       "ses_nested_ledger",
+		"directory":       root,
+		"message":         "feat(admin): commit a",
+		"files":           []string{"admin/src/a.vue"},
+		"clientRequestId": "req-nested-1",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("nested selective commit returned HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(ledger.admitted) != 1 {
+		t.Fatalf("expected 1 ledger admission, got %d", len(ledger.admitted))
+	}
+	adm := ledger.admitted[0]
+	if normalizedPath(adm.meta["workDir"]) != normalizedPath(canonicalAdmin) {
+		t.Fatalf("ledger meta workDir = %q, want nested repo %q (not parent %q)", adm.meta["workDir"], canonicalAdmin, root)
+	}
+	if adm.meta["preHead"] != adminHeadBefore {
+		t.Fatalf("ledger meta preHead = %q, want nested repo HEAD %q (not parent %q)", adm.meta["preHead"], adminHeadBefore, parentHead)
+	}
+	ev := ObserveCommitEvidence(adm.meta["workDir"], adm.meta["preHead"])
+	if advanced, _ := ev["headAdvanced"].(bool); !advanced {
+		t.Fatalf("ObserveCommitEvidence should detect nested repo HEAD advance, got %+v", ev)
+	}
+
+	// Case 2: Commit succeeds in nested repo, then push fails (no remote) -> ledger must mark unknown, not abort.
+	adminHeadBeforePush := ObserveGitHead(adminDir)
+	if err := os.WriteFile(fileB, []byte("v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	recPush := postCommit(map[string]any{
+		"sessionID":       "ses_nested_ledger",
+		"directory":       root,
+		"message":         "feat(admin): commit b with failing push",
+		"push":            true,
+		"files":           []string{"admin/src/b.vue"},
+		"clientRequestId": "req-nested-push-fail",
+	})
+	if recPush.Code == http.StatusOK {
+		t.Fatalf("expected push without remote to fail, got 200: %s", recPush.Body.String())
+	}
+	if len(ledger.unknown) != 1 || len(ledger.aborted) != 0 {
+		t.Fatalf("expected MarkCommitUnknown after nested commit + push failure, unknown=%v aborted=%v", ledger.unknown, ledger.aborted)
+	}
+	admPush := ledger.admitted[1]
+	if admPush.meta["preHead"] != adminHeadBeforePush || normalizedPath(admPush.meta["workDir"]) != normalizedPath(canonicalAdmin) {
+		t.Fatalf("unexpected push-fail admission meta: %+v", admPush.meta)
+	}
+
+	// Case 3: Rejection path — escaping symlink file must abort cleanly and never poison activeSubReposByRoot.
+	recEscape := postCommit(map[string]any{
+		"sessionID":       "ses_nested_ledger",
+		"directory":       root,
+		"message":         "escape attempt",
+		"files":           []string{"escape-repo/README.md"},
+		"clientRequestId": "req-nested-escape",
+	})
+	if recEscape.Code == http.StatusOK {
+		t.Fatalf("escaping symlink selective commit should fail, got 200")
+	}
+	if len(ledger.aborted) != 1 {
+		t.Fatalf("expected rejected escaping commit to abort ledger record, aborted=%v", ledger.aborted)
+	}
+	for _, r := range activeSubReposForRoot(root) {
+		if r.RelPrefix == "escape-repo" || normalizedPath(r.Dir) == normalizedPath(outsideRepo) {
+			t.Fatalf("escaping symlink poisoned activeSubReposByRoot: %+v", r)
+		}
+	}
+
+	// Case 4: Non-git umbrella directory containing nested repo sub-a.
+	umbrella := t.TempDir()
+	subA := filepath.Join(umbrella, "sub-a")
+	initNestedGitRepo(t, subA)
+	if err := os.WriteFile(filepath.Join(subA, "file.txt"), []byte("u1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(subA, "add", "-A"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(subA, "commit", "-m", "init sub-a"); err != nil {
+		t.Fatal(err)
+	}
+	subAHeadBefore := ObserveGitHead(subA)
+	canonicalSubA, err := resolveCanonicalGitRoot(subA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subA, "file.txt"), []byte("u2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	uLedger := &stubCommitLedger{}
+	uMgr := NewManager(umbrella)
+	uMgr.SetCommitLedger(uLedger)
+	uMux := http.NewServeMux()
+	uMgr.RegisterRoutes(uMux)
+	rawU, _ := json.Marshal(map[string]any{
+		"sessionID":       "__root__",
+		"directory":       umbrella,
+		"message":         "feat(sub-a): update",
+		"files":           []string{"sub-a/file.txt"},
+		"clientRequestId": "req-umbrella-1",
+	})
+	uRec := httptest.NewRecorder()
+	uMux.ServeHTTP(uRec, httptest.NewRequest(http.MethodPost, "/api/hoxi/worktree/commit", bytes.NewReader(rawU)))
+	if uRec.Code != http.StatusOK {
+		t.Fatalf("umbrella nested selective commit failed: HTTP %d %s", uRec.Code, uRec.Body.String())
+	}
+	if len(uLedger.admitted) != 1 {
+		t.Fatalf("expected 1 umbrella ledger admission, got %d", len(uLedger.admitted))
+	}
+	uAdm := uLedger.admitted[0]
+	if normalizedPath(uAdm.meta["workDir"]) != normalizedPath(canonicalSubA) || uAdm.meta["preHead"] != subAHeadBefore {
+		t.Fatalf("umbrella ledger meta = %+v, want workDir=%q preHead=%q", uAdm.meta, canonicalSubA, subAHeadBefore)
+	}
+}

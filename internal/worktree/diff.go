@@ -58,6 +58,9 @@ func registerActiveSubRepo(baseDir, subRepoDir string) {
 	if baseDir == "" || subRepoDir == "" || baseDir == subRepoDir {
 		return
 	}
+	if !subRepoStaysWithinRoot(baseDir, subRepoDir) {
+		return
+	}
 	rel, err := filepath.Rel(baseDir, subRepoDir)
 	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
 		return
@@ -92,11 +95,17 @@ func activeSubReposForRoot(baseDir string) []gitRepoTarget {
 		discoveredReposMu.RUnlock()
 		return nil
 	}
-	out := make([]gitRepoTarget, 0, len(byRoot))
+	raw := make([]gitRepoTarget, 0, len(byRoot))
 	for _, target := range byRoot {
-		out = append(out, target)
+		raw = append(raw, target)
 	}
 	discoveredReposMu.RUnlock()
+	out := make([]gitRepoTarget, 0, len(raw))
+	for _, target := range raw {
+		if subRepoStaysWithinRoot(baseDir, target.Dir) {
+			out = append(out, target)
+		}
+	}
 	return out
 }
 
@@ -201,8 +210,13 @@ func discoverGitRepos(rawDir string) []gitRepoTarget {
 	cached, ok := discoveredReposCache[baseDir]
 	discoveredReposMu.RUnlock()
 	if ok && cached.modTime == modNano && now.Before(cached.expiresAt) {
-		out := make([]gitRepoTarget, len(cached.repos))
-		copy(out, cached.repos)
+		out := make([]gitRepoTarget, 0, len(cached.repos))
+		for _, r := range cached.repos {
+			if r.RelPrefix != "" && !subRepoStaysWithinRoot(baseDir, r.Dir) {
+				continue
+			}
+			out = append(out, r)
+		}
 		return out
 	}
 
@@ -219,6 +233,9 @@ func discoverGitRepos(rawDir string) []gitRepoTarget {
 		if len(nested) > 0 {
 			seen := make(map[string]struct{}, len(nested))
 			for _, r := range nested {
+				if !subRepoStaysWithinRoot(baseDir, r.Dir) {
+					continue
+				}
 				seen[r.RelPrefix] = struct{}{}
 				result = append(result, r)
 			}
@@ -280,16 +297,15 @@ func isWithinNestedRepo(relPath string, nestedPrefixes map[string]struct{}) bool
 	return false
 }
 
-func resolveRepoForRelPath(workDir, cleanedRelPath string) (string, string) {
+// findRepoForRelPath locates the nearest enclosing Git repository for
+// cleanedRelPath under workDir without mutating activeSubReposByRoot.
+func findRepoForRelPath(workDir, cleanedRelPath string) (string, string) {
 	baseDir := filepath.Clean(workDir)
 	absTarget := filepath.Join(baseDir, cleanedRelPath)
 	curr := filepath.Dir(absTarget)
 	for {
 		if hasGitMarker(curr) {
 			if subRel, err := filepath.Rel(curr, absTarget); err == nil && subRel != "." && !strings.HasPrefix(subRel, "..") {
-				if curr != baseDir {
-					registerActiveSubRepo(baseDir, curr)
-				}
 				return curr, subRel
 			}
 		}
@@ -299,6 +315,15 @@ func resolveRepoForRelPath(workDir, cleanedRelPath string) (string, string) {
 		curr = filepath.Dir(curr)
 	}
 	return baseDir, cleanedRelPath
+}
+
+func resolveRepoForRelPath(workDir, cleanedRelPath string) (string, string) {
+	baseDir := filepath.Clean(workDir)
+	curr, subRel := findRepoForRelPath(baseDir, cleanedRelPath)
+	if curr != baseDir && subRepoStaysWithinRoot(baseDir, curr) {
+		registerActiveSubRepo(baseDir, curr)
+	}
+	return curr, subRel
 }
 
 func prefixPatchFilePaths(patch, file, relFile string) string {
@@ -683,12 +708,15 @@ func (m *worktreeManager) DiffForFiles(sessionID string, edited map[string]struc
 	seenRepoDirs := make(map[string]struct{})
 	var targetRepos []gitRepoTarget
 	for relFile := range edited {
-		cleaned := filepath.FromSlash(strings.TrimPrefix(strings.TrimSpace(relFile), "./"))
-		if cleaned == "" || cleaned == "." || strings.HasPrefix(cleaned, "..") {
+		cleaned := filepath.Clean(filepath.FromSlash(strings.TrimPrefix(strings.TrimSpace(relFile), "./")))
+		if cleaned == "" || cleaned == "." || strings.HasPrefix(cleaned, "..") || filepath.IsAbs(cleaned) {
 			continue
 		}
 		repoDir, _ := resolveRepoForRelPath(baseDir, cleaned)
 		repoDir = filepath.Clean(repoDir)
+		if repoDir != baseDir && !subRepoStaysWithinRoot(baseDir, repoDir) {
+			continue
+		}
 		if _, exists := seenRepoDirs[repoDir]; exists {
 			continue
 		}
@@ -750,21 +778,4 @@ func (m *worktreeManager) DiffForFiles(sessionID string, edited map[string]struc
 		}
 	}
 	return results, nil
-}
-
-func regularFileStaysWithinRepo(repoDir, fullPath string) bool {
-	resolvedRepo, errRepo := filepath.EvalSymlinks(repoDir)
-	if errRepo != nil {
-		return false
-	}
-	return regularFileStaysWithinResolvedRepo(filepath.Clean(resolvedRepo), fullPath)
-}
-
-func regularFileStaysWithinResolvedRepo(resolvedRepo, fullPath string) bool {
-	resolvedFile, errFile := filepath.EvalSymlinks(fullPath)
-	if errFile != nil {
-		return false
-	}
-	resolvedFile = filepath.Clean(resolvedFile)
-	return resolvedFile == resolvedRepo || strings.HasPrefix(resolvedFile, resolvedRepo+string(filepath.Separator))
 }

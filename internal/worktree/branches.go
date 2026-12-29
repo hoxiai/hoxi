@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -300,13 +301,126 @@ func (m *worktreeManager) deleteBranchIfPresent(branch string) {
 	}
 }
 
+func hasUnsafeRelPathSegment(raw string) bool {
+	for _, part := range strings.Split(filepath.ToSlash(raw), "/") {
+		if part == ".." || strings.EqualFold(part, ".git") {
+			return true
+		}
+	}
+	return false
+}
+
+func cleanRevertRelPath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\x00\r\n") {
+		return "", errors.New("invalid relative file path")
+	}
+	if runtime.GOOS != "windows" && strings.Contains(trimmed, "\\") {
+		return "", errors.New("invalid relative file path")
+	}
+	slash := filepath.ToSlash(trimmed)
+	if filepath.IsAbs(trimmed) || strings.HasPrefix(slash, "/") || strings.HasPrefix(trimmed, `\`) ||
+		(len(slash) >= 2 && slash[1] == ':' && ((slash[0] >= 'a' && slash[0] <= 'z') || (slash[0] >= 'A' && slash[0] <= 'Z'))) {
+		return "", errors.New("invalid relative file path")
+	}
+	if hasUnsafeRelPathSegment(slash) {
+		return "", errors.New("invalid relative file path")
+	}
+	cleaned := filepath.ToSlash(filepath.Clean(filepath.FromSlash(slash)))
+	if cleaned == "" || cleaned == "." || cleaned == ".." ||
+		strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") ||
+		hasUnsafeRelPathSegment(cleaned) {
+		return "", errors.New("invalid relative file path")
+	}
+	return cleaned, nil
+}
+
+// verifyRevertTargetPath verifies that every existing parent directory between
+// repoDir and target is a real (non-symlink) directory staying strictly within
+// repoDir, and returns the target path inside repoDir. A symlink at the final
+// path component itself is allowed so users can revert/unlink a symlink file
+// without ever traversing a symlinked parent directory.
+func verifyRevertTargetPath(repoDir, repoRelSlash string) (string, error) {
+	cleanRepo := filepath.Clean(repoDir)
+	resolvedRepo, err := filepath.EvalSymlinks(cleanRepo)
+	if err != nil {
+		return "", errors.New("invalid repository directory")
+	}
+	resolvedRepo = filepath.Clean(resolvedRepo)
+
+	parts := strings.Split(repoRelSlash, "/")
+	cur := cleanRepo
+	deepestExistingParent := cleanRepo
+	for _, part := range parts[:len(parts)-1] {
+		if part == "" || part == "." || part == ".." || strings.EqualFold(part, ".git") {
+			return "", errors.New("invalid relative file path")
+		}
+		cur = filepath.Join(cur, part)
+		info, statErr := os.Lstat(cur)
+		if os.IsNotExist(statErr) {
+			break
+		}
+		if statErr != nil {
+			return "", fmt.Errorf("inspect parent directory: %w", statErr)
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return "", errors.New("invalid relative file path")
+		}
+		deepestExistingParent = cur
+	}
+	if !regularFileStaysWithinResolvedRepo(resolvedRepo, deepestExistingParent) {
+		return "", errors.New("invalid relative file path")
+	}
+
+	target := filepath.Join(cleanRepo, filepath.FromSlash(repoRelSlash))
+	rel, err := filepath.Rel(cleanRepo, target)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", errors.New("invalid relative file path")
+	}
+	return target, nil
+}
+
+func gitRefHasPath(repoDir, ref, repoRelSlash string) bool {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || strings.HasPrefix(ref, "-") {
+		return false
+	}
+	_, err := runGit(repoDir, "cat-file", "-e", ref+":"+repoRelSlash)
+	return err == nil
+}
+
+func gitIndexHasPath(repoDir, repoRelSlash string) (bool, error) {
+	out, err := runGitRaw(repoDir, "--literal-pathspecs", "ls-files", "-z", "--", repoRelSlash)
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSuffix(out, "\x00") != "", nil
+}
+
+func removeRevertTarget(target string) error {
+	info, err := os.Lstat(target)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return errors.New("cannot revert directory path")
+	}
+	if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 func (m *worktreeManager) RevertFile(sessionID, relPath string) error {
 	m.ops.Lock()
 	defer m.ops.Unlock()
 	sessionID = sanitizeSessionID(sessionID)
-	cleaned := filepath.Clean(strings.TrimPrefix(strings.TrimSpace(relPath), "./"))
-	if cleaned == "" || cleaned == "." || strings.HasPrefix(cleaned, "..") || filepath.IsAbs(cleaned) {
-		return errors.New("invalid relative file path")
+	cleanedSlash, err := cleanRevertRelPath(relPath)
+	if err != nil {
+		return err
 	}
 
 	m.mu.RLock()
@@ -320,27 +434,59 @@ func (m *worktreeManager) RevertFile(sessionID, relPath string) error {
 		if meta.BaseCommit != "" {
 			base = meta.BaseCommit
 		}
-	} else {
+	} else if sessionID != "" && sessionID != "__root__" {
 		candidate := filepath.Join(m.rootDir, ".hoxi", "worktrees", sessionID)
 		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
 			workDir = candidate
 		}
 	}
 
-	repoDir, repoRelPath := resolveRepoForRelPath(workDir, cleaned)
+	if _, err := verifyRevertTargetPath(workDir, cleanedSlash); err != nil {
+		return err
+	}
+	repoDir, repoRelPath := resolveRepoForRelPath(workDir, filepath.FromSlash(cleanedSlash))
 	if !regularFileStaysWithinRepo(workDir, repoDir) {
 		return errors.New("invalid relative file path")
 	}
-	if repoDir != filepath.Clean(workDir) {
+	repoRelSlash, err := cleanRevertRelPath(filepath.ToSlash(repoRelPath))
+	if err != nil {
+		return err
+	}
+	target, err := verifyRevertTargetPath(repoDir, repoRelSlash)
+	if err != nil {
+		return err
+	}
+	if filepath.Clean(repoDir) != filepath.Clean(workDir) {
 		base = "HEAD"
 	}
+	if _, err := runGit(repoDir, "rev-parse", "--git-dir"); err != nil {
+		return fmt.Errorf("not a git repository: %w", err)
+	}
 
-	// Try restoring from base commit or HEAD; if untracked in base, remove the newly added file
-	if _, err := runGit(repoDir, "checkout", base, "--", repoRelPath); err != nil {
-		if _, headErr := runGit(repoDir, "checkout", "HEAD", "--", repoRelPath); headErr != nil {
-			_ = os.Remove(filepath.Join(repoDir, repoRelPath))
+	switch {
+	case gitRefHasPath(repoDir, base, repoRelSlash):
+		if _, err := runGit(repoDir, "--literal-pathspecs", "checkout", base, "--", repoRelSlash); err != nil {
+			return fmt.Errorf("revert %s from %s: %w", repoRelSlash, base, err)
+		}
+	case base != "HEAD" && gitRefHasPath(repoDir, "HEAD", repoRelSlash):
+		if _, err := runGit(repoDir, "--literal-pathspecs", "checkout", "HEAD", "--", repoRelSlash); err != nil {
+			return fmt.Errorf("revert %s from HEAD: %w", repoRelSlash, err)
+		}
+	default:
+		inIndex, indexErr := gitIndexHasPath(repoDir, repoRelSlash)
+		if indexErr != nil {
+			return fmt.Errorf("inspect git index for %s: %w", repoRelSlash, indexErr)
+		}
+		if inIndex {
+			if _, err := runGit(repoDir, "--literal-pathspecs", "rm", "-f", "--cached", "--", repoRelSlash); err != nil {
+				return fmt.Errorf("unstage %s: %w", repoRelSlash, err)
+			}
+		}
+		if err := removeRevertTarget(target); err != nil {
+			return err
 		}
 	}
+
 	globalRepoDiffCache.invalidate(repoDir)
 	return nil
 }

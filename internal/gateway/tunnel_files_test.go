@@ -290,3 +290,59 @@ func TestTunnelSingleFileDiffNestedAndExtraRepo(t *testing.T) {
 		}
 	}
 }
+
+func TestTunnelSingleFileDiffEscapeSymlinkDoesNotPoisonBulkDiffOrStatus(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("HOXI_HOME", filepath.Join(home, ".hoxi"))
+
+	root := initGatewayGitRepo(t)
+	outsideRepo := initGatewayGitRepo(t)
+	writeTestFile(t, filepath.Join(outsideRepo, "secret.txt"), "TUNNEL_OUTSIDE_SECRET_V1\n")
+	convoyTestGit(t, outsideRepo, "add", "secret.txt")
+	convoyTestGit(t, outsideRepo, "commit", "-q", "-m", "add secret")
+	writeTestFile(t, filepath.Join(outsideRepo, "secret.txt"), "TUNNEL_OUTSIDE_SECRET_EXPOSED\n")
+
+	if err := os.Symlink(outsideRepo, filepath.Join(root, "escape-repo")); err != nil {
+		t.Fatal(err)
+	}
+
+	g := New(0, "test", root, nil, nil)
+	defer g.CloseBrowser()
+	if err := g.worktrees.ForDirectory(root).UseLocalDirectory("ses_tunnel_escape"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Single-file diff targeting symlinked outside repo must be rejected.
+	qEscape := url.Values{
+		"sessionID": {"ses_tunnel_escape"},
+		"directory": {root},
+		"file":      {"escape-repo/secret.txt"},
+	}
+	rec := tunnelGet(g, "/api/hoxi/worktree/diff?"+qEscape.Encode())
+	if rec.Code == http.StatusOK || strings.Contains(rec.Body.String(), "TUNNEL_OUTSIDE_SECRET_EXPOSED") {
+		t.Fatalf("tunnel single-file diff admitted escaping symlink: HTTP %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Subsequent bulk diff over tunnel must NOT expose outsideRepo after the rejected probe.
+	qBulk := url.Values{
+		"sessionID": {"ses_tunnel_escape"},
+		"directory": {root},
+	}
+	bulkRec := tunnelGet(g, "/api/hoxi/worktree/diff?"+qBulk.Encode())
+	if bulkRec.Code != http.StatusOK {
+		t.Fatalf("tunnel bulk diff failed: HTTP %d %s", bulkRec.Code, bulkRec.Body.String())
+	}
+	if strings.Contains(bulkRec.Body.String(), "TUNNEL_OUTSIDE_SECRET_EXPOSED") || strings.Contains(bulkRec.Body.String(), "escape-repo/secret.txt") {
+		t.Fatalf("tunnel bulk diff leaked poisoned symlink repo: %s", bulkRec.Body.String())
+	}
+
+	// 3. Subsequent status over tunnel must NOT include outsideRepo or escape-repo.
+	statusRec := tunnelGet(g, "/api/hoxi/worktree/status?"+qBulk.Encode())
+	if statusRec.Code != http.StatusOK {
+		t.Fatalf("tunnel status failed: HTTP %d %s", statusRec.Code, statusRec.Body.String())
+	}
+	if strings.Contains(statusRec.Body.String(), "escape-repo") || strings.Contains(statusRec.Body.String(), outsideRepo) {
+		t.Fatalf("tunnel status exposed poisoned symlink repo: %s", statusRec.Body.String())
+	}
+}

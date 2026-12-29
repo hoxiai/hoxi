@@ -255,6 +255,7 @@ func (m *worktreeManager) registerRoutes(mux *http.ServeMux) {
 		}
 		targetMgr := m.scoped(selected, body.SessionID)
 		workDir := targetMgr.resolveWorkDir(body.SessionID)
+		commitRepoDir := workDir
 		ledger := targetMgr.commitLedger()
 		var scope string
 		var preHead string
@@ -263,14 +264,20 @@ func (m *worktreeManager) registerRoutes(mux *http.ServeMux) {
 			unlockScope := targetMgr.lockCommitScope(scope)
 			defer unlockScope()
 
+			if body.SessionDiffs == nil && body.Files != nil {
+				if resolvedRoot, _, resolveErr := resolveSelectiveCommitTargetReadOnly(workDir, *body.Files); resolveErr == nil && resolvedRoot != "" {
+					commitRepoDir = resolvedRoot
+				}
+			}
+
 			var digestFiles []string
 			if body.Files != nil {
 				digestFiles = *body.Files
 			}
 			digest := CommitRequestDigestWithFiles(scope, body.Message, body.Push, body.SessionDiffs, digestFiles, body.Files != nil)
-			preHead = ObserveGitHead(workDir)
+			preHead = ObserveGitHead(commitRepoDir)
 			dec := ledger.AdmitCommit(scope, strings.TrimSpace(body.SessionID), clientReqID, digest, map[string]string{
-				"workDir": workDir,
+				"workDir": commitRepoDir,
 				"preHead": preHead,
 			})
 			switch dec.State {
@@ -304,8 +311,8 @@ func (m *worktreeManager) registerRoutes(mux *http.ServeMux) {
 		}
 		if err != nil {
 			if clientReqID != "" && ledger != nil {
-				postHead := ObserveGitHead(workDir)
-				if res.Commit != "" || (preHead != "" && postHead != "" && postHead != preHead) {
+				postHead := ObserveGitHead(commitRepoDir)
+				if res.Commit != "" || (postHead != "" && postHead != preHead) {
 					ledger.MarkCommitUnknown(scope, clientReqID, err.Error())
 				} else {
 					ledger.AbortUncommittedCommit(scope, clientReqID)
