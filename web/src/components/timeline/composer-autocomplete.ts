@@ -366,7 +366,8 @@ export function createComposerAutocomplete(
   setText: Setter<string>,
   sessionID: Accessor<string | null>,
   onApplied?: (nextCursor?: number) => void,
-  cursorOffset?: Accessor<number>
+  cursorOffset?: Accessor<number>,
+  extraMentions?: (query: string) => AutocompleteItem[]
 ) {
   const [suggestions, setSuggestions] = createSignal<AutocompleteItem[]>([]);
   const [selectedIndex, setSelectedIndex] = createSignal(0);
@@ -568,12 +569,14 @@ export function createComposerAutocomplete(
 
     const cachedFiles = readCachedFileSearch(dir, trimmedQuery);
     const contextItems = buildContextItems();
+    const extraItems = extraMentions ? extraMentions(trimmedQuery) : undefined;
     const publishMentions = (files: readonly string[]) => {
       setSuggestions(
         buildMentionSuggestions({
           query: trimmedQuery,
           subagents: delegatableSubagents,
           profiles,
+          extraItems,
           contextItems,
           files,
         })

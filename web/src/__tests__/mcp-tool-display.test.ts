@@ -14,6 +14,8 @@ import {
   kiloToolIconName,
 } from "../components/timeline/tool-card-helpers";
 import { resolveMcpToolDisplay } from "../components/timeline/mcp-tool-display";
+import { parseAppMeshToolPayload } from "../components/timeline/AppMeshToolBody";
+import { buildMentionSuggestions } from "../components/timeline/composer-mention-helpers";
 import { summarizeStepTarget } from "../components/timeline/context-activity-summary";
 import type { MessagePart } from "../services/sse-types";
 
@@ -80,7 +82,7 @@ function mkTool(tool: string, state: Partial<ToolPart["state"]> & { status?: Too
     state: {
       status: "completed",
       input: state.input ?? {},
-      output: "ok",
+      output: (state as { output?: string }).output ?? "ok",
       title: state.title ?? "",
       metadata: {},
       time: { start: 1, end: 2 },
@@ -301,5 +303,66 @@ describe("MCP tool display", () => {
     assertEqual(kiloToolIconName(appAskCall.tool, appAskCall), "task");
     assertEqual(formatToolDisplayName(appAskCall.tool, appAskCall), zh.actionAppAsk);
     assertEqual(extractDescription(appAskCall), "shopark · read — Summarize yesterday unshipped orders");
+  });
+
+  it("parses structured hoxi-app-mesh tool results safely and supports extension @mention items", () => {
+    const askPart = mkTool("call_mcp_tool", {
+      input: { ServerName: "hoxi-app-mesh", ToolName: "hoxi_app_ask", Arguments: { targetAppId: "shopark", goal: "check" } },
+      output: JSON.stringify({
+        ok: true,
+        targetAppId: "shopark",
+        targetApp: "ShopArk",
+        accountLabel: "US Store",
+        targetSessionId: "ses_target_42",
+        accessMode: "read",
+        summary: "3 orders pending fulfillment",
+        durationMs: 1420,
+        pendingApprovalsCount: 1,
+      }),
+    });
+    const parsedAsk = parseAppMeshToolPayload(askPart);
+    assertTrue(parsedAsk !== null, "expected parsed hoxi_app_ask payload");
+    assertEqual(parsedAsk!.kind, "hoxi_app_ask");
+    assertEqual(parsedAsk!.targetApp, "ShopArk");
+    assertEqual(parsedAsk!.accountLabel, "US Store");
+    assertEqual(parsedAsk!.targetSessionId, "ses_target_42");
+    assertEqual(parsedAsk!.pendingApprovalsCount, 1);
+
+    const invokePart = mkTool("mcp__hoxi-app-mesh__hoxi_app_invoke", {
+      input: { targetAppId: "shopark", capability: "commerce.product.import" },
+      output: JSON.stringify({
+        ok: true,
+        targetAppId: "shopark",
+        capability: "commerce.product.import",
+        access: "write_draft",
+        uiTarget: { deepLink: "hoxi://app/shopark/products", tabId: "products" },
+        entityUris: ["hoxi://workspace/product/lamp", "https://evil.example/ignored"],
+        result: { draftId: "drf_1" },
+      }),
+    });
+    const parsedInvoke = parseAppMeshToolPayload(invokePart);
+    assertTrue(parsedInvoke !== null, "expected parsed hoxi_app_invoke payload");
+    assertEqual(parsedInvoke!.uiTarget?.appId, "shopark");
+    assertEqual(parsedInvoke!.uiTarget?.tabId, "products");
+    assertEqual(parsedInvoke!.entityUris?.length, 1);
+
+    const evilLinkPart = mkTool("mcp__hoxi-app-mesh__hoxi_app_invoke", {
+      input: { targetAppId: "shopark", capability: "commerce.product.import" },
+      output: JSON.stringify({
+        ok: true,
+        targetAppId: "shopark",
+        uiTarget: { deepLink: "javascript:alert(1)" },
+      }),
+    });
+    assertEqual(parseAppMeshToolPayload(evilLinkPart)?.uiTarget, undefined);
+
+    const suggestions = buildMentionSuggestions({
+      query: "shop",
+      subagents: [],
+      extraItems: [{ type: "context", label: "@app:shopark", detail: "ShopArk", insertText: "@app:shopark " }],
+      contextItems: [{ type: "context", label: "@changes", detail: "Changes", insertText: "@changes " }],
+      files: [],
+    });
+    assertEqual(suggestions[0]?.label, "@app:shopark");
   });
 });

@@ -9,6 +9,7 @@ import { findQuestionReply, questionSummaryText } from "../../store/question-ans
 import { Icon, type IconName } from "../icons";
 import FileDiffBlock from "../inspector/LazyFileDiffBlock";
 import AgentReportBody from "./AgentReportBody";
+import AppMeshToolBody, { isAppMeshTool } from "./AppMeshToolBody";
 import QuestionToolBody from "./question-card";
 import ReadToolBody, { ToolMediaAttachmentsStrip } from "./ReadToolBody";
 import ShellOutputView from "./ShellOutputView";
@@ -720,8 +721,13 @@ export function ToolCardExpandedBody(props: {
         />
       </Show>
 
+      {/* Case 3.8: Cross-App Mesh Tool -> Target summary, approval badge, and quick jump */}
+      <Show when={isAppMeshTool(props.part)}>
+        <AppMeshToolBody part={props.part} />
+      </Show>
+
       {/* Case 4: Generic / Search Tool */}
-      <Show when={!props.isShell && !props.isEdit && !props.isTodo && !props.isQuestion && !isAgentReportTool(props.part.tool) && !isFileRead()}>
+      <Show when={!props.isShell && !props.isEdit && !props.isTodo && !props.isQuestion && !isAgentReportTool(props.part.tool) && !isFileRead() && !isAppMeshTool(props.part)}>
         <div class="p-3 flex flex-col gap-2.5 text-[12px]">
           <Show when={Object.keys(displayInput()).length > 0}>
             <div class="min-w-0">

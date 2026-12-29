@@ -505,6 +505,18 @@ export function focusFirstRunningSession(targetSessionID?: string, directory?: s
 }
 
 type OpenAppIntent = (intent: DesktopIntent) => void;
+let activeOpenAppIntent: OpenAppIntent | undefined;
+
+export function canOpenAppDeepLink(): boolean {
+  return Boolean(activeOpenAppIntent);
+}
+
+export function openAppDeepLink(appID: string, tab?: string): boolean {
+  const target = appID.trim();
+  if (!target || !activeOpenAppIntent) return false;
+  activeOpenAppIntent({ action: "open-app", appID: target, ...(tab?.trim() ? { tab: tab.trim() } : {}) });
+  return true;
+}
 
 export function applyDesktopIntent(intent: DesktopIntent | null | undefined, openApp?: OpenAppIntent): void {
   if (!intent) return;
@@ -649,6 +661,7 @@ async function consumeAndOpenDesktopIntent(openApp?: OpenAppIntent): Promise<voi
  * re-resolves the pending link as sessions load. Returns a disposer.
  */
 export function startDeepLinkNavigation(openApp?: OpenAppIntent): () => void {
+  activeOpenAppIntent = openApp;
   const disposeRoot = createRoot((dispose) => {
     createEffect(() => {
       const queuedDir = pendingFocusDirectory();
@@ -691,6 +704,7 @@ export function startDeepLinkNavigation(openApp?: OpenAppIntent): () => void {
   const unsubscribe = onDesktopIntent(() => void consumeAndOpenDesktopIntent(openApp));
   void consumeAndOpenDesktopIntent(openApp);
   return () => {
+    if (activeOpenAppIntent === openApp) activeOpenAppIntent = undefined;
     unsubscribe();
     setAppLinkConfirmation(undefined);
     disposeRoot();

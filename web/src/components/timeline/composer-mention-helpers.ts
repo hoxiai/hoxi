@@ -86,6 +86,7 @@ export function buildMentionSuggestions(params: {
   query: string;
   subagents: readonly SubagentEntry[];
   profiles?: readonly DataProfileItem[];
+  extraItems?: readonly AutocompleteItem[];
   contextItems: readonly AutocompleteItem[];
   files: readonly string[];
 }): AutocompleteItem[] {
@@ -133,6 +134,7 @@ export function buildMentionSuggestions(params: {
 
   return [
     ...matchedSubagents,
+    ...(params.extraItems ?? []).slice(0, 6),
     ...matchedProfiles,
     ...params.contextItems.slice(0, 5),
     ...fileItems,
