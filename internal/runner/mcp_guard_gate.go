@@ -109,7 +109,7 @@ func (s *Service) gateMCPGuardApproval(
 // ResolvePendingMCPGuardApprovals unblocks any waiting desktop-only
 // hoxi_mcp_guard approvals for serverKey after the user accepts or resets that
 // server's alert in Settings -> Extensions.
-func (s *Service) ResolvePendingMCPGuardApprovals(serverKey string) {
+func (s *Service) ResolvePendingMCPGuardApprovals(serverKey string, accepted bool) {
 	if s == nil || s.gate == nil {
 		return
 	}
@@ -125,6 +125,10 @@ func (s *Service) ResolvePendingMCPGuardApprovals(serverKey string) {
 		}
 		metaKey := strings.ToLower(strings.TrimSpace(firstString(itemMetadata(pa.req)["mcpGuardServerKey"])))
 		if metaKey == want {
+			if !accepted {
+				pa.tryReplyLocked(approvalReply{Reply: "reject", Source: "desktop", Message: "MCP baseline reset"})
+				continue
+			}
 			pa.tryReplyLocked(approvalReply{
 				Reply:   "once",
 				Source:  "desktop",

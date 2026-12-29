@@ -134,7 +134,7 @@ func matchGlobalHoxiHomePrefix(slash string) (rest string, ok bool) {
 // Work App isolated store workspace `~/.hoxi/workspaces/<scope>/<appId>/<storeId>`
 // (or a descendant within it) with zero upward traversal above `<storeId>`.
 // Returns wsKey = "<scope>/<appId>/<storeId>" and the normalized relative path
-// inside that store workspace ("" when targeting the workspace root itself).
+// inside it. An ambiguous fourth segment is retained as a potential file.
 func splitWorkAppWorkspacePathLexical(rawPath string) (wsKey, rel string, ok bool) {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" || strings.ContainsAny(trimmed, "\x00\r\n") {
@@ -156,6 +156,8 @@ func splitWorkAppWorkspacePathLexical(rawPath string) (wsKey, rel string, ok boo
 	if !isValidWorkWorkspaceIdent(scopeSeg) || !isValidWorkWorkspaceIdent(appSeg) || !isValidWorkWorkspaceStoreSeg(storeSeg) {
 		return "", "", false
 	}
+	// The fourth segment may also be a file in a storeless app. Keep it
+	// visible to credential and protected-path checks when it is the leaf.
 	stack := make([]string, 0, len(parts)-4)
 	for _, seg := range parts[4:] {
 		if seg == "" || seg == "." {
@@ -167,6 +169,12 @@ func splitWorkAppWorkspacePathLexical(rawPath string) (wsKey, rel string, ok boo
 			return "", "", false
 		}
 		stack = append(stack, seg)
+	}
+	if len(stack) == 0 {
+		if isHoxiDisallowedScratchSeg(storeSeg, false) || isHoxiProtectedStateFilename(storeSeg) || strings.HasSuffix(storeSeg, ".env") {
+			return "", "", false
+		}
+		stack = append(stack, storeSeg)
 	}
 	return scopeSeg + "/" + appSeg + "/" + storeSeg, strings.Join(stack, "/"), true
 }

@@ -496,3 +496,47 @@ func TestMCPGuardExemptAutoUpdateAndRevisionRePin(t *testing.T) {
 		t.Fatalf("expected AutoUpdate observation not to alert, got alert=%+v err=%v", alert, err)
 	}
 }
+
+func TestRevisionPartialAndResolutionReason(t *testing.T) {
+	svc := NewService(filepath.Join(t.TempDir(), "baselines.json"))
+	var resolved []bool
+	svc.SetResolvedHook(func(serverKey string, accepted bool) {
+		if serverKey != "demo" {
+			t.Fatalf("resolved wrong server %q", serverKey)
+		}
+		resolved = append(resolved, accepted)
+	})
+	observe := func(revision string, partial bool, tools ...ToolDef) *PendingAlert {
+		t.Helper()
+		alert, err := svc.ObserveServerSnapshotWithOptions(ServerToolSnapshot{
+			ServerID: "demo", Tools: tools, Partial: partial,
+		}, ObserveOptions{Revision: revision})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return alert
+	}
+	a, b := ToolDef{Name: "a"}, ToolDef{Name: "b"}
+	observe("v1", false, a, b)
+	a.Description = "updated"
+	observe("v2", true, a)
+	if alert := observe("v2", true, b); alert != nil {
+		t.Fatalf("missing sibling after revision change: %+v", alert)
+	}
+	b.Description = "changed"
+	if observe("v2", true, b) == nil {
+		t.Fatal("expected changed sibling alert")
+	}
+	if err := svc.AcceptAlert("demo"); err != nil {
+		t.Fatal(err)
+	}
+	if observe("v2", true, ToolDef{Name: "b"}) == nil {
+		t.Fatal("expected another change before reset")
+	}
+	if err := svc.ResetBaseline("demo"); err != nil {
+		t.Fatal(err)
+	}
+	if len(resolved) != 2 || !resolved[0] || resolved[1] {
+		t.Fatalf("accept and reset callbacks: %v", resolved)
+	}
+}

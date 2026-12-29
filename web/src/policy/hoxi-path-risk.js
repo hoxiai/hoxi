@@ -201,6 +201,11 @@ function splitWorkAppWorkspacePathLexical(rawPath) {
     if (seg === "..") return null;
     stack.push(seg);
   }
+  // A leaf may be a file in a storeless workspace, even if it looks like a store ID.
+  if (!stack.length) {
+    if (isHoxiDisallowedScratchSeg(storeSeg, false) || isHoxiProtectedStateFilename(storeSeg) || storeSeg.endsWith(".env")) return null;
+    stack.push(storeSeg);
+  }
   return { wsKey: `${scopeSeg}/${appSeg}/${storeSeg}`, rel: stack.join("/") };
 }
 

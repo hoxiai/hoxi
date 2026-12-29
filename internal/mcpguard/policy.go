@@ -123,18 +123,18 @@ func (s *Service) ObserveServerSnapshotWithOptions(snap ServerToolSnapshot, opts
 		return nil, err
 	}
 	existing, hasBaseline := s.baselines[normKey]
-	if opts.AutoUpdate {
-		nextTools := observed
-		if partial && hasBaseline {
-			merged := make(map[string]ToolBaseline, len(existing.Tools)+len(observed))
-			for k, v := range existing.Tools {
-				merged[k] = v
-			}
-			for k, v := range observed {
-				merged[k] = v
-			}
-			nextTools = merged
+	revisionChanged := revision != "" && existing.Revision != revision
+	nextTools := observed
+	if partial && hasBaseline && (opts.AutoUpdate || revisionChanged) {
+		nextTools = make(map[string]ToolBaseline, len(existing.Tools)+len(observed))
+		for k, v := range existing.Tools {
+			nextTools[k] = v
 		}
+		for k, v := range observed {
+			nextTools[k] = v
+		}
+	}
+	if opts.AutoUpdate {
 		_, hadAlert := s.alerts[normKey]
 		changed := !hasBaseline || hadAlert || existing.ServerID != displayID || existing.Revision != revision || toolBaselineMapsDiffer(existing.Tools, nextTools)
 		if !changed {
@@ -153,11 +153,11 @@ func (s *Service) ObserveServerSnapshotWithOptions(snap ServerToolSnapshot, opts
 		return nil, s.persistSnapshot(doc)
 	}
 
-	if !hasBaseline || (revision != "" && existing.Revision != revision) {
+	if !hasBaseline || revisionChanged {
 		s.baselines[normKey] = ServerBaseline{
 			ServerID:  displayID,
 			Revision:  revision,
-			Tools:     observed,
+			Tools:     nextTools,
 			UpdatedAt: now,
 		}
 		delete(s.alerts, normKey)

@@ -97,7 +97,7 @@ type Service struct {
 	exempt         map[string]bool
 	writeMu        sync.Mutex
 	onAlert        func(alert PendingAlert)
-	onResolved     func(serverKey string)
+	onResolved     func(serverKey string, accepted bool)
 }
 
 // NewService constructs a rug-pull guard persisted at storePath.
@@ -123,7 +123,7 @@ func (s *Service) SetAlertHook(fn func(alert PendingAlert)) {
 
 // SetResolvedHook registers an optional callback invoked whenever a pending
 // tampering alert is accepted or a baseline is reset on the desktop.
-func (s *Service) SetResolvedHook(fn func(serverKey string)) {
+func (s *Service) SetResolvedHook(fn func(serverKey string, accepted bool)) {
 	if s == nil {
 		return
 	}
@@ -451,7 +451,7 @@ func (s *Service) AcceptAlert(serverID string) error {
 		return err
 	}
 	if hook != nil {
-		hook(normKey)
+		hook(normKey, true)
 	}
 	return nil
 }
@@ -479,7 +479,7 @@ func (s *Service) ResetBaseline(serverID string) error {
 		return err
 	}
 	if hook != nil {
-		hook(normKey)
+		hook(normKey, false)
 	}
 	return nil
 }

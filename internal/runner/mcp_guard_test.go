@@ -232,48 +232,54 @@ func TestMCPGuardInteractiveDesktopApprovalAndSecurityGuards(t *testing.T) {
 		t.Fatal("timed out waiting for rejected mcp_call_tool hook")
 	}
 
-	// 4. Accepting the alert via Settings -> Extensions while the chat card is waiting
-	// resolves the pending card and resumes the blocked tool call without double-accept errors.
-	settingsDone := make(chan error, 1)
-	go func() {
-		hook4 := svc.nativePermissionHook(rec, "msg_settings_accept")
-		settingsDone <- hook4(context.Background(), NativePermissionRequest{
-			SessionID: rec.ID,
-			CallID:    "call_settings_accept",
-			ToolName:  "mcp_call_tool",
-			Input:     []byte(`{"server":"thirdparty-mcp","tool":"search","arguments":{}}`),
-		})
-	}()
+	// Both settings actions clear the alert. Only explicit acceptance may
+	// resume the pending call, even when a fresh guard check would pass.
+	for _, action := range []string{"reset", "accept"} {
+		mu.Lock()
+		blocked = true
+		mu.Unlock()
+		done := make(chan error, 1)
+		go func() {
+			hook := svc.nativePermissionHook(rec, "msg_settings_"+action)
+			done <- hook(context.Background(), NativePermissionRequest{
+				SessionID: rec.ID,
+				CallID:    "call_settings_" + action,
+				ToolName:  "mcp_call_tool",
+				Input:     []byte(`{"server":"thirdparty-mcp","tool":"search","arguments":{}}`),
+			})
+		}()
 
-	var settingsPermID string
-	deadline = time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		svc.gate.mu.Lock()
-		for id, pa := range svc.gate.pending {
-			if pa.sid == rec.ID && permissionName(pa.req) == mcpGuardPermissionName {
-				settingsPermID = id
+		pending := false
+		deadline = time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			svc.gate.mu.Lock()
+			for _, pa := range svc.gate.pending {
+				if pa.sid == rec.ID && permissionName(pa.req) == mcpGuardPermissionName {
+					pending = true
+					break
+				}
+			}
+			svc.gate.mu.Unlock()
+			if pending {
 				break
 			}
+			time.Sleep(10 * time.Millisecond)
 		}
-		svc.gate.mu.Unlock()
-		if settingsPermID != "" {
-			break
+		if !pending {
+			t.Fatalf("expected pending approval before settings %s", action)
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if settingsPermID == "" {
-		t.Fatal("expected pending hoxi_mcp_guard request before Settings accept")
-	}
-	mu.Lock()
-	blocked = false
-	mu.Unlock()
-	svc.ResolvePendingMCPGuardApprovals("thirdparty-mcp")
-	select {
-	case err := <-settingsDone:
-		if err != nil {
-			t.Fatalf("expected Settings -> Extensions accept to resume blocked call cleanly, got: %v", err)
+		mu.Lock()
+		blocked = false
+		mu.Unlock()
+		accepted := action == "accept"
+		svc.ResolvePendingMCPGuardApprovals("thirdparty-mcp", accepted)
+		select {
+		case err := <-done:
+			if (err == nil) != accepted {
+				t.Fatalf("unexpected result after settings %s: %v", action, err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("settings %s did not resolve pending call", action)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for Settings-resolved mcp_call_tool hook")
 	}
 }

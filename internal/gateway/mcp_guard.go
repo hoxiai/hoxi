@@ -66,13 +66,12 @@ func (g *Gateway) initMCPGuard() {
 	g.mcpGuard = guard
 	g.mcpAuth = mcpauth.NewService(hoxipaths.EngineAuthPath(), nil)
 	if g.runner != nil {
-		g.runner.SetMCPGuardChecker(guard.CheckToolCall)
 		g.runner.SetMCPGuardGate(g.checkNativeMCPGuard, g.acceptNativeMCPGuard)
 		guard.SetAlertHook(func(alert mcpguard.PendingAlert) {
 			g.runner.BroadcastMCPGuardUpdated(alert.ServerID, len(alert.Changes))
 		})
-		guard.SetResolvedHook(func(serverKey string) {
-			g.runner.ResolvePendingMCPGuardApprovals(serverKey)
+		guard.SetResolvedHook(func(serverKey string, accepted bool) {
+			g.runner.ResolvePendingMCPGuardApprovals(serverKey, accepted)
 			g.runner.BroadcastMCPGuardUpdated(serverKey, 0)
 		})
 	}
