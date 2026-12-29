@@ -23,8 +23,13 @@ type Action struct {
 	URL               string      `json:"url,omitempty"`
 	Selector          string      `json:"selector,omitempty"`
 	TargetSelector    string      `json:"targetSelector,omitempty"`
-	Files             []string    `json:"files,omitempty"`
-	Steps             []BatchStep `json:"steps,omitempty"`
+	Files             []string          `json:"files,omitempty"`
+	Steps             []BatchStep       `json:"steps,omitempty"`
+	Target            string            `json:"target,omitempty"`
+	Refine            *bool             `json:"refine,omitempty"`
+	Region            *ScreenshotRegion `json:"region,omitempty"`
+	IncludeSnapshot   bool              `json:"includeSnapshot,omitempty"`
+	IncludeBody       bool              `json:"includeBody,omitempty"`
 	Text              string   `json:"text,omitempty"`
 	Key               string   `json:"key,omitempty"`
 	Clear             bool     `json:"clear,omitempty"`
@@ -87,6 +92,7 @@ func emptyState() State { return State{Tabs: []Tab{}} }
 func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/hoxi/browser/workflows", s.serveWorkflows)
 	mux.HandleFunc("/api/hoxi/browser/diagnostics", s.serveDiagnostics)
+	mux.HandleFunc("/api/hoxi/browser/metrics", s.serveMetrics)
 	for _, path := range []string{"upload", "download-save", "download-open", "download-reveal", "download-cancel"} {
 		mux.HandleFunc("/api/hoxi/browser/"+path, s.serveTransfer)
 	}
@@ -217,6 +223,17 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		callerDir = key.directory
 	}
 	var action Action
+	reqStart := time.Now()
+	metricAction := ""
+	metricMode := ""
+	var rw *metricResponseWriter
+	if agent && path == "action" && s.metrics != nil {
+		rw = &metricResponseWriter{ResponseWriter: w, status: 200}
+		w = rw
+		defer func() {
+			s.metrics.record(metricAction, metricMode, time.Since(reqStart), rw.status, rw.errMsg)
+		}()
+	}
 	if path == "action" {
 		media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		if err != nil || media != "application/json" {
@@ -229,6 +246,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, err)
 			return
 		}
+		metricAction = action.Action
 		if err = decoder.Decode(new(any)); err != io.EOF {
 			fail(w, 400, errors.New("one JSON object required"))
 			return
@@ -243,7 +261,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	liveInput := isLiveInputAction(action.Action)
-	readOnlyProbe := action.Action == "snapshot" || action.Action == "screenshot" || action.Action == "diagnostics"
+	readOnlyProbe := action.Action == "snapshot" || action.Action == "screenshot" || action.Action == "diagnostics" || action.Action == "network" || action.Action == "downloads"
 	canColdStart := action.Action == "navigate" || action.Action == "tab_new"
 	autoBackground := false
 	if path == "action" && agent && canColdStart &&
@@ -259,7 +277,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	reqTimeout := 30 * time.Second
 	if action.Action == "batch" {
 		reqTimeout = batchRequestTimeout(action.Steps)
-	} else if (action.Action == "wait" || navigationAction(action.Action) || action.Action == "tab_new") && action.TimeoutMs > 25000 {
+	} else if (action.Action == "wait" || action.Action == "downloads" || navigationAction(action.Action) || action.Action == "tab_new") && action.TimeoutMs > 25000 {
 		reqTimeout = time.Duration(action.TimeoutMs)*time.Millisecond + 5*time.Second
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), reqTimeout)
@@ -333,6 +351,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if sc.extension != nil && !(path == "action" && action.Action == "mode") {
+		metricMode = "chrome"
 		if agent && path == "action" {
 			defer sc.beginActivity(callerSession, callerDir, action, cancel)()
 			if ctx.Err() != nil {
@@ -656,6 +675,9 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if state.Mode != "" {
 		result["mode"] = state.Mode
+		metricMode = state.Mode
+	} else {
+		metricMode = DefaultModeHeadless
 	}
 	if state.Navigation != nil {
 		result["navigation"] = state.Navigation
@@ -688,6 +710,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			result["manual"] = true
 			result["handoffRequired"] = sig
 		}
+		sc.attachPostActionSnapshot(opctx, state, action, result)
 	}
 	writeJSON(w, 200, result)
 }

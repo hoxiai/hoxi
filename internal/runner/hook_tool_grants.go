@@ -267,7 +267,7 @@ func summarizeHookToolAction(tool string, args map[string]interface{}) string {
 			}
 			return act
 		}
-		target := firstNonEmptyStr(firstString(args["url"], args["selector"], args["key"], args["tabID"]))
+		target := firstNonEmptyStr(firstString(args["url"], args["selector"], args["target"], args["key"], args["tabID"]))
 		if act != "" && target != "" {
 			return redactApprovalText(act+" "+target, 120)
 		}

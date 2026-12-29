@@ -491,7 +491,7 @@ func (sc *scope) performInDir(ctx context.Context, callerDir string, a Action) (
 	case "click":
 		return sc.performClick(ctx, a)
 	case "hover":
-		return nil, sc.performHover(ctx, a)
+		return sc.performHover(ctx, a)
 	case "drag":
 		return nil, sc.performDrag(ctx, a)
 	case "dialog":
@@ -499,11 +499,21 @@ func (sc *scope) performInDir(ctx context.Context, callerDir string, a Action) (
 	case "upload":
 		return sc.performUpload(ctx, callerDir, a)
 	case "type":
-		return nil, sc.performType(ctx, a)
+		return sc.performType(ctx, a)
 	case "select":
 		return sc.performSelect(ctx, a)
 	case "wait":
 		return sc.performWait(ctx, a)
+	case "locate":
+		loc, err := sc.performLocate(ctx, a.Target, a.Refine)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"located": loc}, nil
+	case "network":
+		return sc.performNetwork(ctx, a), nil
+	case "downloads":
+		return sc.performDownloads(ctx, a)
 	case "diagnostics":
 		return sc.performDiagnostics(), nil
 	case "key":
@@ -515,6 +525,13 @@ func (sc *scope) performInDir(ctx context.Context, callerDir string, a Action) (
 	case "scroll":
 		return nil, sc.performScroll(ctx, a)
 	case "screenshot":
+		if a.Region != nil {
+			img, clamped, err := sc.captureRegion(ctx, *a.Region)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"image": img, "region": clamped}, nil
+		}
 		return sc.performScreenshot(ctx, a.Annotate)
 	case "snapshot":
 		return sc.performSnapshot(ctx, a.ViewportOnly)
@@ -687,6 +704,7 @@ func (sc *scope) releaseTab(id string) {
 	delete(sc.viewports, id)
 	delete(sc.pendingViewportReset, id)
 	delete(sc.diagnostics, id)
+	delete(sc.lastSnapshots, id)
 	sc.clearSnapshotRefs(id)
 	if sc.workflows != nil {
 		sc.workflows.mu.Lock()

@@ -461,6 +461,7 @@ func (sc *scope) resetBrowser() {
 	clear(sc.pendingViewportReset)
 	clear(sc.diagnostics)
 	clear(sc.snapshotRefs)
+	clear(sc.lastSnapshots)
 	if sc.pooled {
 		bcID := sc.browserContextID
 		if sc.service != nil && sc.service.headlessPool != nil {

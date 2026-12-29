@@ -58,7 +58,7 @@ func mergeUniqueToolRules(base, extra []string) []string {
 
 func isReadOnlyBrowserAction(action string) bool {
 	switch strings.ToLower(strings.TrimSpace(action)) {
-	case "snapshot", "screenshot", "diagnostics", "wait", "state", "status", "list":
+	case "snapshot", "screenshot", "diagnostics", "wait", "locate", "network", "downloads", "state", "status", "list":
 		return true
 	default:
 		return false

@@ -123,10 +123,10 @@ test("standalone browser plugin", async (t) => {
     assert.equal(requests.length, 0);
   });
 
-  await t.test("snapshot, screenshot, diagnostics and wait skip approvals; images only in attachments", async () => {
+  await t.test("snapshot, screenshot, diagnostics, wait, locate, network and downloads skip approvals; images only in attachments", async () => {
     asks = [];
     globalThis.fetch = async () => Response.json({ ...state, image: "/9j/BASE64", snapshot: { text: "untrusted" } });
-    for (const action of ["snapshot", "screenshot", "diagnostics", "wait"]) {
+    for (const action of ["snapshot", "screenshot", "diagnostics", "wait", "locate", "network", "downloads"]) {
       const result = await execute({ action }, context);
       assert.equal(asks.length, 0);
       assert.equal(result.output.includes("BASE64"), false);

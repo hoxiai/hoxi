@@ -57,6 +57,7 @@ func TestTunnelRouteAllowlist(t *testing.T) {
 		{get, "/api/hoxi/browser/extension"}, {post, "/api/hoxi/browser/action"}, {get, "/api/hoxi/browser/stream"},
 		{post, "/api/hoxi/browser/mcp"}, {get, "/api/hoxi/browser/mcp"},
 		{get, "/api/hoxi/browser/workflows"}, {post, "/api/hoxi/browser/workflows"}, {get, "/api/hoxi/browser/diagnostics"}, {post, "/api/hoxi/browser/diagnostics"},
+		{get, "/api/hoxi/browser/metrics"}, {post, "/api/hoxi/browser/metrics"},
 		{post, "/api/hoxi/browser/upload"}, {post, "/api/hoxi/browser/download-save"}, {post, "/api/hoxi/browser/download-open"},
 		{post, "/api/hoxi/browser/download-reveal"}, {post, "/api/hoxi/browser/download-cancel"},
 		{get, "/"}, {get, "/api/hoxi/tunnel/status"}, {post, "/api/hoxi/tunnel/pair"}, {post, "/api/hoxi/tunnel/disable"},

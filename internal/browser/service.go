@@ -21,6 +21,7 @@ import (
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 
+	"github.com/hoxiai/hoxi/internal/llm"
 	"github.com/hoxiai/hoxi/internal/reclaim"
 )
 
@@ -47,6 +48,7 @@ type scope struct {
 	directory              string
 	diagnostics            map[string]*diagnosticTracker
 	snapshotRefs           map[string]map[string]snapshotTarget
+	lastSnapshots          map[string]tabSnapshotSummary
 	wheelGesture           wheelGesture
 	gate                   chan struct{}
 	ctx                    context.Context
@@ -140,6 +142,9 @@ type Service struct {
 	headlessPool              *headlessPool
 	controlChanged            chan struct{}
 	handoffs                  *handoffManager
+	llmClient                 llm.Client
+	groundingOverride         *GroundingConfig
+	metrics                   *browserMetrics
 	// How long a held UI mouse button survives without pointer input.
 	pointerHold    time.Duration
 	saveFileDialog func(name, title string) (string, error)
@@ -211,6 +216,7 @@ func newService(now func() time.Time, interval time.Duration) *Service {
 		headlessPool:   newHeadlessPool(),
 		keychain:       newBrowserKeychain(),
 		controlChanged: make(chan struct{}, 1),
+		metrics:        newBrowserMetrics(),
 		pointerHold:    defaultPointerHold,
 	}
 	go s.reapIdle(interval)

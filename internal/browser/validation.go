@@ -57,8 +57,8 @@ func validateAction(a Action, agent bool) error {
 	if a.Clear && a.Action != "type" {
 		return errors.New("clear is only valid for type")
 	}
-	if a.TimeoutMs != 0 && a.Action != "wait" && a.Action != "evaluate" && !navigationAction(a.Action) && a.Action != "tab_new" {
-		return errors.New("timeoutMs is only valid for wait, evaluate, or navigation actions")
+	if a.TimeoutMs != 0 && a.Action != "wait" && a.Action != "evaluate" && a.Action != "downloads" && !navigationAction(a.Action) && a.Action != "tab_new" {
+		return errors.New("timeoutMs is only valid for wait, evaluate, downloads, or navigation actions")
 	}
 	if a.TimeoutMs < 0 || a.TimeoutMs > 30000 {
 		return errors.New("timeoutMs must be between 0 and 30000")
@@ -72,8 +72,39 @@ func validateAction(a Action, agent bool) error {
 	if a.Annotate && a.Action != "screenshot" {
 		return errors.New("annotate is only valid for screenshot")
 	}
+	if a.Region != nil {
+		if a.Action != "screenshot" {
+			return errors.New("region is only valid for screenshot")
+		}
+		if a.Annotate {
+			return errors.New("region cannot be combined with annotate on screenshot")
+		}
+		if err := validateRegion(a.Region); err != nil {
+			return err
+		}
+	}
 	if a.ViewportOnly && a.Action != "snapshot" && a.Action != "screenshot" {
 		return errors.New("viewportOnly is only valid for snapshot or screenshot")
+	}
+	if a.IncludeSnapshot && (!agent || !actionSupportsIncludeSnapshot(a.Action)) {
+		return errors.New("includeSnapshot is only valid for agent interaction, navigation, wait, or batch actions")
+	}
+	if a.IncludeBody && a.Action != "network" && a.Action != "downloads" {
+		return errors.New("includeBody is only valid for network or downloads")
+	}
+	if strings.TrimSpace(a.Target) != "" {
+		if !agent || (a.Action != "locate" && a.Action != "click" && a.Action != "hover" && a.Action != "type") {
+			return errors.New("target is only valid for agent locate, click, hover, or type")
+		}
+		if len(strings.TrimSpace(a.Target)) > 256 {
+			return errors.New("target description must be at most 256 characters")
+		}
+		if strings.TrimSpace(a.Selector) != "" {
+			return errors.New("target and selector cannot both be set")
+		}
+	}
+	if a.Refine != nil && a.Action != "locate" && strings.TrimSpace(a.Target) == "" {
+		return errors.New("refine is only valid for locate or when target is set")
 	}
 	if len(a.Steps) > 0 && a.Action != "batch" {
 		return errors.New("steps is only valid for batch")
@@ -175,8 +206,8 @@ func validateAction(a Action, agent bool) error {
 	case "wheel", "zoom":
 		return validateGesture(a, agent)
 	case "click":
-		if strings.TrimSpace(a.Selector) == "" && (!validCoord(a.X) || !validCoord(a.Y)) {
-			return errors.New("click requires selector or valid coordinates")
+		if strings.TrimSpace(a.Selector) == "" && strings.TrimSpace(a.Target) == "" && (!validCoord(a.X) || !validCoord(a.Y)) {
+			return errors.New("click requires selector, target, or valid coordinates")
 		}
 		if a.Button != "" && a.Button != "left" && a.Button != "right" && a.Button != "middle" {
 			return errors.New("click button must be left, right, or middle")
@@ -214,9 +245,14 @@ func validateAction(a Action, agent bool) error {
 			return errors.New("select requires selector and text")
 		}
 	case "hover":
-		if strings.TrimSpace(a.Selector) == "" && (!validCoord(a.X) || !validCoord(a.Y)) {
-			return errors.New("hover requires selector or valid coordinates")
+		if strings.TrimSpace(a.Selector) == "" && strings.TrimSpace(a.Target) == "" && (!validCoord(a.X) || !validCoord(a.Y)) {
+			return errors.New("hover requires selector, target, or valid coordinates")
 		}
+	case "locate":
+		if !agent || strings.TrimSpace(a.Target) == "" {
+			return errors.New("locate requires an agent and target description")
+		}
+	case "network", "downloads":
 	case "wait":
 		switch strings.ToLower(strings.TrimSpace(a.State)) {
 		case "", "visible", "hidden", "networkidle":

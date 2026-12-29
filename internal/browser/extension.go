@@ -251,6 +251,16 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 		a.Files = absPaths
 		uploadedRelNames = relNames
 	}
+	if path == "action" && (a.Action == "locate" || a.Action == "network" || a.Action == "downloads" || strings.TrimSpace(a.Target) != "") {
+		fail(w, 409, errors.New("action '"+a.Action+"' (or visual target) requires a Hoxi-managed browser (Desktop Window, Background, or Temporary)"))
+		return
+	}
+	var cropRegion *ScreenshotRegion
+	if path == "action" && a.Action == "screenshot" && a.Region != nil {
+		cp := *a.Region
+		cropRegion = &cp
+		a.Region = nil
+	}
 	if a.Action == "zoom_reset" && !sc.extension.developer {
 		fail(w, 409, errors.New("reload Hoxi Browser Link to reset page zoom"))
 		return
@@ -306,6 +316,32 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 	if err != nil {
 		fail(w, 502, err)
 		return
+	}
+	if cropRegion != nil {
+		if rawB64, ok := result["image"].(string); ok && rawB64 != "" {
+			if rawBytes, decErr := base64.StdEncoding.DecodeString(rawB64); decErr == nil {
+				if cropped, clamped, cErr := cropJPEGBytes(rawBytes, float64(sc.width), float64(sc.height), *cropRegion); cErr == nil {
+					result["image"] = base64.StdEncoding.EncodeToString(cropped)
+					result["region"] = clamped
+				}
+			}
+		}
+	}
+	if agent && path == "action" && result["activeDialog"] == nil && (a.IncludeSnapshot || (a.Action == "batch" && batchStoppedEarlyOrFailed(result))) {
+		if snapRes, sErr := sc.extension.call(ctx, struct {
+			Action
+			Activity bool `json:"agentActivity,omitempty"`
+		}{Action{Action: "snapshot", ViewportOnly: true}, false}); sErr == nil && snapRes != nil {
+			if snap, ok := snapRes["snapshot"].(map[string]any); ok {
+				result["snapshot"] = snap
+				tabID, _ := result["tabID"].(string)
+				urlStr, _ := result["url"].(string)
+				titleStr, _ := result["title"].(string)
+				if diff := sc.recordAndDiffSnapshot(tabID, urlStr, titleStr, snap); diff != nil {
+					result["snapshotDiff"] = diff
+				}
+			}
+		}
 	}
 	if len(uploadedRelNames) > 0 {
 		result["uploadedFiles"] = uploadedRelNames

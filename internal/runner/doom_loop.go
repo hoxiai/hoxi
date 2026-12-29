@@ -64,7 +64,7 @@ func isDoomLoopPollingCall(tool string, input json.RawMessage) bool {
 		return false
 	case "hoxi_browser":
 		act := extractDoomLoopToolAction(input)
-		return act == "snapshot" || act == "screenshot" || act == "diagnostics" || act == "wait"
+		return act == "snapshot" || act == "screenshot" || act == "diagnostics" || act == "wait" || act == "locate" || act == "network" || act == "downloads"
 	}
 	return false
 }

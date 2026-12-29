@@ -126,8 +126,8 @@ func TestExtensionBatchExecutesAndStopsEarlyOnURLChange(t *testing.T) {
 	for a := range seenActions {
 		seq = append(seq, a)
 	}
-	// Expect initial state probe + type + click, and NEVER the 3rd click.
-	if len(seq) != 3 || seq[0] != "state" || seq[1] != "type" || seq[2] != "click" {
+	// Expect initial state probe + type + click + auto-snapshot on url_changed, and NEVER the 3rd click.
+	if len(seq) != 4 || seq[0] != "state" || seq[1] != "type" || seq[2] != "click" || seq[3] != "snapshot" {
 		t.Fatalf("unexpected extension command sequence: %v", seq)
 	}
 }

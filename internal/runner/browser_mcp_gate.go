@@ -393,6 +393,7 @@ func (s *Service) gateHoxiBrowserToolCall(
 	}
 	act := strings.ToLower(strings.TrimSpace(foldedStringArg(args, "action")))
 	if !forceAsk && (act == "snapshot" || act == "screenshot" || act == "diagnostics" || act == "wait" ||
+		act == "locate" || act == "network" || act == "downloads" ||
 		((act == "scroll" || act == "hover" || act == "tab_select") && s.ApprovalPolicy().Mode != ApprovalModeManual)) {
 		return true, ""
 	}

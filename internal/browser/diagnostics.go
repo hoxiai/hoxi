@@ -24,10 +24,12 @@ type Diagnostic struct {
 	Time    int64  `json:"time"`
 }
 type diagnosticTracker struct {
-	mu       sync.Mutex
-	next     int64
-	items    []Diagnostic
-	requests map[network.RequestID]string
+	mu         sync.Mutex
+	next       int64
+	items      []Diagnostic
+	requests   map[network.RequestID]string
+	netNext    int64
+	netEntries []NetworkEntry
 }
 
 func diagnosticURL(raw string) string {
@@ -48,6 +50,7 @@ func (d *diagnosticTracker) append(kind, level, message, url string) {
 func (d *diagnosticTracker) receive(raw any) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.recordNetworkEvent(raw)
 	switch event := raw.(type) {
 	case *cdpruntime.EventConsoleAPICalled:
 		if event.Type != cdpruntime.APITypeError && event.Type != cdpruntime.APITypeWarning {

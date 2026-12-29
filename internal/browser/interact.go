@@ -41,6 +41,7 @@ func jsExceptionMessage(exp *cdpruntime.ExceptionDetails) string {
 
 func (sc *scope) performClick(ctx context.Context, a Action) (map[string]any, error) {
 	x, y := a.X, a.Y
+	var located *BrowserLocateResult
 	if strings.TrimSpace(a.Selector) != "" {
 		res, _, err := sc.resolveActionable(ctx, a.Selector, actionableOpts{
 			requireEnabled: true,
@@ -52,6 +53,16 @@ func (sc *scope) performClick(ctx context.Context, a Action) (map[string]any, er
 			return nil, err
 		}
 		x, y = res.X, res.Y
+	} else if strings.TrimSpace(a.Target) != "" {
+		loc, err := sc.performLocate(ctx, a.Target, a.Refine)
+		if err != nil {
+			return nil, err
+		}
+		if !loc.Found {
+			return nil, actionConflictError{msg: fmt.Sprintf("visual target %q not found in viewport", strings.TrimSpace(a.Target))}
+		}
+		x, y = loc.X, loc.Y
+		located = &loc
 	}
 	btn := input.Left
 	switch strings.ToLower(strings.TrimSpace(a.Button)) {
@@ -107,13 +118,21 @@ func (sc *scope) performClick(ctx context.Context, a Action) (map[string]any, er
 		_ = sc.withTab(ctx, chromedp.ActionFunc(func(tctx context.Context) error {
 			return target.ActivateTarget(target.ID(openedTab)).Do(tctx)
 		}))
-		return map[string]any{"openedTabID": openedTab}, nil
+		out := map[string]any{"openedTabID": openedTab}
+		if located != nil {
+			out["located"] = *located
+		}
+		return out, nil
+	}
+	if located != nil {
+		return map[string]any{"located": *located}, nil
 	}
 	return nil, nil
 }
 
-func (sc *scope) performHover(ctx context.Context, a Action) error {
+func (sc *scope) performHover(ctx context.Context, a Action) (map[string]any, error) {
 	x, y := a.X, a.Y
+	var located *BrowserLocateResult
 	if strings.TrimSpace(a.Selector) != "" {
 		res, _, err := sc.resolveActionable(ctx, a.Selector, actionableOpts{
 			requireEnabled: false,
@@ -122,17 +141,34 @@ func (sc *scope) performHover(ctx context.Context, a Action) error {
 			stabilize:      true,
 		})
 		if err != nil {
-			return err
+			return nil, err
 		}
 		x, y = res.X, res.Y
+	} else if strings.TrimSpace(a.Target) != "" {
+		loc, err := sc.performLocate(ctx, a.Target, a.Refine)
+		if err != nil {
+			return nil, err
+		}
+		if !loc.Found {
+			return nil, actionConflictError{msg: fmt.Sprintf("visual target %q not found in viewport", strings.TrimSpace(a.Target))}
+		}
+		x, y = loc.X, loc.Y
+		located = &loc
 	}
-	return sc.withTab(ctx, input.DispatchMouseEvent(input.MouseMoved, x, y))
+	if err := sc.withTab(ctx, input.DispatchMouseEvent(input.MouseMoved, x, y)); err != nil {
+		return nil, err
+	}
+	if located != nil {
+		return map[string]any{"located": *located}, nil
+	}
+	return nil, nil
 }
 
-func (sc *scope) performType(ctx context.Context, a Action) error {
+func (sc *scope) performType(ctx context.Context, a Action) (map[string]any, error) {
 	var targetFrame cdp.FrameID
 	var isContentEditable bool
 	var useKeyClear bool
+	var located *BrowserLocateResult
 	if strings.TrimSpace(a.Selector) != "" {
 		res, target, err := sc.resolveActionable(ctx, a.Selector, actionableOpts{
 			requireEnabled: true,
@@ -141,7 +177,7 @@ func (sc *scope) performType(ctx context.Context, a Action) error {
 			focus:          true,
 		})
 		if err != nil {
-			return err
+			return nil, err
 		}
 		targetFrame = target.FrameID
 		isContentEditable = res.IsContentEditable
@@ -154,8 +190,24 @@ func (sc *scope) performType(ctx context.Context, a Action) error {
 				input.DispatchMouseEvent(input.MousePressed, res.X, res.Y).WithButton(input.Left).WithButtons(1).WithClickCount(1),
 				input.DispatchMouseEvent(input.MouseReleased, res.X, res.Y).WithButton(input.Left).WithButtons(0).WithClickCount(1),
 			); err != nil {
-				return err
+				return nil, err
 			}
+		}
+	} else if strings.TrimSpace(a.Target) != "" {
+		loc, err := sc.performLocate(ctx, a.Target, a.Refine)
+		if err != nil {
+			return nil, err
+		}
+		if !loc.Found {
+			return nil, actionConflictError{msg: fmt.Sprintf("visual target %q not found in viewport", strings.TrimSpace(a.Target))}
+		}
+		located = &loc
+		if err := sc.withTab(ctx,
+			input.DispatchMouseEvent(input.MouseMoved, loc.X, loc.Y),
+			input.DispatchMouseEvent(input.MousePressed, loc.X, loc.Y).WithButton(input.Left).WithButtons(1).WithClickCount(1),
+			input.DispatchMouseEvent(input.MouseReleased, loc.X, loc.Y).WithButton(input.Left).WithButtons(0).WithClickCount(1),
+		); err != nil {
+			return nil, err
 		}
 	}
 
@@ -172,14 +224,14 @@ func (sc *scope) performType(ctx context.Context, a Action) error {
 			// closed Shadow DOM inputs clear reliably without DOM activeElement access.
 			selAll, err := keyAction("Control+a")
 			if err != nil {
-				return err
+				return nil, err
 			}
 			bs, err := keyAction("Backspace")
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if err := sc.withTab(ctx, selAll, bs); err != nil {
-				return err
+				return nil, err
 			}
 		} else {
 			const clearFocusedJS = `(()=>{
@@ -204,7 +256,7 @@ func (sc *scope) performType(ctx context.Context, a Action) error {
 			if err := sc.withTab(ctx, chromedp.ActionFunc(func(tctx context.Context) error {
 				return sc.evalInFrameJSON(tctx, targetFrame, clearFocusedJS, nil)
 			})); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
@@ -216,14 +268,21 @@ func (sc *scope) performType(ctx context.Context, a Action) error {
 	if strings.TrimSpace(a.Key) != "" {
 		ka, err := keyAction(a.Key)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		tasks = append(tasks, ka)
 	}
 	if len(tasks) == 0 {
-		return sc.withTab(ctx)
+		if err := sc.withTab(ctx); err != nil {
+			return nil, err
+		}
+	} else if err := sc.withTab(ctx, tasks); err != nil {
+		return nil, err
 	}
-	return sc.withTab(ctx, tasks)
+	if located != nil {
+		return map[string]any{"located": *located}, nil
+	}
+	return nil, nil
 }
 
 func (sc *scope) performSelect(ctx context.Context, a Action) (map[string]any, error) {
