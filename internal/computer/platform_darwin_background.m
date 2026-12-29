@@ -582,6 +582,11 @@ NSDictionary *hoxiBackgroundInput(NSDictionary *payload) {
    return hoxiFailure(@"secure_field_requires_manual_input");
   }
   if ([op isEqualToString:@"type"]) {
+   NSString *imagePath = [action[@"imagePath"] isKindOfClass:NSString.class] ? action[@"imagePath"] : @"";
+   if ([action[@"paste"] boolValue] || imagePath.length > 0) {
+    CFRelease(root);
+    return hoxiFailure(@"background_input_unsupported");
+   }
    if ([action[@"clear"] boolValue]) {
     BOOL canClear = hasElementTarget
                         ? (targetIsTextInput && (confirmedFocused || hoxiFocusedElementIsTextInput(root)))

@@ -23,6 +23,8 @@ export function createComputerTool() {
     refine: tool.schema.boolean().optional(),
     text: tool.schema.string().max(8192).optional(), key: tool.schema.string().max(128).optional(),
     clear: tool.schema.boolean().optional(),
+    paste: tool.schema.boolean().optional(),
+    imagePath: tool.schema.string().min(1).max(1024).optional(),
   }).strict();
   const args = {
     action: tool.schema.enum(["status", "apps", "state", "screenshot", "wait", "locate", "menu", "batch", "focus", "move", "click", "drag", "scroll", "type", "key"]),
@@ -41,9 +43,11 @@ export function createComputerTool() {
     refine: tool.schema.boolean().optional(),
     text: tool.schema.string().max(8192).optional(), key: tool.schema.string().max(128).optional(),
     clear: tool.schema.boolean().optional(),
+    paste: tool.schema.boolean().optional(),
+    imagePath: tool.schema.string().min(1).max(1024).optional(),
     seconds: tool.schema.number().finite().min(1).max(60).optional(),
     condition: tool.schema.object({
-      kind: tool.schema.enum(["element_present", "element_absent", "text_present", "text_absent", "window_changed", "ui_stable"]),
+      kind: tool.schema.enum(["element_present", "element_absent", "text_present", "text_absent", "window_changed", "ui_stable", "badge_changed"]),
       name: tool.schema.string().max(256).optional(),
       role: tool.schema.string().max(80).optional(),
       match: tool.schema.enum(["exact", "contains"]).optional(),
@@ -61,8 +65,8 @@ export function createComputerTool() {
       "Read the specific window first. Screenshots overlay numbered Set-of-Mark elementID badges by default (pass annotate=false for raw pixels) and automatically fuse local OS OCR text boxes (role='OCRText') when accessibility controls are sparse (pass ocr=true to force). Pass region={x,y,width,height} on screenshot to zoom into a high-resolution crop. " +
       "Prefer targeting visible controls via elementID on click, move, scroll, or type — elementID enables non-intrusive background semantic execution and revalidates changed controls. For unlabeled icons or canvas targets without AX/OCR nodes when a BYOK grounding model is configured, use action='locate' with target='<visual description>' (or pass target directly on click/move/scroll/type; optional refine=true for 2x zoom refinement). When using manual coordinates on a screenshot, pass coordinateSpace='image' (pixel coords on the returned screenshot, including zoomed crops) or coordinateSpace='normalized' (0..1000) so Hoxi scales accurately; default is 'window' (original window bounds). " +
       "Use action='menu' (macOS native AXMenuBar; Windows menus appear directly in window elements) without menuPath to list native app menu bar items, or with menuPath=['File','Save'] to trigger a menu item semantically in the background. Use action='batch' with steps (up to 8 sequential actions sharing one observationID/windowID) for deterministic multi-step forms/workflows; batch stops immediately on UI divergence and returns a fresh observation. Use modifiers=['Meta'|'Control'|'Alt'|'Shift'] on click for modified clicks. " +
-      "Input requires desktop approval unless continuous input is enabled. Receipts include dispatchTier, changed, and structured diff (added/removed/valueChanged/focusChanged). Use wait (1..60s, default 5) with condition kinds element_present/element_absent (match='exact'|'contains'), text_present/text_absent, window_changed, or ui_stable. " +
-      "For type, clear=true replaces existing text; key (e.g. Enter or Tab) follows the text as part of the same action. Protected apps and password fields are blocked.",
+      "Input requires desktop approval unless continuous input is enabled. Receipts include dispatchTier, changed, and structured diff (added/removed/valueChanged/focusChanged). Use wait (1..60s, default 5) with condition kinds element_present/element_absent (match='exact'|'contains'), text_present/text_absent, window_changed, ui_stable, or badge_changed (macOS zero-screenshot Dock unread badge wait; windowID optional). " +
+      "For type, clear=true replaces existing text; paste=true uses atomic clipboard paste (saving/restoring the user's clipboard) for reliable long or CJK text; imagePath pastes a workspace image file (mutually exclusive with text); key (e.g. Enter or Tab) follows the text/image as part of the same action. Protected apps and password fields are blocked.",
     args,
     async execute(input, context) {
       if (!context.sessionID || !context.directory) throw new Error("Computer use requires a Hoxi session scope");

@@ -238,6 +238,10 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, permission)
 		return
 	}
+	if operation == "badges" || operation == "badges/watch" {
+		g.handleComputerBadges(w, r, operation == "badges/watch")
+		return
+	}
 	if operation == "grounding" {
 		g.handleComputerGrounding(w, r)
 		return
@@ -414,55 +418,7 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, map[string]any{"grant": g.computerGrantForUI(g.computer.Current(scope))})
 	case "action":
-		type computerBatchStep struct {
-			Action          string   `json:"action"`
-			ElementID       int      `json:"elementID,omitempty"`
-			X               *float64 `json:"x,omitempty"`
-			Y               *float64 `json:"y,omitempty"`
-			EndX            float64  `json:"endX,omitempty"`
-			EndY            float64  `json:"endY,omitempty"`
-			CoordinateSpace string   `json:"coordinateSpace,omitempty"`
-			DeltaX          int      `json:"deltaX,omitempty"`
-			DeltaY          int      `json:"deltaY,omitempty"`
-			Button          string   `json:"button,omitempty"`
-			ClickCount      int      `json:"clickCount,omitempty"`
-			Modifiers       []string `json:"modifiers,omitempty"`
-			Target          string   `json:"target,omitempty"`
-			Refine          *bool    `json:"refine,omitempty"`
-			Text            string   `json:"text,omitempty"`
-			Key             string   `json:"key,omitempty"`
-			Clear           bool     `json:"clear,omitempty"`
-		}
-		var req struct {
-			Action          string                  `json:"action"`
-			App             string                  `json:"app,omitempty"`
-			WindowID        string                  `json:"windowID,omitempty"`
-			ObservationID   string                  `json:"observationID,omitempty"`
-			ElementID       int                     `json:"elementID,omitempty"`
-			X               *float64                `json:"x,omitempty"`
-			Y               *float64                `json:"y,omitempty"`
-			EndX            float64                 `json:"endX,omitempty"`
-			EndY            float64                 `json:"endY,omitempty"`
-			CoordinateSpace string                  `json:"coordinateSpace,omitempty"`
-			DeltaX          int                     `json:"deltaX,omitempty"`
-			DeltaY          int                     `json:"deltaY,omitempty"`
-			Button          string                  `json:"button,omitempty"`
-			ClickCount      int                     `json:"clickCount,omitempty"`
-			Modifiers       []string                `json:"modifiers,omitempty"`
-			Target          string                  `json:"target,omitempty"`
-			Refine          *bool                   `json:"refine,omitempty"`
-			Text            string                  `json:"text,omitempty"`
-			Key             string                  `json:"key,omitempty"`
-			Clear           bool                    `json:"clear,omitempty"`
-			Seconds         *float64                `json:"seconds,omitempty"`
-			Condition       *computer.WaitCondition `json:"condition,omitempty"`
-			Screenshot      bool                    `json:"screenshot,omitempty"`
-			Annotate        *bool                   `json:"annotate,omitempty"`
-			OCR             *bool                   `json:"ocr,omitempty"`
-			Region          *computer.Rect          `json:"region,omitempty"`
-			MenuPath        []string                `json:"menuPath,omitempty"`
-			Steps           []computerBatchStep     `json:"steps,omitempty"`
-		}
+		var req computerActionRequest
 		if decodeComputerJSON(w, r, &req) != nil {
 			writeJSONError(w, 400, "invalid_computer_action")
 			return
@@ -483,6 +439,14 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Clear && req.Action != "type" {
 			writeJSONError(w, 400, "clear_only_supported_on_type")
+			return
+		}
+		if req.Paste && req.Action != "type" {
+			writeJSONError(w, 400, "paste_only_supported_on_type")
+			return
+		}
+		if strings.TrimSpace(req.ImagePath) != "" && req.Action != "type" {
+			writeJSONError(w, 400, "image_path_only_supported_on_type")
 			return
 		}
 		if req.Region != nil && req.Action != "screenshot" && req.Action != "state" {
@@ -695,6 +659,8 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 					Text:            st.Text,
 					Key:             st.Key,
 					Clear:           st.Clear,
+					Paste:           st.Paste,
+					ImagePath:       st.ImagePath,
 				}
 				if st.X != nil {
 					act.X = *st.X
@@ -746,6 +712,8 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 			Text:            req.Text,
 			Key:             req.Key,
 			Clear:           req.Clear,
+			Paste:           req.Paste,
+			ImagePath:       req.ImagePath,
 		}
 		if req.X != nil {
 			action.X = *req.X

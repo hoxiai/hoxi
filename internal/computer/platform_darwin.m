@@ -434,9 +434,10 @@ id hoxiSelectedAXWindow(AXUIElementRef root, NSArray *windows, NSDictionary *sel
  return result;
 }
 static id selectedAXWindow(AXUIElementRef root, NSArray *windows, NSDictionary *selected) { return hoxiSelectedAXWindow(root, windows, selected); }
-static BOOL frontIs(pid_t pid) {
+BOOL hoxiFrontIs(pid_t pid) {
  return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == pid;
 }
+static BOOL frontIs(pid_t pid) { return hoxiFrontIs(pid); }
 static BOOL isClickThroughDockCanvas(NSDictionary *row, CGPoint point) {
  if ([row[(id)kCGWindowLayer] intValue] != kCGDockWindowLevel) return NO;
  NSString *name = row[(id)kCGWindowName];
@@ -528,43 +529,6 @@ void hoxiPostKeyToPid(pid_t pid, CGKeyCode code, CGEventFlags eventFlags) {
  CFRelease(up);
 }
 static void postKeyToPid(pid_t pid, CGKeyCode code, CGEventFlags eventFlags) { hoxiPostKeyToPid(pid, code, eventFlags); }
-static BOOL postUnicodeText(pid_t pid, NSString *raw) {
- NSString *normalized = [[raw stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"] stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
- NSArray<NSString *> *lines = [normalized componentsSeparatedByString:@"\n"];
- for (NSUInteger lineIdx = 0; lineIdx < lines.count; lineIdx++) {
-  if (lineIdx > 0) {
-   if (!frontIs(pid)) return NO;
-   postKeyToPid(pid, 36, kCGEventFlagMaskShift);
-   usleep(5000);
-  }
-  NSString *line = lines[lineIdx];
-  NSUInteger i = 0;
-  while (i < line.length) {
-   if (!frontIs(pid)) return NO;
-   NSUInteger length = MIN((NSUInteger)16, line.length - i);
-   UniChar chars[16];
-   [line getCharacters:chars range:NSMakeRange(i, length)];
-   if (length > 1 && chars[length - 1] >= 0xD800 && chars[length - 1] <= 0xDBFF) {
-    length--;
-   }
-   CGEventRef down = CGEventCreateKeyboardEvent(NULL, 0, true);
-   CGEventRef up = CGEventCreateKeyboardEvent(NULL, 0, false);
-   CGEventSetIntegerValueField(down, kCGEventSourceUserData, HOXI_COMPUTER_SYNTHETIC_EVENT_TAG);
-   CGEventSetIntegerValueField(up, kCGEventSourceUserData, HOXI_COMPUTER_SYNTHETIC_EVENT_TAG);
-   CGEventSetFlags(down, 0);
-   CGEventSetFlags(up, 0);
-   CGEventKeyboardSetUnicodeString(down, length, chars);
-   CGEventKeyboardSetUnicodeString(up, length, chars);
-   CGEventPostToPid(pid, down);
-   CGEventPostToPid(pid, up);
-   CFRelease(down);
-   CFRelease(up);
-   i += length;
-   if (i < line.length) usleep(3000);
-  }
- }
- return YES;
-}
 static NSDictionary *input(NSDictionary *payload) {
  pid_t pid = [payload[@"pid"] intValue];
  NSString *wanted = payload[@"windowID"];
@@ -618,7 +582,13 @@ static NSDictionary *input(NSDictionary *payload) {
    }
   }
   if ([op isEqualToString:@"type"]) {
-   if (!postUnicodeText(pid, action[@"text"] ?: @"")) {
+   NSString *imagePath = [action[@"imagePath"] isKindOfClass:NSString.class] ? action[@"imagePath"] : @"";
+   if ([action[@"paste"] boolValue] || imagePath.length > 0) {
+    NSDictionary *pasteRes = hoxiPasteForeground(pid, action[@"text"] ?: @"", imagePath);
+    CFRelease(root);
+    return pasteRes;
+   }
+   if (!hoxiPostUnicodeText(pid, action[@"text"] ?: @"")) {
     CFRelease(root);
     return failure(@"target_app_changed");
    }

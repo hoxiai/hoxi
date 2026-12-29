@@ -522,6 +522,9 @@ func (nativeBackend) Input(ctx context.Context, app App, window Window, action A
 		}
 	}
 	if action.Action == "type" {
+		if strings.TrimSpace(action.ImagePath) != "" {
+			return errors.New("clipboard_image_paste_unsupported_on_platform")
+		}
 		normalized := strings.ReplaceAll(strings.ReplaceAll(action.Text, "\r\n", "\n"), "\r", "\n")
 		lines := strings.Split(normalized, "\n")
 		for lineIdx, line := range lines {

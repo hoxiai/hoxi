@@ -24,6 +24,9 @@ CGEventFlags hoxiKeyFlags(NSDictionary *key);
 CGEventFlags hoxiModifiersFlags(id modifiers);
 CGKeyCode hoxiKeyCode(NSString *key);
 void hoxiPostKeyToPid(pid_t pid, CGKeyCode code, CGEventFlags eventFlags);
+BOOL hoxiFrontIs(pid_t pid);
+BOOL hoxiPostUnicodeText(pid_t pid, NSString *raw);
+NSDictionary *hoxiPasteForeground(pid_t pid, NSString *text, NSString *imagePath);
 
 NSDictionary *hoxiPermissions(NSDictionary *request);
 NSDictionary *hoxiSemanticInput(NSDictionary *payload);

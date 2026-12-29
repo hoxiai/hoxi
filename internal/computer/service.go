@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"math"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -125,6 +124,8 @@ type Action struct {
 	Text            string   `json:"text,omitempty"`
 	Key             string   `json:"key,omitempty"`
 	Clear           bool     `json:"clear,omitempty"`
+	Paste           bool     `json:"paste,omitempty"`
+	ImagePath       string   `json:"imagePath,omitempty"`
 }
 type Grant struct {
 	// ControlID changes on both reauthorization and pause/resume. Only the
@@ -210,6 +211,7 @@ type Service struct {
 	userIdleThreshold         time.Duration
 	userYieldTimeout          time.Duration
 	userIdlePollInterval      time.Duration
+	badgePollInterval         time.Duration
 	killSwitchDisarm          func()
 	killSwitchArmed           bool
 	stateObserver             func([]Grant)
@@ -714,77 +716,4 @@ func selectAllChord() string {
 		return "Meta+a"
 	}
 	return "Control+a"
-}
-
-func ValidateAction(a Action) error {
-	if len(a.ObservationID) != 32 || a.WindowID == "" || len(a.WindowID) > 64 {
-		return errors.New("fresh_observation_and_window_required")
-	}
-	for _, n := range []float64{a.X, a.Y, a.EndX, a.EndY} {
-		if math.IsNaN(n) || math.IsInf(n, 0) || n < 0 || n > 16384 {
-			return errors.New("invalid_coordinates")
-		}
-	}
-	if len(a.Text) > 8192 || len(a.Key) > 128 || len(a.Target) > 256 || a.ClickCount < 0 || a.ClickCount > 3 || a.ElementID < 0 || a.ElementID > 300 {
-		return errors.New("input_exceeds_budget")
-	}
-	if a.Clear && a.Action != "type" {
-		return errors.New("clear_only_supported_on_type")
-	}
-	if a.ElementID > 0 && a.Action != "move" && a.Action != "click" && a.Action != "scroll" && a.Action != "type" {
-		return errors.New("element_target_not_supported_for_action")
-	}
-	if strings.TrimSpace(a.Target) != "" {
-		if a.Action != "move" && a.Action != "click" && a.Action != "scroll" && a.Action != "type" {
-			return errors.New("target_not_supported_for_action")
-		}
-		if a.ElementID > 0 {
-			return errors.New("target_cannot_combine_with_element_id")
-		}
-		if a.PointProvided {
-			return errors.New("target_cannot_combine_with_coordinates")
-		}
-	}
-	if _, err := NormalizeCoordinateSpace(a.CoordinateSpace); err != nil {
-		return err
-	}
-	if len(a.Modifiers) > 0 {
-		if a.Action != "click" {
-			return errors.New("modifiers_only_supported_on_click")
-		}
-		if _, err := ParseModifiers(a.Modifiers); err != nil {
-			return err
-		}
-	}
-	switch a.Action {
-	case "click":
-		if a.Button != "" && a.Button != "left" && a.Button != "right" && a.Button != "middle" {
-			return errors.New("invalid_button")
-		}
-	case "drag":
-		if a.Button != "" && a.Button != "left" {
-			return errors.New("invalid_drag_button")
-		}
-	case "scroll":
-		if a.DeltaX < -2000 || a.DeltaX > 2000 || a.DeltaY < -2000 || a.DeltaY > 2000 {
-			return errors.New("invalid_scroll")
-		}
-	case "type":
-		if a.Text == "" {
-			return errors.New("text_required")
-		}
-		if a.Key != "" {
-			if _, err := ParseKey(a.Key); err != nil {
-				return err
-			}
-		}
-	case "key":
-		if _, err := ParseKey(a.Key); err != nil {
-			return err
-		}
-	case "focus", "move":
-	default:
-		return errors.New("unsupported_computer_action")
-	}
-	return nil
 }

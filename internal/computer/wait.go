@@ -32,15 +32,26 @@ type WaitResult struct {
 	*Snapshot
 	WaitedMs        int64  `json:"waitedMs"`
 	ConditionStatus string `json:"conditionStatus,omitempty"`
+	Badge           string `json:"badge,omitempty"`
+	PreviousBadge   string `json:"previousBadge,omitempty"`
 }
 
 func (c WaitCondition) Validate(window string) error {
-	if window == "" || len(window) > 64 {
-		return errors.New("condition_requires_window_id")
-	}
 	match := strings.ToLower(strings.TrimSpace(c.Match))
 	if match != "" && match != "exact" && match != "contains" {
 		return errors.New("invalid_wait_condition")
+	}
+	if c.Kind == "badge_changed" {
+		if len(window) > 64 {
+			return errors.New("invalid_wait_condition")
+		}
+		if c.Role == "" && len(c.Name) <= 32 {
+			return nil
+		}
+		return errors.New("invalid_wait_condition")
+	}
+	if window == "" || len(window) > 64 {
+		return errors.New("condition_requires_window_id")
 	}
 	switch c.Kind {
 	case "element_present", "element_absent", "text_present", "text_absent":
@@ -53,6 +64,17 @@ func (c WaitCondition) Validate(window string) error {
 		}
 	}
 	return errors.New("invalid_wait_condition")
+}
+
+func (c WaitCondition) matchesBadge(initial, current string) bool {
+	target := strings.TrimSpace(c.Name)
+	if target == "" {
+		return current != initial
+	}
+	if strings.EqualFold(strings.TrimSpace(c.Match), "contains") {
+		return strings.Contains(strings.ToLower(current), strings.ToLower(target))
+	}
+	return current == target
 }
 
 func (c WaitCondition) matchesElement(elem Element) bool {
@@ -114,6 +136,10 @@ func (s *Service) WaitWithOptions(ctx context.Context, scope Scope, window strin
 		return WaitResult{}, errors.New("app_permission_required_or_paused")
 	}
 	epoch, stateCh := grantEpoch{grant, grant.generation}, grant.stateCh
+	targetApp := grant.App
+	be := s.backendForGrant(grant)
+	isolated := grant.VirtualDesktop
+	badgeStep := s.badgePollInterval
 	s.mu.Unlock()
 
 	op, cancel := context.WithCancelCause(ctx)
@@ -129,6 +155,51 @@ func (s *Service) WaitWithOptions(ctx context.Context, scope Scope, window strin
 	started := time.Now()
 	result := func(snapshot *Snapshot, status string) WaitResult {
 		return WaitResult{Snapshot: snapshot, WaitedMs: max(int64(1), time.Since(started).Milliseconds()), ConditionStatus: status}
+	}
+	if condition != nil && condition.Kind == "badge_changed" {
+		if isolated || BlockedApp(targetApp) {
+			return WaitResult{}, errors.New("badge_monitoring_unsupported")
+		}
+		bb, ok := be.(BadgeBackend)
+		if !ok {
+			return WaitResult{}, errors.New("badge_monitoring_unsupported")
+		}
+		if badgeStep <= 0 {
+			badgeStep = defaultBadgePollInterval
+		}
+		poll, done := context.WithTimeout(op, duration)
+		defer done()
+		initial := sanitizeAppBadge(bb.AppBadge(poll, targetApp))
+		for poll.Err() == nil {
+			cur := sanitizeAppBadge(bb.AppBadge(poll, targetApp))
+			if condition.matchesBadge(initial, cur) {
+				out := result(nil, "matched")
+				out.Badge = cur
+				out.PreviousBadge = initial
+				if opts.Image {
+					if snap, sErr := s.observeWithOptions(op, scope, window, opts, &epoch, nil); sErr == nil {
+						out.Snapshot = &snap
+					}
+				}
+				return out, nil
+			}
+			if sleepContext(poll, badgeStep) != nil {
+				break
+			}
+		}
+		if cause := context.Cause(op); cause != nil {
+			return WaitResult{}, cause
+		}
+		s.mu.Lock()
+		active := epoch.matches(s.grants[scope])
+		s.mu.Unlock()
+		if !active {
+			return WaitResult{}, errors.New("app_permission_changed")
+		}
+		out := result(nil, "timed_out")
+		out.Badge = initial
+		out.PreviousBadge = initial
+		return out, nil
 	}
 	if condition == nil {
 		if err := sleepContext(op, duration); err != nil {

@@ -286,6 +286,14 @@ func (s *Service) execute(ctx context.Context, scope Scope, a Action, opts Obser
 		a.Y = loc.Y
 		a.PointProvided = true
 	}
+	if a.Action == "type" && strings.TrimSpace(a.ImagePath) != "" {
+		resolvedImg, rErr := ResolvePasteImagePath(scope.Directory, a.ImagePath)
+		if rErr != nil {
+			return rErr
+		}
+		a.ImagePath = resolvedImg
+		a.Paste = true
+	}
 	window = actual
 	// On macOS, attached Open/Save AXSheets can overhang the host window bounds
 	// and platform_darwin.m independently validates point ownership against them.
@@ -371,6 +379,9 @@ func isSemanticCandidate(a Action, element Element) bool {
 	case "click":
 		return len(a.Modifiers) == 0 && (a.Button == "" || a.Button == "left") && a.ClickCount <= 1
 	case "type":
+		if a.Paste || strings.TrimSpace(a.ImagePath) != "" {
+			return false
+		}
 		if strings.ContainsAny(a.Text, "\r\n") && element.Role != "AXTextArea" && element.Role != "ControlType.Document" {
 			return false
 		}
@@ -426,6 +437,9 @@ func (s *Service) dispatchBackgroundOnly(
 ) (string, string, error) {
 	if !isolated && (a.Action == "focus" || a.Action == "drag" || a.Action == "move") {
 		return "", "", errBackgroundActionUnsupported
+	}
+	if !isolated && a.Action == "type" && (a.Paste || strings.TrimSpace(a.ImagePath) != "") {
+		return "", "", errBackgroundRequiresForeground
 	}
 	if isSemanticCandidate(a, element) {
 		if sem, ok := be.(SemanticBackend); ok {

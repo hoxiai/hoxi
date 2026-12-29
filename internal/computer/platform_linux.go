@@ -415,6 +415,9 @@ func (nativeBackend) Input(ctx context.Context, app App, window Window, action A
 		}
 		return nil
 	case "type":
+		if strings.TrimSpace(action.ImagePath) != "" {
+			return errors.New("clipboard_image_paste_unsupported_on_platform")
+		}
 		if atspiFocusedIsSecure(ctx, app.PID, window.ID) {
 			return errors.New("secure_field_requires_manual_input")
 		}

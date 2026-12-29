@@ -687,7 +687,7 @@ func (g *Gateway) registerRoutes(distFS fs.FS) {
 	g.cloudflared.RegisterRoutes(g.mux)
 	g.workspaces.RegisterRoutes(g.mux)
 	g.browser.RegisterRoutes(g.mux)
-	for _, route := range []string{"permissions", "apps", "active", "state", "grant", "revoke", "pause", "stop", "action", "background-only", "grounding"} {
+	for _, route := range []string{"permissions", "apps", "badges", "badges/watch", "active", "state", "grant", "revoke", "pause", "stop", "action", "background-only", "grounding"} {
 		g.mux.HandleFunc("/api/hoxi/computer/"+route, g.handleComputer)
 	}
 	if g.runner != nil {

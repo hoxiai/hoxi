@@ -58,6 +58,21 @@ func TestDockBadgeLookupAndSanitization(t *testing.T) {
 	}
 }
 
+func TestAtomicPasteboardRoundTrip(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	bin := filepath.Join(t.TempDir(), "paste-darwin-test")
+	build := subproc.CommandContext(ctx, "clang", "-fobjc-arc", "-I.",
+		"-framework", "Cocoa", "-framework", "ApplicationServices",
+		"testdata/paste_darwin_test.m", "-o", bin)
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("compile paste fixture: %v: %s", err, out)
+	}
+	if out, err := subproc.CommandContext(ctx, bin).CombinedOutput(); err != nil {
+		t.Fatalf("paste regression: %v: %s", err, out)
+	}
+}
+
 // Probe the actual native bridge without requesting system permissions or
 // reading any window contents. GUI input tests need an explicitly granted app.
 func TestNativeComputerBridgeProbe(t *testing.T) {

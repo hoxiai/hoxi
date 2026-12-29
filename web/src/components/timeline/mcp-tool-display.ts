@@ -453,16 +453,27 @@ export function formatComputerActionSummary(input: Record<string, unknown>): str
   if (action === "drag" && typeof input.endX === "number" && typeof input.endY === "number") {
     return `drag ${target} → (${Math.round(input.endX)}, ${Math.round(input.endY)})`.trim();
   }
-  if (action === "type" && typeof input.text === "string") {
-    const snippet = input.text.length > 32 ? `${input.text.slice(0, 32)}…` : input.text;
+  if (action === "type") {
     const keySuffix = asTrimmedString(input.key) ? ` + ${asTrimmedString(input.key)}` : "";
-    return `type${target ? ` ${target}` : ""} "${snippet}"${keySuffix}`;
+    const imgPath = asTrimmedString(input.imagePath);
+    if (imgPath) {
+      const base = imgPath.split(/[\\/]/).pop() || imgPath;
+      return `paste image${target ? ` ${target}` : ""} ${base}${keySuffix}`;
+    }
+    if (typeof input.text === "string") {
+      const verb = input.paste === true ? "paste" : "type";
+      const snippet = input.text.length > 32 ? `${input.text.slice(0, 32)}…` : input.text;
+      return `${verb}${target ? ` ${target}` : ""} "${snippet}"${keySuffix}`;
+    }
   }
   if (action === "key" && asTrimmedString(input.key)) return `key ${asTrimmedString(input.key)}`;
   if (action === "scroll") return `scroll Δ(${input.deltaX ?? 0}, ${input.deltaY ?? 0})`;
   if (action === "wait") {
     const sec = typeof input.seconds === "number" ? `${input.seconds}s` : "5s";
-    return `wait ${sec}${input.screenshot ? " + screenshot" : ""}`;
+    const cond = input.condition && typeof input.condition === "object" && !Array.isArray(input.condition)
+      ? asTrimmedString((input.condition as Record<string, unknown>).kind)
+      : "";
+    return `wait ${cond ? `${cond} ` : ""}${sec}${input.screenshot ? " + screenshot" : ""}`;
   }
   if (action === "locate" && target) return `locate ${target}`;
   if (action === "menu" && Array.isArray(input.menuPath) && input.menuPath.length > 0) {
