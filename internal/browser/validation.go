@@ -57,8 +57,8 @@ func validateAction(a Action, agent bool) error {
 	if a.Clear && a.Action != "type" {
 		return errors.New("clear is only valid for type")
 	}
-	if a.TimeoutMs != 0 && a.Action != "wait" && a.Action != "evaluate" {
-		return errors.New("timeoutMs is only valid for wait or evaluate")
+	if a.TimeoutMs != 0 && a.Action != "wait" && a.Action != "evaluate" && !navigationAction(a.Action) && a.Action != "tab_new" {
+		return errors.New("timeoutMs is only valid for wait, evaluate, or navigation actions")
 	}
 	if a.TimeoutMs < 0 || a.TimeoutMs > 30000 {
 		return errors.New("timeoutMs must be between 0 and 30000")
@@ -66,14 +66,17 @@ func validateAction(a Action, agent bool) error {
 	if a.State != "" && a.Action != "wait" {
 		return errors.New("state is only valid for wait")
 	}
-	if a.WaitUntil != "" && a.Action != "navigate" && a.Action != "tab_new" {
-		return errors.New("waitUntil is only valid for navigate or tab_new")
+	if a.WaitUntil != "" && !navigationAction(a.Action) && a.Action != "tab_new" {
+		return errors.New("waitUntil is only valid for navigate, tab_new, reload, back, or forward")
 	}
 	if a.Annotate && a.Action != "screenshot" {
 		return errors.New("annotate is only valid for screenshot")
 	}
-	if a.ViewportOnly && a.Action != "snapshot" {
-		return errors.New("viewportOnly is only valid for snapshot")
+	if a.ViewportOnly && a.Action != "snapshot" && a.Action != "screenshot" {
+		return errors.New("viewportOnly is only valid for snapshot or screenshot")
+	}
+	if len(a.Steps) > 0 && a.Action != "batch" {
+		return errors.New("steps is only valid for batch")
 	}
 	if a.Action != "drag" && (a.TargetSelector != "" || a.EndX != 0 || a.EndY != 0) {
 		return errors.New("targetSelector, endX and endY are only valid for drag")
@@ -223,7 +226,18 @@ func validateAction(a Action, agent bool) error {
 	case "key":
 		_, err := keyAction(a.Key)
 		return err
-	case "back", "forward", "reload", "scroll", "snapshot", "screenshot", "diagnostics", "close":
+	case "back", "forward", "reload":
+		if err := validateWaitUntil(a.WaitUntil); err != nil {
+			return err
+		}
+	case "batch":
+		if !agent {
+			return errors.New("batch is only valid for agent actions")
+		}
+		if err := validateBatchSteps(a.Steps); err != nil {
+			return err
+		}
+	case "scroll", "snapshot", "screenshot", "diagnostics", "close":
 	default:
 		return errors.New("unknown browser action")
 	}

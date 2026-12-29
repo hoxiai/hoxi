@@ -274,3 +274,122 @@ func (sc *scope) stopNavigation(ctx context.Context) error {
 	}
 	return sc.withTab(ctx, page.StopLoading())
 }
+
+func resolveNavTimeout(ctx context.Context, timeoutMs int, defaultDur time.Duration) time.Duration {
+	timeout := defaultDur
+	if timeoutMs > 0 {
+		timeout = time.Duration(timeoutMs) * time.Millisecond
+		if timeout < 500*time.Millisecond {
+			timeout = 500 * time.Millisecond
+		}
+		if timeout > 30*time.Second {
+			timeout = 30 * time.Second
+		}
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		rem := time.Until(deadline) - agentNavStateReserve
+		if rem < agentNavMinWait {
+			rem = agentNavMinWait
+		}
+		if rem < timeout {
+			timeout = rem
+		}
+	}
+	return timeout
+}
+
+func (sc *scope) waitDOMContentLoaded(ctx context.Context, n *navigationTracker, prevGen uint64, budget time.Duration) error {
+	deadline := time.Now().Add(budget)
+	for time.Now().Before(deadline) {
+		if n != nil && n.domReadySince(prevGen) {
+			if st := n.snapshot(); st.Status == "failed" {
+				if st.Error != "" {
+					return errors.New(st.Error)
+				}
+				return errors.New("navigation failed")
+			}
+			return nil
+		}
+		if n == nil {
+			var ready string
+			if err := sc.withTab(ctx, chromedp.Evaluate(`document.readyState`, &ready)); err == nil && (ready == "interactive" || ready == "complete") {
+				return nil
+			}
+		}
+		timer := time.NewTimer(60 * time.Millisecond)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func (sc *scope) waitNavNetworkIdle(ctx context.Context, budget time.Duration) {
+	idleDeadline := time.Now().Add(budget)
+	for time.Now().Before(idleDeadline) {
+		if n := sc.navigations[sc.tabID]; n == nil || n.isNetworkIdle(networkIdleQuietDelay) {
+			break
+		}
+		timer := time.NewTimer(80 * time.Millisecond)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		}
+	}
+}
+
+func (sc *scope) performReloadOrHistory(ctx context.Context, a Action) error {
+	sc.clearSnapshotRefs(sc.tabID)
+	waitUntil := strings.ToLower(strings.TrimSpace(a.WaitUntil))
+	if waitUntil == "domcontentloaded" && a.Action == "reload" {
+		if err := sc.withTab(ctx); err != nil {
+			return err
+		}
+		n := sc.navigations[sc.tabID]
+		var prevGen uint64
+		if n != nil {
+			n.mu.Lock()
+			prevGen = n.generation
+			n.domLoaded = false
+			n.mu.Unlock()
+		}
+		if err := sc.withTab(ctx, page.Reload()); err != nil {
+			return err
+		}
+		return sc.waitDOMContentLoaded(ctx, n, prevGen, resolveNavTimeout(ctx, a.TimeoutMs, 10*time.Second))
+	}
+	var task chromedp.Action
+	switch a.Action {
+	case "back":
+		task = chromedp.NavigateBack()
+	case "forward":
+		task = chromedp.NavigateForward()
+	default:
+		task = chromedp.Reload()
+	}
+	navCtx, navCancel := context.WithTimeout(ctx, resolveNavTimeout(ctx, a.TimeoutMs, agentNavMaxWait))
+	err := sc.withTab(navCtx, task)
+	navCancel()
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !isStoreNavRecoverableErr(err) {
+			return err
+		}
+		st, sErr := sc.state(ctx)
+		curURL := strings.TrimSpace(st.URL)
+		if sErr != nil || isBlankTabURL(curURL) || strings.HasPrefix(strings.ToLower(curURL), "chrome-error:") {
+			return err
+		}
+	}
+	if waitUntil == "networkidle" {
+		sc.waitNavNetworkIdle(ctx, resolveNavTimeout(ctx, a.TimeoutMs, 8*time.Second))
+	}
+	return nil
+}

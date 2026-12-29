@@ -294,10 +294,14 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 		a = Action{Action: "screenshot"}
 	}
 	if err == nil && result == nil {
-		result, err = sc.extension.call(ctx, struct {
-			Action
-			Activity bool `json:"agentActivity,omitempty"`
-		}{a, agent && path == "action"})
+		if path == "action" && a.Action == "batch" {
+			result, err = s.executeExtensionBatch(ctx, sc, a, agent)
+		} else {
+			result, err = sc.extension.call(ctx, struct {
+				Action
+				Activity bool `json:"agentActivity,omitempty"`
+			}{a, agent && path == "action"})
+		}
 	}
 	if err != nil {
 		fail(w, 502, err)

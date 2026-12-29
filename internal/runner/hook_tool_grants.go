@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"strings"
 )
 
@@ -65,6 +66,74 @@ func hasFoldedKeyCollision(args map[string]interface{}, target string) bool {
 	return false
 }
 
+func isSafeBrowserBatchStepAction(act string) bool {
+	switch strings.ToLower(strings.TrimSpace(act)) {
+	case "click", "type", "select", "key", "hover", "scroll", "wait":
+		return true
+	default:
+		return false
+	}
+}
+
+// extractSafeBrowserBatchActions validates a hoxi_browser action="batch" payload
+// and returns each step's normalized action name. Fails closed (ok=false) on
+// colliding keys, missing/empty/>8 steps, non-object steps, any files field, or
+// any step action outside {click, type, select, key, hover, scroll, wait}.
+func extractSafeBrowserBatchActions(args map[string]interface{}) ([]string, bool) {
+	if args == nil || hasFoldedKeyCollision(args, "steps") {
+		return nil, false
+	}
+	rawSteps, ok := foldedArg(args, "steps")
+	if !ok || rawSteps == nil {
+		return nil, false
+	}
+	var stepMaps []map[string]interface{}
+	switch v := rawSteps.(type) {
+	case []interface{}:
+		if len(v) == 0 || len(v) > 8 {
+			return nil, false
+		}
+		stepMaps = make([]map[string]interface{}, 0, len(v))
+		for _, item := range v {
+			m, ok := item.(map[string]interface{})
+			if !ok || m == nil {
+				return nil, false
+			}
+			stepMaps = append(stepMaps, m)
+		}
+	case []map[string]interface{}:
+		if len(v) == 0 || len(v) > 8 {
+			return nil, false
+		}
+		stepMaps = v
+	default:
+		return nil, false
+	}
+	acts := make([]string, 0, len(stepMaps))
+	for _, m := range stepMaps {
+		if hasFoldedKeyCollision(m, "action") || hasFoldedKeyCollision(m, "files") {
+			return nil, false
+		}
+		if rawFiles, hasFiles := foldedArg(m, "files"); hasFiles && rawFiles != nil {
+			return nil, false
+		}
+		rawAct, hasAct := foldedArg(m, "action")
+		if !hasAct {
+			return nil, false
+		}
+		actStr, ok := rawAct.(string)
+		if !ok {
+			return nil, false
+		}
+		norm := strings.ToLower(strings.TrimSpace(actStr))
+		if !isSafeBrowserBatchStepAction(norm) {
+			return nil, false
+		}
+		acts = append(acts, norm)
+	}
+	return acts, true
+}
+
 func isHoxiBrowserUploadCall(tool string, args map[string]interface{}) bool {
 	if !strings.EqualFold(strings.TrimSpace(tool), "hoxi_browser") {
 		return false
@@ -78,8 +147,17 @@ func isHoxiBrowserUploadCall(tool string, args map[string]interface{}) bool {
 			continue
 		}
 		act, ok := v.(string)
-		if !ok || strings.EqualFold(strings.TrimSpace(act), "upload") {
+		if !ok {
 			return true
+		}
+		norm := strings.ToLower(strings.TrimSpace(act))
+		if norm == "upload" {
+			return true
+		}
+		if norm == "batch" {
+			if _, valid := extractSafeBrowserBatchActions(args); !valid {
+				return true
+			}
 		}
 	}
 	return false
@@ -107,6 +185,11 @@ func hoxiBrowserGrantGroup(tool string, args map[string]interface{}) string {
 	case "navigate", "back", "forward", "reload", "click", "hover", "drag", "type", "select", "key",
 		"scroll", "dialog", "tab_new", "tab_select", "tab_close", "close":
 		return "interact"
+	case "batch":
+		if _, ok := extractSafeBrowserBatchActions(args); ok {
+			return "interact"
+		}
+		return ""
 	case "evaluate":
 		return "evaluate"
 	default:
@@ -178,6 +261,11 @@ func summarizeHookToolAction(tool string, args map[string]interface{}) string {
 				}
 				return "dialog dismiss"
 			}
+		case "batch":
+			if acts, ok := extractSafeBrowserBatchActions(args); ok && len(acts) > 0 {
+				return redactApprovalText(fmt.Sprintf("batch (%d steps: %s)", len(acts), strings.Join(acts, ", ")), 120)
+			}
+			return act
 		}
 		target := firstNonEmptyStr(firstString(args["url"], args["selector"], args["key"], args["tabID"]))
 		if act != "" && target != "" {

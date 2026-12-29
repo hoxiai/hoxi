@@ -300,6 +300,7 @@ async function resolveActionableTarget(link, raw, opts = {}) {
     last = res || { status: "not_found" };
     if (last.status === "ok") return { ...last, target };
     if (last.status === "stale") throw new Error(`Snapshot ref ${raw} is stale (element was removed); call snapshot again`);
+    if (last.status === "invalid_selector") throw new Error(`Invalid selector "${raw}" (${last.blocker || "syntax error"}); use valid CSS, :has-text("..."), or @eN`);
     if (last.status === "disabled") throw new Error(`Target ${raw} is disabled`);
     if (Date.now() >= deadline) {
       if (last.status === "obscured") throw new Error(`Target ${raw} is obscured by ${last.blocker || "overlay"}; dismiss or scroll past it first`);
@@ -337,7 +338,8 @@ async function navigate(link, a) {
   catch (error) { finishNavigationCommand(link, generation, null, error, tabID); throw error; }
   // Wait briefly for real Chrome navigation to commit/finish rather than returning stale page state.
   if (navResult?.frameId || navResult?.loaderId) {
-    const deadline = Date.now() + (a.waitUntil === "domcontentloaded" ? 6000 : 10000);
+    const budget = a.timeoutMs > 0 ? Math.min(30000, Math.max(500, Number(a.timeoutMs))) : (a.waitUntil === "domcontentloaded" ? 6000 : 10000);
+    const deadline = Date.now() + budget;
     while (Date.now() < deadline && cachedNavigationState(link, tabID)?.navigation?.status === "loading") {
       requireAttachment(link, tabID);
       if (a.waitUntil === "domcontentloaded") {
@@ -350,7 +352,8 @@ async function navigate(link, a) {
     }
   }
   if (a.waitUntil === "networkidle") {
-    const idleDeadline = Date.now() + 8000;
+    const idleBudget = a.timeoutMs > 0 ? Math.min(30000, Math.max(500, Number(a.timeoutMs))) : 8000;
+    const idleDeadline = Date.now() + idleBudget;
     while (Date.now() < idleDeadline && !isNetworkIdle(link, 500, tabID)) {
       requireAttachment(link, tabID);
       await new Promise(r => setTimeout(r, 100));

@@ -112,8 +112,16 @@ func ClassifyAutonomyHardRedline(tool, action string, args map[string]any, destr
 		strings.HasPrefix(lowerAction, "lease.") || strings.HasPrefix(lowerAction, "kill_switch.") {
 		return true, "policy_modification"
 	}
-	if lowerTool == BuiltInBrowserMCPToolName && strings.EqualFold(strings.TrimSpace(foldedStringArg(args, "action")), "evaluate") {
-		return true, "policy_or_exec_redline"
+	if lowerTool == BuiltInBrowserMCPToolName {
+		act := strings.ToLower(strings.TrimSpace(foldedStringArg(args, "action")))
+		if act == "evaluate" {
+			return true, "policy_or_exec_redline"
+		}
+		if act == "batch" {
+			if _, ok := extractSafeBrowserBatchActions(args); !ok {
+				return true, "policy_or_exec_redline"
+			}
+		}
 	}
 
 	// 2. Money / billing / advertising / promotion spend verbs.
@@ -339,6 +347,30 @@ func (s *Service) EvaluateAutonomyAction(req AutonomyActionRequest) AutonomyDeci
 
 	domain := s.resolveLiveAutonomyDomain(req)
 	isBrowserAction := strings.EqualFold(strings.TrimSpace(req.Tool), BuiltInBrowserMCPToolName)
+	var batchStepActions []string
+	writeCost := 1
+	if isBrowserAction && primaryAction == "browser.batch" {
+		steps, ok := extractSafeBrowserBatchActions(req.Arguments)
+		if !ok {
+			return AutonomyDecision{
+				Allowed:       false,
+				Action:        primaryAction,
+				Domain:        domain,
+				RedlineReason: "policy_or_exec_redline",
+				Reason:        "invalid browser batch steps always require explicit approval",
+			}
+		}
+		batchStepActions = steps
+		mutating := 0
+		for _, sa := range steps {
+			if sa != "wait" {
+				mutating++
+			}
+		}
+		if mutating > 0 {
+			writeCost = mutating
+		}
+	}
 
 	st := s.autonomyLeases
 	now := st.now()
@@ -431,6 +463,29 @@ func (s *Service) EvaluateAutonomyAction(req AutonomyActionRequest) AutonomyDeci
 			continue
 		}
 		matchedAct, okAct := actionListContainsAny(l.AllowedActions, candidates)
+		if len(batchStepActions) > 0 {
+			allAllowed := true
+			hasMutating := false
+			for _, sa := range batchStepActions {
+				if sa == "wait" {
+					continue
+				}
+				hasMutating = true
+				if _, stepOK := actionListContainsAny(l.AllowedActions, []string{"browser." + sa}); !stepOK {
+					allAllowed = false
+					break
+				}
+			}
+			if !hasMutating {
+				_, allAllowed = actionListContainsAny(l.AllowedActions, []string{"browser.wait", "browser.batch"})
+			}
+			if allAllowed {
+				matchedAct = "browser.batch"
+				okAct = true
+			} else {
+				okAct = false
+			}
+		}
 		if !okAct {
 			bestReject.LeaseMatched = true
 			bestReject.LeaseID = l.ID
@@ -454,7 +509,7 @@ func (s *Service) EvaluateAutonomyAction(req AutonomyActionRequest) AutonomyDeci
 		if l.DailyUsageDate != today {
 			dailyUsed = 0
 		}
-		if dailyUsed >= l.MaxDailyWrites {
+		if dailyUsed+writeCost > l.MaxDailyWrites {
 			bestReject.LeaseMatched = true
 			bestReject.LeaseID = l.ID
 			bestReject.Action = matchedAct
@@ -468,7 +523,7 @@ func (s *Service) EvaluateAutonomyAction(req AutonomyActionRequest) AutonomyDeci
 		if rid := strings.TrimSpace(req.RunID); rid != "" {
 			runKey = l.ID + "\x00" + rid
 			runUsed = st.runUsage[runKey]
-			if runUsed >= l.MaxItemsPerRun {
+			if runUsed+writeCost > l.MaxItemsPerRun {
 				bestReject.LeaseMatched = true
 				bestReject.LeaseID = l.ID
 				bestReject.Action = matchedAct
@@ -504,7 +559,7 @@ func (s *Service) EvaluateAutonomyAction(req AutonomyActionRequest) AutonomyDeci
 	}
 	var docToPersist *autonomyLeaseFileDoc
 	if req.ConsumeQuota {
-		dailyUsed++
+		dailyUsed += writeCost
 		chosen.DailyWritesUsed = dailyUsed
 		st.leases[chosen.ID] = *chosen
 		if runKey != "" {
@@ -516,7 +571,7 @@ func (s *Service) EvaluateAutonomyAction(req AutonomyActionRequest) AutonomyDeci
 					delete(st.runUsage, oldest)
 				}
 			}
-			runUsed++
+			runUsed += writeCost
 			st.runUsage[runKey] = runUsed
 		}
 		doc := st.snapshotLocked()

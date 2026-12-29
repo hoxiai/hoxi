@@ -46,11 +46,114 @@ type locateElementResult struct {
 	Tag               string  `json:"tag,omitempty"`
 }
 
-// locateElementJS locates an element (preferring the live WeakRef map, then
-// shadowPath / ">>>" shadow selectors / deep CSS fallback), scrolls it into
-// view, checks visibility, enabled state, and hit-test occlusion across 5
-// candidate points inside the element.
-const locateElementJS = `((opts)=>{
+// querySelectorHelperJS defines findElementByOpts(opts) supporting live WeakRef
+// snapshot refs, shadowPath, ">>>" shadow piercing, standard CSS selectors,
+// Playwright-style :has-text("...") / :text("...") / :text-is("...") / text=...
+// selectors across open Shadow DOM, and immediate invalid-CSS detection.
+const querySelectorHelperJS = `
+ const parseTextSel = (raw) => {
+  const s = typeof raw === "string" ? raw.trim() : "";
+  if (!s) return null;
+  if (/^text=/i.test(s)) {
+   let body = s.slice(5).trim();
+   let exact = false;
+   if (body.length >= 2 && ((body[0] === '"' && body[body.length - 1] === '"') || (body[0] === "'" && body[body.length - 1] === "'"))) {
+    exact = true;
+    body = body.slice(1, -1);
+   }
+   return { base: "*", needle: body.replace(/\\(["'\\])/g, "$1").replace(/\s+/g, " ").trim(), exact };
+  }
+  const m = s.match(/^(.*?):(has-text|text-is|text)\(\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^)]+))\s*\)$/i);
+  if (!m) return null;
+  const base = (m[1] || "").trim() || "*";
+  const kind = m[2].toLowerCase();
+  const rawNeedle = m[3] !== undefined ? m[3] : (m[4] !== undefined ? m[4] : (m[5] || ""));
+  const needle = rawNeedle.replace(/\\(["'\\])/g, "$1").replace(/\s+/g, " ").trim();
+  return { base, needle, exact: kind === "text-is" };
+ };
+ const elemText = (el) => {
+  const parts = [];
+  const t = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+  if (t) parts.push(t);
+  const aria = (el.getAttribute?.("aria-label") || "").replace(/\s+/g, " ").trim();
+  if (aria && aria !== t) parts.push(aria);
+  if (el.localName === "input" && (el.type === "submit" || el.type === "button" || el.type === "reset")) {
+   const v = (el.value || "").replace(/\s+/g, " ").trim();
+   if (v && v !== t) parts.push(v);
+  }
+  return parts;
+ };
+ const queryTextInRoots = (roots, spec) => {
+  if (!spec.needle) return { el: null };
+  const needleLow = spec.needle.toLowerCase();
+  const matches = [];
+  for (const r of roots) {
+   let list;
+   try { list = r.querySelectorAll(spec.base); }
+   catch (err) { return { invalid: String(err?.message || err) }; }
+   for (let i = 0; i < list.length; i++) {
+    const el = list[i];
+    const texts = elemText(el);
+    let exactHit = false, subHit = false, minLen = Infinity;
+    for (const tx of texts) {
+     const low = tx.toLowerCase();
+     if (tx === spec.needle || low === needleLow) { exactHit = true; minLen = Math.min(minLen, tx.length); break; }
+     if (!spec.exact && low.includes(needleLow)) { subHit = true; minLen = Math.min(minLen, tx.length); }
+    }
+    if (!exactHit && !subHit) continue;
+    const vis = Boolean(el.getClientRects?.().length) && (() => {
+     const cs = getComputedStyle(el);
+     return cs.display !== "none" && cs.visibility !== "hidden" && cs.visibility !== "collapse";
+    })();
+    const interactive = spec.base === "*" && Boolean(el.matches?.('a[href],button,input,select,textarea,summary,label,[role="button"],[role="link"],[role="tab"],[role="menuitem"],[role="option"],[role="radio"],[role="checkbox"],[tabindex]:not([tabindex="-1"])'));
+    matches.push({ el, exactHit, vis, interactive, len: minLen });
+   }
+  }
+  if (!matches.length) return { el: null };
+  const elSet = new Set(matches.map(m => m.el));
+  for (const m of matches) {
+   m.hasMatchingChild = Array.from(elSet).some(other => other !== m.el && m.el.contains?.(other));
+  }
+  matches.sort((a, b) =>
+   (b.vis - a.vis) ||
+   (b.exactHit - a.exactHit) ||
+   (b.interactive - a.interactive) ||
+   (a.hasMatchingChild - b.hasMatchingChild) ||
+   (a.len - b.len)
+  );
+  return { el: matches[0].el };
+ };
+ const collectRoots = (root, out, depth) => {
+  if (!root || depth > 5) return;
+  out.push(root);
+  const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
+  for (let i = 0; i < all.length; i++) {
+   if (all[i].shadowRoot) collectRoots(all[i].shadowRoot, out, depth + 1);
+  }
+ };
+ const queryOneRoot = (root, sel, deep) => {
+  const spec = parseTextSel(sel);
+  if (spec) {
+   const roots = deep ? (() => { const o = []; collectRoots(root, o, 0); return o; })() : [root];
+   return queryTextInRoots(roots, spec);
+  }
+  const dq = (r) => {
+   let direct;
+   try { direct = r.querySelector(sel); }
+   catch (err) { return { invalid: String(err?.message || err) }; }
+   if (direct) return { el: direct };
+   if (!deep) return { el: null };
+   const all = r.querySelectorAll ? r.querySelectorAll("*") : [];
+   for (let i = 0; i < all.length; i++) {
+    if (all[i].shadowRoot) {
+     const hit = dq(all[i].shadowRoot);
+     if (hit.invalid || hit.el) return hit;
+    }
+   }
+   return { el: null };
+  };
+  return dq(root);
+ };
  const findEl = () => {
   if (opts.refKey) {
    const reg = globalThis[Symbol.for("hoxi.browser.refs.v1")];
@@ -60,41 +163,39 @@ const locateElementJS = `((opts)=>{
     return { el };
    }
   }
-  const deepQuery = (root, sel) => {
-   try { const direct = root.querySelector(sel); if (direct) return direct; } catch { return null; }
-   const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
-   for (let i = 0; i < all.length; i++) {
-    if (all[i].shadowRoot) {
-     const hit = deepQuery(all[i].shadowRoot, sel);
-     if (hit) return hit;
-    }
-   }
-   return null;
-  };
   let root = document;
   const path = Array.isArray(opts.shadowPath) ? opts.shadowPath : [];
   if (path.length) {
    for (const hostSel of path) {
-    const h = root.querySelector(hostSel);
+    let h;
+    try { h = root.querySelector(hostSel); } catch (err) { return { invalid: String(err?.message || err) }; }
     if (!h || !h.shadowRoot) return { el: null };
     root = h.shadowRoot;
    }
-   try { return { el: root.querySelector(opts.selector) }; } catch { return { el: null }; }
+   return queryOneRoot(root, opts.selector, false);
   }
   if (typeof opts.selector === "string" && opts.selector.includes(">>>")) {
    const parts = opts.selector.split(">>>").map(s => s.trim()).filter(Boolean);
    for (let i = 0; i < parts.length - 1; i++) {
-    const h = root.querySelector(parts[i]);
+    let h;
+    try { h = root.querySelector(parts[i]); } catch (err) { return { invalid: String(err?.message || err) }; }
     if (!h || !h.shadowRoot) return { el: null };
     root = h.shadowRoot;
    }
-   try { return { el: root.querySelector(parts[parts.length - 1]) }; } catch { return { el: null }; }
+   return queryOneRoot(root, parts[parts.length - 1], false);
   }
-  return { el: deepQuery(document, opts.selector) };
+  return queryOneRoot(document, opts.selector, true);
  };
+`
 
+// locateElementJS locates an element (preferring the live WeakRef map, then
+// shadowPath / ">>>" shadow selectors / text pseudo-selectors / deep CSS
+// fallback), scrolls it into view, checks visibility, enabled state, and
+// hit-test occlusion across 5 candidate points inside the element.
+const locateElementJS = `((opts)=>{` + querySelectorHelperJS + `
  const found = findEl();
  if (found.stale) return { status: "stale" };
+ if (found.invalid) return { status: "invalid_selector", blocker: found.invalid };
  const el = found.el;
  if (!el) return { status: "not_found" };
 
@@ -385,8 +486,10 @@ func (sc *scope) resolveActionable(ctx context.Context, rawSel string, opts acti
 			return res, target, nil
 		case "stale":
 			return res, target, actionConflictError{msg: fmt.Sprintf("snapshot ref %s is stale (element was removed from the page); call snapshot again", strings.TrimSpace(rawSel))}
+		case "invalid_selector":
+			return res, target, actionConflictError{msg: fmt.Sprintf("invalid selector %q (%s); use a valid CSS selector, :has-text(\"...\"), or a @eN ref from snapshot", strings.TrimSpace(rawSel), res.Blocker)}
 		case "disabled":
-			return res, target, actionConflictError{msg: fmt.Sprintf("target %s is disabled and cannot be interacted with", strings.TrimSpace(rawSel))}
+			return res, target, actionConflictError{msg: fmt.Sprintf("target %s is disabled and cannot be interacted with (check required fields/validation or wait until enabled)", strings.TrimSpace(rawSel))}
 		}
 		if time.Now().After(deadline) {
 			switch last.Status {

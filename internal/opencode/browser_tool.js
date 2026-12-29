@@ -2,9 +2,11 @@ import { tool } from "./plugin_tool.js";
 
 const actions = [
   "navigate", "back", "forward", "reload", "click", "hover", "drag", "type", "select", "key",
-  "scroll", "wait", "dialog", "upload", "snapshot", "screenshot", "diagnostics", "evaluate",
+  "scroll", "wait", "dialog", "upload", "batch", "snapshot", "screenshot", "diagnostics", "evaluate",
   "tab_new", "tab_select", "tab_close", "close",
 ];
+
+const batchStepActions = ["click", "type", "select", "key", "hover", "scroll", "wait"];
 
 const readOnlyActions = new Set(["snapshot", "screenshot", "diagnostics", "wait"]);
 
@@ -25,23 +27,39 @@ function compactBrowserSnapshotForModel(state) {
 }
 
 export function createBrowserTool() {
+  const batchStepSchema = tool.schema.object({
+    action: tool.schema.enum(batchStepActions),
+    selector: tool.schema.string().optional(),
+    text: tool.schema.string().optional(),
+    key: tool.schema.string().optional(),
+    clear: tool.schema.boolean().optional(),
+    timeoutMs: tool.schema.number().int().min(100).max(30000).optional(),
+    state: tool.schema.enum(["visible", "hidden", "networkidle"]).optional(),
+    button: tool.schema.enum(["left", "right", "middle"]).optional(),
+    clickCount: tool.schema.number().int().min(1).max(3).optional(),
+    x: tool.schema.number().finite().optional(),
+    y: tool.schema.number().finite().optional(),
+    deltaX: tool.schema.number().finite().optional(),
+    deltaY: tool.schema.number().finite().optional(),
+  });
   const args = {
     action: tool.schema.enum(actions),
     url: tool.schema.string().optional().describe("HTTP(S) URL for navigate/tab_new, or URL substring for wait"),
-    selector: tool.schema.string().optional().describe("CSS selector, shadow '>>>' selector, or @eN snapshot ref (e.g. @e3) for click, hover, drag start, type, select, scroll container, upload input, or wait"),
+    selector: tool.schema.string().optional().describe("CSS selector, shadow '>>>' selector, :has-text(\"...\")/:text-is(\"...\")/text=... selector, or @eN snapshot ref (e.g. @e3) for click, hover, drag start, type, select, scroll container, upload input, or wait"),
     targetSelector: tool.schema.string().optional().describe("Destination CSS selector or @eN ref for action='drag'"),
     files: tool.schema.array(tool.schema.string()).min(1).max(10).optional().describe("1..10 workspace-relative non-secret file paths for action='upload'"),
+    steps: tool.schema.array(batchStepSchema).min(1).max(8).optional().describe("1..8 sequential same-page UI steps for action='batch' (click, type, select, key, hover, scroll, wait); stops early on error, dialog, popup, or URL change"),
     text: tool.schema.string().optional().describe("Text to type, option value/label for select, visible text for wait, prompt reply for dialog, or sync/async JS expression for evaluate"),
     key: tool.schema.string().optional().describe("DOM key name (e.g. Enter, Tab), or trailing key after type"),
     clear: tool.schema.boolean().optional().describe("Clear existing input/textarea/contenteditable value before typing (action='type')"),
-    timeoutMs: tool.schema.number().int().min(100).max(30000).optional().describe("Bounded wait timeout in ms (100..30000, action='wait')"),
+    timeoutMs: tool.schema.number().int().min(100).max(30000).optional().describe("Bounded timeout in ms (100..30000 for wait and navigation actions navigate/tab_new/reload/back/forward; 100..25000 for evaluate, default 15000)"),
     state: tool.schema.enum(["visible", "hidden", "networkidle"]).optional().describe("Wait condition state for action='wait' (default: visible)"),
-    waitUntil: tool.schema.enum(["domcontentloaded", "load", "networkidle"]).optional().describe("Navigation readiness target for navigate or tab_new"),
+    waitUntil: tool.schema.enum(["domcontentloaded", "load", "networkidle"]).optional().describe("Navigation readiness target for navigate, tab_new, reload, back, or forward"),
     button: tool.schema.enum(["left", "right", "middle"]).optional().describe("Mouse button for action='click' (default: left)"),
     clickCount: tool.schema.number().int().min(1).max(3).optional().describe("Click count for action='click' (1..3)"),
     accept: tool.schema.boolean().optional().describe("Accept (true) or dismiss (false) an active alert/confirm/prompt dialog (action='dialog')"),
-    annotate: tool.schema.boolean().optional().describe("Overlay @eN visual markers on viewport controls during action='screenshot'"),
-    viewportOnly: tool.schema.boolean().optional().describe("Return only viewport controls for action='snapshot'"),
+    annotate: tool.schema.boolean().optional().describe("Overlay @eN Set-of-Marks visual markers on viewport controls during action='screenshot' (use for unlabeled icons/overlays; omit for clean visual QA)"),
+    viewportOnly: tool.schema.boolean().optional().describe("Return only viewport controls for action='snapshot' (accepted as no-op on viewport-only screenshot)"),
     x: tool.schema.number().finite().optional(),
     y: tool.schema.number().finite().optional(),
     endX: tool.schema.number().finite().optional(),
@@ -54,7 +72,7 @@ export function createBrowserTool() {
 
   return tool({
     description:
-      "Control the active session browser (Desktop Window, Background persistent headless Chrome, pooled Temporary headless Chrome, or an attached Chrome Link tab). Call navigate with an HTTP(S) URL (optional waitUntil: domcontentloaded|load|networkidle) to open a page; snapshot, screenshot, and diagnostics only inspect an already-open browser and return empty tabs when idle. snapshot traverses Open & Closed Shadow DOM (via CDP AXTree) and visible iframes, prioritizes on-screen controls, and returns visible text, viewport bounds, and controls with live @e1..@e200 refs; pass @eN or a CSS/'>>>' shadow selector to click, hover, drag, type, select, scroll, upload, or wait. click checks actionability/occlusion, supports button/clickCount, and auto-follows target='_blank' popups. upload attaches 1..10 non-secret workspace-relative files to a file input or active file chooser. screenshot supports annotate=true for @eN visual markers. wait supports selector, text, url, state (visible|hidden|networkidle), and timeoutMs (100..30000). Use dialog with accept=true/false when activeDialog appears. evaluate supports sync and async/Promise JS. Read-only actions (snapshot, screenshot, diagnostics, wait) skip approval; mutations (including drag, dialog, upload, evaluate) require approval; manual mode blocks agent control.",
+      "Control the active session browser (Desktop Window, Background persistent headless Chrome, pooled Temporary headless Chrome, or an attached Chrome Link tab). Call navigate with an HTTP(S) URL (optional waitUntil: domcontentloaded|load|networkidle and timeoutMs: 100..30000) to open a page; reload, back, and forward also accept waitUntil and timeoutMs. snapshot, screenshot, and diagnostics only inspect an already-open browser and return empty tabs when idle. snapshot traverses Open & Closed Shadow DOM (via CDP AXTree) and visible iframes, prioritizes on-screen controls, and returns visible text, viewport bounds, and controls with live @e1..@e200 refs. Prefer snapshot + @eN refs (or CSS/'>>>' shadow/`:has-text(\"...\")`/`:text-is(\"...\")`/`text=...` selectors) with native actions (click, type, select, batch) over writing ad-hoc DOM-mutating evaluate JS so actionability/occlusion checks and real events apply. Use action='batch' with steps (1..8 sequential click/type/select/key/hover/scroll/wait actions) for multi-field forms or wizards; batch stops early on error, dialog, popup, or URL change. click checks actionability/occlusion, supports button/clickCount, and auto-follows target='_blank' popups. upload attaches 1..10 non-secret workspace-relative files to a file input or active file chooser. screenshot returns clean pixels by default (for visual/layout QA) and supports annotate=true for @eN visual markers on unlabeled icons/overlays. wait supports selector, text, url, state (visible|hidden|networkidle), and timeoutMs (100..30000). Use dialog with accept=true/false when activeDialog appears. evaluate supports sync and async/Promise JS (timeoutMs 100..25000) for read-only inspection or state unreachable via native controls. Read-only actions (snapshot, screenshot, diagnostics, wait) skip approval; mutations (including batch, drag, dialog, upload, evaluate) require approval; manual mode blocks agent control.",
     args,
     async execute(input, context) {
       // Strip unknown fields, including any model-supplied scope or manual override.

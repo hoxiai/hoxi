@@ -18,12 +18,13 @@ import (
 type Action struct {
 	RequestID         string   `json:"requestID,omitempty"`
 	Accept            *bool    `json:"accept,omitempty"`
-	Action            string   `json:"action"`
-	Async             bool     `json:"async,omitempty"`
-	URL               string   `json:"url,omitempty"`
-	Selector          string   `json:"selector,omitempty"`
-	TargetSelector    string   `json:"targetSelector,omitempty"`
-	Files             []string `json:"files,omitempty"`
+	Action            string      `json:"action"`
+	Async             bool        `json:"async,omitempty"`
+	URL               string      `json:"url,omitempty"`
+	Selector          string      `json:"selector,omitempty"`
+	TargetSelector    string      `json:"targetSelector,omitempty"`
+	Files             []string    `json:"files,omitempty"`
+	Steps             []BatchStep `json:"steps,omitempty"`
 	Text              string   `json:"text,omitempty"`
 	Key               string   `json:"key,omitempty"`
 	Clear             bool     `json:"clear,omitempty"`
@@ -256,7 +257,9 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		autoBackground = true
 	}
 	reqTimeout := 30 * time.Second
-	if action.Action == "wait" && action.TimeoutMs > 25000 {
+	if action.Action == "batch" {
+		reqTimeout = batchRequestTimeout(action.Steps)
+	} else if (action.Action == "wait" || navigationAction(action.Action) || action.Action == "tab_new") && action.TimeoutMs > 25000 {
 		reqTimeout = time.Duration(action.TimeoutMs)*time.Millisecond + 5*time.Second
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), reqTimeout)
@@ -608,7 +611,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 502, err)
 			return
 		}
-		if callerSession != "" && sc.tabID != "" && (action.Action == "navigate" || action.Action == "tab_new" || action.Action == "tab_select" || (action.Action == "click" && sc.tabID != prevTab)) {
+		if callerSession != "" && sc.tabID != "" && (action.Action == "navigate" || action.Action == "tab_new" || action.Action == "tab_select" || ((action.Action == "click" || action.Action == "batch") && sc.tabID != prevTab)) {
 			sc.bindCallerTab(callerSession, sc.tabID)
 		}
 	}

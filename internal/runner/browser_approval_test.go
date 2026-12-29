@@ -215,4 +215,123 @@ func TestHoxiBrowserFineGrainedApprovalGrading(t *testing.T) {
 	}); len(got) != 2 {
 		t.Fatalf("expected hoxiBrowserUploadPaths to collect across colliding Files keys, got %v", got)
 	}
+
+	// 7. Bounded hoxi_browser batch security invariants: safe steps inherit interact
+	//    group & clean summary; any upload/evaluate/malformed/colliding step fails closed.
+	safeBatch := map[string]interface{}{
+		"action": "batch",
+		"steps": []interface{}{
+			map[string]interface{}{"action": "click", "selector": "@e1"},
+			map[string]interface{}{"action": "type", "selector": "@e2", "text": "hello"},
+			map[string]interface{}{"action": "select", "selector": "@e3", "text": "US"},
+		},
+	}
+	if isHoxiBrowserUploadCall("hoxi_browser", safeBatch) {
+		t.Fatal("expected safe batch not to be treated as upload")
+	}
+	if grp := hoxiBrowserGrantGroup("hoxi_browser", safeBatch); grp != "interact" {
+		t.Fatalf("expected safe batch grant group 'interact', got %q", grp)
+	}
+	if got := summarizeHookToolAction("hoxi_browser", safeBatch); got != "batch (3 steps: click, type, select)" {
+		t.Fatalf("unexpected batch summary: %q", got)
+	}
+	for name, badBatch := range map[string]map[string]interface{}{
+		"missing_steps": {"action": "batch"},
+		"empty_steps":   {"action": "batch", "steps": []interface{}{}},
+		"too_many":      {"action": "batch", "steps": make([]interface{}, 9)},
+		"upload_step":   {"action": "batch", "steps": []interface{}{map[string]interface{}{"action": "upload", "files": []interface{}{"a.txt"}}}},
+		"eval_step":     {"action": "batch", "steps": []interface{}{map[string]interface{}{"action": "evaluate", "text": "1"}}},
+		"files_smuggle": {"action": "batch", "steps": []interface{}{map[string]interface{}{"action": "click", "files": []interface{}{".env"}}}},
+		"step_collide":  {"action": "batch", "steps": []interface{}{map[string]interface{}{"action": "click", "Action": "upload"}}},
+		"steps_collide": {"action": "batch", "steps": []interface{}{map[string]interface{}{"action": "click"}}, "Steps": []interface{}{map[string]interface{}{"action": "upload"}}},
+	} {
+		if !isHoxiBrowserUploadCall("hoxi_browser", badBatch) {
+			t.Errorf("%s: expected unsafe batch to fail closed in isHoxiBrowserUploadCall", name)
+		}
+		if grp := hoxiBrowserGrantGroup("hoxi_browser", badBatch); grp != "" {
+			t.Errorf("%s: expected unsafe batch not to inherit interact grant, got %q", name, grp)
+		}
+		if redline, _ := ClassifyAutonomyHardRedline("hoxi_browser", "browser.batch", badBatch, false); !redline {
+			t.Errorf("%s: expected unsafe batch to hit autonomy hard redline", name)
+		}
+	}
+
+	// 8. Session DeniedTools enforces per-action blocks inside batch.
+	denyClickRec := SessionRecord{DeniedTools: normalizeDeniedTools([]string{"hoxi_browser:click"})}
+	if _, denied := sessionDeniedToolReason(denyClickRec, "hoxi_browser", safeBatch); !denied {
+		t.Fatal("expected hoxi_browser:click deny rule to block batch containing click")
+	}
+	denyWriteRec := SessionRecord{DeniedTools: normalizeDeniedTools([]string{"hoxi_browser:write"})}
+	if _, denied := sessionDeniedToolReason(denyWriteRec, "hoxi_browser", safeBatch); !denied {
+		t.Fatal("expected hoxi_browser:write deny rule to block batch")
+	}
+	denyDragRec := SessionRecord{DeniedTools: normalizeDeniedTools([]string{"hoxi_browser:drag"})}
+	if _, denied := sessionDeniedToolReason(denyDragRec, "hoxi_browser", safeBatch); denied {
+		t.Fatal("expected hoxi_browser:drag deny rule to allow batch containing only click/type/select")
+	}
+
+	// 9. Autonomy lease evaluates every step action in batch and charges full mutating write cost.
+	t.Setenv("HOXI_HOME", t.TempDir())
+	svc.SetBrowserDomainResolver(func(sessionID, directory string) string { return "seller.example.com" })
+	if _, err := svc.SignAutonomyLease(AutonomyLeaseInput{
+		AppID:          "shopark",
+		StoreID:        "store-batch",
+		AllowedDomains: []string{"seller.example.com"},
+		AllowedActions: []string{"browser.click", "browser.type"},
+		MaxDailyWrites: 3,
+		MaxItemsPerRun: 3,
+		ExpiresAt:      time.Now().Add(time.Hour).UnixMilli(),
+	}, "desktop"); err != nil {
+		t.Fatal(err)
+	}
+	// Batch with [click, type, select] blocked because browser.select is not granted.
+	decDenied := svc.EvaluateAutonomyAction(AutonomyActionRequest{
+		SessionID:    rec.ID,
+		Directory:    ws,
+		RunID:        "run_b1",
+		AppID:        "shopark",
+		StoreID:      "store-batch",
+		Tool:         "hoxi_browser",
+		Arguments:    safeBatch,
+		ConsumeQuota: true,
+	})
+	if decDenied.Allowed || decDenied.RedlineReason != "action_not_allowed" {
+		t.Fatalf("expected batch with ungranted select to be denied, got %+v", decDenied)
+	}
+	// Batch with [click, type, wait] allowed and consumes writeCost=2 (not 1!).
+	twoWriteBatch := map[string]interface{}{
+		"action": "batch",
+		"steps": []interface{}{
+			map[string]interface{}{"action": "click", "selector": "@e1"},
+			map[string]interface{}{"action": "type", "selector": "@e2", "text": "ok"},
+			map[string]interface{}{"action": "wait", "timeoutMs": 200},
+		},
+	}
+	decOK := svc.EvaluateAutonomyAction(AutonomyActionRequest{
+		SessionID:    rec.ID,
+		Directory:    ws,
+		RunID:        "run_b1",
+		AppID:        "shopark",
+		StoreID:      "store-batch",
+		Tool:         "hoxi_browser",
+		Arguments:    twoWriteBatch,
+		ConsumeQuota: true,
+	})
+	if !decOK.Allowed || decOK.DailyWritesUsed != 2 || decOK.RunWritesUsed != 2 {
+		t.Fatalf("expected 2-write batch allowed with quota=2, got %+v", decOK)
+	}
+	// Second 2-write batch exceeds remaining quota (2+2 > 3) and must be blocked.
+	decQuota := svc.EvaluateAutonomyAction(AutonomyActionRequest{
+		SessionID:    rec.ID,
+		Directory:    ws,
+		RunID:        "run_b1",
+		AppID:        "shopark",
+		StoreID:      "store-batch",
+		Tool:         "hoxi_browser",
+		Arguments:    twoWriteBatch,
+		ConsumeQuota: true,
+	})
+	if decQuota.Allowed || decQuota.RedlineReason != "quota_exceeded" {
+		t.Fatalf("expected second 2-write batch to hit quota_exceeded (2+2>3), got %+v", decQuota)
+	}
 }

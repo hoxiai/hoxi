@@ -3,6 +3,7 @@ package browser
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -98,54 +99,17 @@ func (sc *scope) performDiagnostics() map[string]any {
 }
 
 // checkSelectorPresenceJS checks whether a target (ref, shadowPath, >>> selector,
-// or CSS selector) is currently present and visible in the frame.
-const checkSelectorPresenceJS = `((opts)=>{
- const find = () => {
-  if (opts.refKey) {
-   const reg = globalThis[Symbol.for("hoxi.browser.refs.v1")];
-   if (reg && reg.has(opts.refKey)) {
-    const el = reg.get(opts.refKey).deref();
-    return (el && el.isConnected) ? el : null;
-   }
-  }
-  const deepQuery = (root, sel) => {
-   try { const direct = root.querySelector(sel); if (direct) return direct; } catch { return null; }
-   const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
-   for (let i = 0; i < all.length; i++) {
-    if (all[i].shadowRoot) {
-     const hit = deepQuery(all[i].shadowRoot, sel);
-     if (hit) return hit;
-    }
-   }
-   return null;
-  };
-  let root = document;
-  const path = Array.isArray(opts.shadowPath) ? opts.shadowPath : [];
-  if (path.length) {
-   for (const hostSel of path) {
-    const h = root.querySelector(hostSel);
-    if (!h || !h.shadowRoot) return null;
-    root = h.shadowRoot;
-   }
-   try { return root.querySelector(opts.selector); } catch { return null; }
-  }
-  if (typeof opts.selector === "string" && opts.selector.includes(">>>")) {
-   const parts = opts.selector.split(">>>").map(s => s.trim()).filter(Boolean);
-   for (let i = 0; i < parts.length - 1; i++) {
-    const h = root.querySelector(parts[i]);
-    if (!h || !h.shadowRoot) return null;
-    root = h.shadowRoot;
-   }
-   try { return root.querySelector(parts[parts.length - 1]); } catch { return null; }
-  }
-  return deepQuery(document, opts.selector);
- };
- const e = find();
- if (!e || !e.getClientRects || !e.getClientRects().length) return false;
+// text pseudo-selector, or CSS selector) is currently present and visible in the frame,
+// returning {visible, invalid} so invalid CSS selectors fail fast.
+const checkSelectorPresenceJS = `((opts)=>{` + querySelectorHelperJS + `
+ const found = findEl();
+ if (found.invalid) return { visible: false, invalid: found.invalid };
+ const e = found.el;
+ if (!e || !e.getClientRects || !e.getClientRects().length) return { visible: false };
  const r = e.getBoundingClientRect();
- if (r.width < 1 || r.height < 1) return false;
+ if (r.width < 1 || r.height < 1) return { visible: false };
  const cs = getComputedStyle(e);
- return cs.display !== "none" && cs.visibility !== "hidden" && cs.visibility !== "collapse" && parseFloat(cs.opacity) > 0.01;
+ return { visible: cs.display !== "none" && cs.visibility !== "hidden" && cs.visibility !== "collapse" && parseFloat(cs.opacity) > 0.01 };
 })`
 
 // checkTextPresenceJS checks whether visible text in the frame (including open
@@ -248,9 +212,23 @@ func (sc *scope) performWait(ctx context.Context, a Action) (map[string]any, err
 					"shadowPath": target.ShadowPath,
 				})
 				expr := checkSelectorPresenceJS + "(" + string(optsJSON) + ")"
-				visible, err = sc.evalBoolInFrame(ctx, target.FrameID, expr)
+				var probe struct {
+					Visible bool   `json:"visible"`
+					Invalid string `json:"invalid"`
+				}
+				err = sc.withTab(ctx, chromedp.ActionFunc(func(tctx context.Context) error {
+					return sc.evalInFrameJSON(tctx, target.FrameID, expr, &probe)
+				}))
+				if err == nil && probe.Invalid != "" {
+					return false, actionConflictError{msg: fmt.Sprintf("invalid selector %q (%s); use a valid CSS selector, :has-text(\"...\"), or a @eN ref from snapshot", selRaw, probe.Invalid)}
+				}
+				visible = probe.Visible
 			}
 			if err != nil {
+				var conflictErr actionConflictError
+				if errors.As(err, &conflictErr) {
+					return false, err
+				}
 				if wantHidden {
 					visible = false
 				} else {

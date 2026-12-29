@@ -280,49 +280,11 @@ func (sc *scope) performSelect(ctx context.Context, a Action) (map[string]any, e
 		"shadowPath": target.ShadowPath,
 		"want":       a.Text,
 	})
-	const selectJS = `((opts)=>{
-		let el = null;
-		if (opts.refKey) {
-			const reg = globalThis[Symbol.for("hoxi.browser.refs.v1")];
-			if (reg && reg.has(opts.refKey)) {
-				const d = reg.get(opts.refKey).deref();
-				if (!d || !d.isConnected) throw new Error("snapshot ref " + opts.refKey + " is stale; call snapshot again");
-				el = d;
-			}
-		}
-		if (!el) {
-			let root = document;
-			const path = Array.isArray(opts.shadowPath) ? opts.shadowPath : [];
-			if (path.length) {
-				for (const h of path) {
-					const host = root.querySelector(h);
-					if (!host || !host.shadowRoot) throw new Error("element not found");
-					root = host.shadowRoot;
-				}
-				el = root.querySelector(opts.selector);
-			} else if (typeof opts.selector === "string" && opts.selector.includes(">>>")) {
-				const parts = opts.selector.split(">>>").map(s => s.trim()).filter(Boolean);
-				for (let i = 0; i < parts.length - 1; i++) {
-					const host = root.querySelector(parts[i]);
-					if (!host || !host.shadowRoot) throw new Error("element not found");
-					root = host.shadowRoot;
-				}
-				el = root.querySelector(parts[parts.length - 1]);
-			} else {
-				const deepQuery = (r, sel) => {
-					try { const hit = r.querySelector(sel); if (hit) return hit; } catch { return null; }
-					const all = r.querySelectorAll ? r.querySelectorAll("*") : [];
-					for (let i = 0; i < all.length; i++) {
-						if (all[i].shadowRoot) {
-							const hit = deepQuery(all[i].shadowRoot, sel);
-							if (hit) return hit;
-						}
-					}
-					return null;
-				};
-				el = deepQuery(document, opts.selector);
-			}
-		}
+	const selectJS = `((opts)=>{` + querySelectorHelperJS + `
+		const found = findEl();
+		if (found.stale) throw new Error("snapshot ref " + opts.refKey + " is stale; call snapshot again");
+		if (found.invalid) throw new Error("invalid selector " + opts.selector + " (" + found.invalid + ")");
+		const el = found.el;
 		if (!el) throw new Error("element not found");
 		if (!(el instanceof HTMLSelectElement)) throw new Error("target element is not a native <select> (for custom dropdowns, click to open and click the option)");
 		const want = String(opts.want ?? "");
@@ -469,6 +431,8 @@ func (sc *scope) performDialog(ctx context.Context, a Action) (map[string]any, e
 func (sc *scope) performNavigate(ctx context.Context, a Action) error {
 	sc.clearSnapshotRefs(sc.tabID)
 	waitUntil := strings.ToLower(strings.TrimSpace(a.WaitUntil))
+	// Navigation timeout helper shared by navigate, reload, back, and forward.
+	navBudget := resolveNavTimeout(ctx, a.TimeoutMs, agentNavMaxWait)
 	if waitUntil == "domcontentloaded" {
 		if err := sc.withTab(ctx); err != nil {
 			return err
@@ -499,32 +463,8 @@ func (sc *scope) performNavigate(ctx context.Context, a Action) error {
 		if loaderID == "" {
 			return nil
 		}
-		deadline := time.Now().Add(10 * time.Second)
-		for time.Now().Before(deadline) {
-			if n != nil && n.domReadySince(prevGen) {
-				if st := n.snapshot(); st.Status == "failed" {
-					if st.Error != "" {
-						return errors.New(st.Error)
-					}
-					return errors.New("navigation failed")
-				}
-				return nil
-			}
-			if n == nil {
-				var ready string
-				if err := sc.withTab(ctx, chromedp.Evaluate(`document.readyState`, &ready)); err == nil && (ready == "interactive" || ready == "complete") {
-					return nil
-				}
-			}
-			timer := time.NewTimer(60 * time.Millisecond)
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			}
-		}
-		return nil
+		domBudget := resolveNavTimeout(ctx, a.TimeoutMs, 10*time.Second)
+		return sc.waitDOMContentLoaded(ctx, n, prevGen, domBudget)
 	}
 
 	// Bounded navigation wait so heavy SPAs or login redirects (ERR_ABORTED /
@@ -534,17 +474,7 @@ func (sc *scope) performNavigate(ctx context.Context, a Action) error {
 	if before, bErr := sc.state(ctx); bErr == nil {
 		prevURL = strings.TrimSpace(before.URL)
 	}
-	timeout := agentNavMaxWait
-	if deadline, ok := ctx.Deadline(); ok {
-		rem := time.Until(deadline) - agentNavStateReserve
-		if rem < agentNavMinWait {
-			rem = agentNavMinWait
-		}
-		if rem < timeout {
-			timeout = rem
-		}
-	}
-	navCtx, navCancel := context.WithTimeout(ctx, timeout)
+	navCtx, navCancel := context.WithTimeout(ctx, navBudget)
 	err := sc.withTab(navCtx, chromedp.Navigate(a.URL))
 	navCancel()
 	if err != nil {
@@ -564,19 +494,7 @@ func (sc *scope) performNavigate(ctx context.Context, a Action) error {
 		}
 	}
 	if waitUntil == "networkidle" {
-		idleDeadline := time.Now().Add(8 * time.Second)
-		for time.Now().Before(idleDeadline) {
-			if n := sc.navigations[sc.tabID]; n == nil || n.isNetworkIdle(networkIdleQuietDelay) {
-				break
-			}
-			timer := time.NewTimer(80 * time.Millisecond)
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			}
-		}
+		sc.waitNavNetworkIdle(ctx, resolveNavTimeout(ctx, a.TimeoutMs, 8*time.Second))
 	}
 	return nil
 }

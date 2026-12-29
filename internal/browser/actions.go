@@ -484,15 +484,10 @@ func (sc *scope) performInDir(ctx context.Context, callerDir string, a Action) (
 		return nil, sc.withTab(ctx, emulation.SetPageScaleFactor(1))
 	case "navigate":
 		return nil, sc.performNavigate(ctx, a)
-	case "back":
-		sc.clearSnapshotRefs(sc.tabID)
-		task = chromedp.NavigateBack()
-	case "forward":
-		sc.clearSnapshotRefs(sc.tabID)
-		task = chromedp.NavigateForward()
-	case "reload":
-		sc.clearSnapshotRefs(sc.tabID)
-		task = chromedp.Reload()
+	case "back", "forward", "reload":
+		return nil, sc.performReloadOrHistory(ctx, a)
+	case "batch":
+		return sc.performBatch(ctx, callerDir, a)
 	case "click":
 		return sc.performClick(ctx, a)
 	case "hover":
@@ -548,7 +543,7 @@ func (sc *scope) performInDir(ctx context.Context, callerDir string, a Action) (
 				if a.Async {
 					err = sc.startNavigation(ctx, Action{Action: "navigate", URL: u})
 				} else {
-					err = sc.performNavigate(ctx, Action{Action: "navigate", URL: u, WaitUntil: a.WaitUntil})
+					err = sc.performNavigate(ctx, Action{Action: "navigate", URL: u, WaitUntil: a.WaitUntil, TimeoutMs: a.TimeoutMs})
 				}
 			}
 			if err != nil && prevTab != "" && prevTab != string(id) && !sc.controlPending() {

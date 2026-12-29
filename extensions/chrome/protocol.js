@@ -263,6 +263,73 @@ export function snapshot(opts) {
 }
 
 export function locatePageElement(opts) {
+  function parseTextSel(raw) {
+    const s = typeof raw === "string" ? raw.trim() : "";
+    if (!s) return null;
+    if (/^text=/i.test(s)) {
+      let body = s.slice(5).trim(), exact = false;
+      if (body.length >= 2 && ((body[0] === '"' && body[body.length - 1] === '"') || (body[0] === "'" && body[body.length - 1] === "'"))) {
+        exact = true; body = body.slice(1, -1);
+      }
+      return { base: "*", needle: body.replace(/\\(["'\\])/g, "$1").replace(/\s+/g, " ").trim(), exact };
+    }
+    const m = s.match(/^(.*?):(has-text|text-is|text)\(\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^)]+))\s*\)$/i);
+    if (!m) return null;
+    const rawNeedle = m[3] !== undefined ? m[3] : (m[4] !== undefined ? m[4] : (m[5] || ""));
+    return { base: (m[1] || "").trim() || "*", needle: rawNeedle.replace(/\\(["'\\])/g, "$1").replace(/\s+/g, " ").trim(), exact: m[2].toLowerCase() === "text-is" };
+  }
+  function collectRoots(root, out, depth) {
+    if (!root || depth > 5) return;
+    out.push(root);
+    const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
+    for (let i = 0; i < all.length; i++) if (all[i].shadowRoot) collectRoots(all[i].shadowRoot, out, depth + 1);
+  }
+  function queryOneRoot(root, sel, deep) {
+    const spec = parseTextSel(sel);
+    if (spec) {
+      if (!spec.needle) return { el: null };
+      const roots = [];
+      if (deep) collectRoots(root, roots, 0); else roots.push(root);
+      const needleLow = spec.needle.toLowerCase(), matches = [];
+      for (const r of roots) {
+        let list;
+        try { list = r.querySelectorAll(spec.base); } catch (err) { return { invalid: String(err?.message || err) }; }
+        for (let i = 0; i < list.length; i++) {
+          const el = list[i];
+          const tx = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+          const aria = (el.getAttribute?.("aria-label") || "").replace(/\s+/g, " ").trim();
+          const texts = [tx, aria].filter(Boolean);
+          let exactHit = false, subHit = false, minLen = Infinity;
+          for (const s of texts) {
+            const low = s.toLowerCase();
+            if (s === spec.needle || low === needleLow) { exactHit = true; minLen = Math.min(minLen, s.length); break; }
+            if (!spec.exact && low.includes(needleLow)) { subHit = true; minLen = Math.min(minLen, s.length); }
+          }
+          if (!exactHit && !subHit) continue;
+          const vis = Boolean(el.getClientRects?.().length) && getComputedStyle(el).display !== "none" && getComputedStyle(el).visibility !== "hidden";
+          const interactive = spec.base === "*" && Boolean(el.matches?.('a[href],button,input,select,textarea,summary,label,[role="button"],[role="link"],[role="tab"],[role="menuitem"],[role="option"],[role="radio"],[role="checkbox"],[tabindex]:not([tabindex="-1"])'));
+          matches.push({ el, exactHit, vis, interactive, len: minLen });
+        }
+      }
+      if (!matches.length) return { el: null };
+      const set = new Set(matches.map(m => m.el));
+      for (const m of matches) m.hasChild = [...set].some(o => o !== m.el && m.el.contains?.(o));
+      matches.sort((a, b) => (b.vis - a.vis) || (b.exactHit - a.exactHit) || (b.interactive - a.interactive) || (a.hasChild - b.hasChild) || (a.len - b.len));
+      return { el: matches[0].el };
+    }
+    function dq(r) {
+      let direct;
+      try { direct = r.querySelector(sel); } catch (err) { return { invalid: String(err?.message || err) }; }
+      if (direct) return { el: direct };
+      if (!deep) return { el: null };
+      const all = r.querySelectorAll ? r.querySelectorAll("*") : [];
+      for (let i = 0; i < all.length; i++) {
+        if (all[i].shadowRoot) { const hit = dq(all[i].shadowRoot); if (hit.invalid || hit.el) return hit; }
+      }
+      return { el: null };
+    }
+    return dq(root);
+  }
   function findEl() {
     if (opts.refKey) {
       const reg = globalThis[Symbol.for("hoxi.browser.refs.v1")];
@@ -272,40 +339,30 @@ export function locatePageElement(opts) {
         return { el };
       }
     }
-    function deepQuery(root, sel) {
-      try { const direct = root.querySelector(sel); if (direct) return direct; } catch { return null; }
-      const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
-      for (let i = 0; i < all.length; i++) {
-        if (all[i].shadowRoot) {
-          const hit = deepQuery(all[i].shadowRoot, sel);
-          if (hit) return hit;
-        }
-      }
-      return null;
-    }
     let root = document;
     const path = Array.isArray(opts.shadowPath) ? opts.shadowPath : [];
     if (path.length) {
       for (const hostSel of path) {
-        const h = root.querySelector(hostSel);
+        let h; try { h = root.querySelector(hostSel); } catch (err) { return { invalid: String(err?.message || err) }; }
         if (!h || !h.shadowRoot) return { el: null };
         root = h.shadowRoot;
       }
-      try { return { el: root.querySelector(opts.selector) }; } catch { return { el: null }; }
+      return queryOneRoot(root, opts.selector, false);
     }
     if (typeof opts.selector === "string" && opts.selector.includes(">>>")) {
       const parts = opts.selector.split(">>>").map(s => s.trim()).filter(Boolean);
       for (let i = 0; i < parts.length - 1; i++) {
-        const h = root.querySelector(parts[i]);
+        let h; try { h = root.querySelector(parts[i]); } catch (err) { return { invalid: String(err?.message || err) }; }
         if (!h || !h.shadowRoot) return { el: null };
         root = h.shadowRoot;
       }
-      try { return { el: root.querySelector(parts[parts.length - 1]) }; } catch { return { el: null }; }
+      return queryOneRoot(root, parts[parts.length - 1], false);
     }
-    return { el: deepQuery(document, opts.selector) };
+    return queryOneRoot(document, opts.selector, true);
   }
   const found = findEl();
   if (found.stale) return { status: "stale" };
+  if (found.invalid) return { status: "invalid_selector", blocker: found.invalid };
   const el = found.el;
   if (!el) return { status: "not_found" };
   if (opts.scroll) {
