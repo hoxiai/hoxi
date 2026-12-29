@@ -2,6 +2,7 @@ package diagnostics
 
 import (
 	"strings"
+	"time"
 
 	"github.com/hoxiai/hoxi/internal/llm"
 )
@@ -60,6 +61,8 @@ func SessionError(name, reason string, status int) *Entry {
 		return &Entry{Kind: "request", Level: "ERROR", Message: message, Status: status}
 	}
 	switch {
+	case llm.ClassifyFault(name, reason, status, time.Now()).Kind == llm.FaultKindPolicy:
+		message = "model provider policy rejection"
 	case (status == 402 || status == 403 || status == 429) && llm.IsQuotaExhausted(reason):
 		message = "model provider quota exhausted"
 	case status == 401 || status == 403:

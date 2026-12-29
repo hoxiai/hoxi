@@ -1,5 +1,5 @@
 // web/src/components/timeline/assistant-error-card-state.ts
-import { formatMemberPoints } from "../../store/workspace";
+import { formatMemberPoints, isPolicyRejection } from "../../store/workspace";
 import { t } from "../../i18n";
 
 export type ErrorCardKind =
@@ -109,6 +109,18 @@ export function formatErrorCardCopyText(input: ErrorCardCopyInput): string {
  */
 export function resolveErrorCardViewState(input: ErrorCardViewInput): ErrorCardViewState {
   const fault = input.faultKind;
+  if (isPolicyRejection(fault, input.rawErrorMessage)) {
+    return {
+      tone: "notice",
+      title: t("timeline.policyRejectionTitle"),
+      message: t("timeline.policyRejectionDetail"),
+      rawDetails: input.rawErrorMessage,
+      monoMessage: false,
+      showStatusCode: false,
+      showHealthBadge: false,
+      actions: [{ id: "diagnostics", primary: false }],
+    };
+  }
   if (
     fault === "regionUnavailable" ||
     fault === "regionCooldown" ||

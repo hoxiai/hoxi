@@ -2,6 +2,8 @@ package llm
 
 import (
 	"net/http"
+	"regexp"
+	"strings"
 	"time"
 
 	agentllm "github.com/hoxiai/hoxi-agent/llm"
@@ -92,12 +94,29 @@ func NormalizeCodexResponsesPayload(raw []byte) []byte {
 	return agentllm.NormalizeCodexResponsesPayload(raw)
 }
 
-func IsStreamDisconnectMessage(msg string) bool { return agentllm.IsStreamDisconnectMessage(msg) }
-func IsHTTP2ProtocolError(err error) bool       { return agentllm.IsHTTP2ProtocolError(err) }
+var cyberPolicyMessage = regexp.MustCompile(`(?i)\bcyber_policy\b|this content was flagged for possible cybersecurity risk`)
+var needsPolicyMarker = agentllm.ClassifyFault("", "cyber_policy", 502, time.Time{}).Kind != FaultKindPolicy
+
+// NormalizePolicyMessage keeps standalone builds using hoxi-agent v0.1.23
+// from retrying a gateway-wrapped policy rejection as a transient 5xx.
+func NormalizePolicyMessage(msg string) string {
+	if needsPolicyMarker && cyberPolicyMessage.MatchString(msg) && !strings.Contains(msg, "[content policy]") {
+		return "[content policy] " + msg
+	}
+	return msg
+}
+
+func IsStreamDisconnectMessage(msg string) bool {
+	return agentllm.IsStreamDisconnectMessage(NormalizePolicyMessage(msg))
+}
+func IsHTTP2ProtocolError(err error) bool { return agentllm.IsHTTP2ProtocolError(err) }
 func ClassifyFault(name, message string, statusCode int, now time.Time) FaultDetails {
-	return agentllm.ClassifyFault(name, message, statusCode, now)
+	return agentllm.ClassifyFault(name, NormalizePolicyMessage(message), statusCode, now)
 }
 func ClassifyError(err error, now time.Time) FaultDetails {
+	if needsPolicyMarker && err != nil && cyberPolicyMessage.MatchString(err.Error()) {
+		return FaultDetails{Kind: FaultKindPolicy}
+	}
 	return agentllm.ClassifyError(err, now)
 }
 
@@ -107,9 +126,13 @@ func ParseResetTime(reason string, now time.Time) (time.Time, bool) {
 func ParseRetryDelay(reason string, now time.Time, maxWait time.Duration) time.Duration {
 	return agentllm.ParseRetryDelay(reason, now, maxWait)
 }
-func IsQuotaExhausted(text string) bool    { return agentllm.IsQuotaExhausted(text) }
-func IsPermanentTurnError(msg string) bool { return agentllm.IsPermanentTurnError(msg) }
-func IsTransientTurnError(msg string) bool { return agentllm.IsTransientTurnError(msg) }
+func IsQuotaExhausted(text string) bool { return agentllm.IsQuotaExhausted(text) }
+func IsPermanentTurnError(msg string) bool {
+	return agentllm.IsPermanentTurnError(NormalizePolicyMessage(msg))
+}
+func IsTransientTurnError(msg string) bool {
+	return agentllm.IsTransientTurnError(NormalizePolicyMessage(msg))
+}
 
 func SanitizeEndpointForDiagnostics(rawURL string) string {
 	return agentllm.SanitizeEndpointForDiagnostics(rawURL)

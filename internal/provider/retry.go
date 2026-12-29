@@ -20,9 +20,13 @@ const (
 	llmRetryMaxWait  = 1200 * time.Millisecond
 )
 
+func isPolicyRejection(msg string) bool {
+	return llm.ClassifyFault("", msg, 0, time.Now()).Kind == llm.FaultKindPolicy
+}
+
 func isTransientLLMError(err error, status int) bool {
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
+		if errors.Is(err, context.Canceled) || isPolicyRejection(err.Error()) {
 			return false
 		}
 		if errors.Is(err, context.DeadlineExceeded) {

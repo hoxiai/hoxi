@@ -18,6 +18,7 @@ import {
   hasWarmPrefixForCandidate,
   isAutoFailoverPending,
   isPermanentRetryMessage,
+  isPolicyRejection,
   isUpstreamRequestCanceled,
   markAutoFailoverPending,
   markSessionBackendRetried,
@@ -313,7 +314,8 @@ export function handleSessionRetryStatus(
   // Only its terminal event can authorize a fresh dispatch to another engine.
   const provider = autoState?.target.providerID;
   if (provider && isExternalCLITarget(sessionID, provider)) return false;
-  if (autoState?.manualModel) {
+  const policy = isPolicyRejection(undefined, status.message);
+  if (autoState?.manualModel && !policy) {
     void rerouteRetryingTurnToModel(sessionID);
     return true;
   }
@@ -326,9 +328,10 @@ export function handleSessionRetryStatus(
     name: "APIError",
     data: {
       message: status.message || "Model request failed after retry limit",
+      kind: policy ? "policy" : undefined,
       isRetryable:
-        effectiveWaitMs <= MAX_TURN_RETRY_DELAY_MS && attempt <= MAX_TURN_RETRY_ATTEMPTS,
-      retryAfterMs: effectiveWaitMs > 0 ? effectiveWaitMs : undefined,
+        !policy && effectiveWaitMs <= MAX_TURN_RETRY_DELAY_MS && attempt <= MAX_TURN_RETRY_ATTEMPTS,
+      retryAfterMs: !policy && effectiveWaitMs > 0 ? effectiveWaitMs : undefined,
     },
   };
   const exceedsRetryBounds =

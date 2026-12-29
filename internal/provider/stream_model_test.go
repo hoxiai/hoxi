@@ -110,6 +110,27 @@ func TestNativeStreamHonorsConfiguredLimitsAndDisabledReasoning(t *testing.T) {
 	}
 }
 
+func TestPolicyErrorSurvivesGatewayWrapping(t *testing.T) {
+	for _, body := range []string{
+		`{"error":{"code":"cyber_policy","message":"blocked"}}`,
+		`{"code":"cyber_policy","message":"blocked"}`,
+		`{"error":{"message":"ChatGPT Codex 返回错误 (cyber_policy): blocked"}}`,
+		`{"message":"This content was flagged for possible cybersecurity risk."}`,
+	} {
+		msg := extractAPIErrorMessage(502, []byte(body))
+		err := &llm.StreamHTTPError{StatusCode: 502, Message: msg}
+		if fault := llm.ClassifyError(err, time.Now()); fault.Kind != llm.FaultKindPolicy || fault.IsRetryable {
+			t.Errorf("unexpected fault for %s: %+v", msg, fault)
+		}
+		if isTransientLLMError(err, 502) || llm.IsTransientTurnError(msg) || classifyCandidateFailure(502, err, nil) != breakerClassBadReq {
+			t.Errorf("must not retry or penalize candidate for %s", msg)
+		}
+	}
+	if !isTransientLLMError(errors.New("Bad Gateway"), 502) {
+		t.Fatal("ordinary gateway errors must still retry")
+	}
+}
+
 func TestOpenStreamPreservesRetryAfterHeadersInStreamHTTPError(t *testing.T) {
 	_, workspace := setupIsolatedEnv(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

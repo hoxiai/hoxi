@@ -33,6 +33,8 @@ func TestClassifyCandidateFailure(t *testing.T) {
 		{"arrears text is quota", 403, nil, []byte(`{"error":{"message":"账户已欠费"}}`), breakerClassQuota},
 		{"model not found is config", 404, nil, nil, breakerClassConfig},
 		{"server error is transient", 503, nil, nil, breakerClassTransient},
+		{"policy wrapped in 502", 502, nil, []byte(`{"error":{"code":"cyber_policy","message":"blocked"}}`), breakerClassBadReq},
+		{"policy in stream", 0, errors.New("ChatGPT Codex 返回错误 (cyber_policy): blocked"), nil, breakerClassBadReq},
 		{"plain rate limit", 429, nil, []byte(`{"error":{"type":"rate_limit_error"}}`), breakerClassRateLimit},
 		{"quota on 429", 429, nil, []byte(`{"error":{"code":"insufficient_quota"}}`), breakerClassQuota},
 		{"quota text on 403", 403, nil, []byte(`Your credit balance is too low`), breakerClassQuota},

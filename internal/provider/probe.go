@@ -219,27 +219,40 @@ func (g *Service) handleTestProviderModel(w http.ResponseWriter, r *http.Request
 }
 
 func extractAPIErrorMessage(statusCode int, raw []byte) string {
+	prefix := "HTTP " + strconv.Itoa(statusCode)
 	var parsed struct {
+		Code   any    `json:"code"`
 		Error  any    `json:"error"`
 		Msg    string `json:"message"`
 		Detail any    `json:"detail"`
+	}
+	// A gateway may put the rejection code outside an otherwise opaque message.
+	format := func(message string) string {
+		code, _ := parsed.Code.(string)
+		if strings.EqualFold(code, "cyber_policy") && !strings.Contains(strings.ToLower(message), "cyber_policy") {
+			message = "cyber_policy: " + message
+		}
+		return prefix + ": " + llm.NormalizePolicyMessage(strings.TrimSpace(message))
 	}
 	if json.Unmarshal(raw, &parsed) == nil {
 		switch v := parsed.Error.(type) {
 		case string:
 			if strings.TrimSpace(v) != "" {
-				return "HTTP " + strconv.Itoa(statusCode) + ": " + strings.TrimSpace(v)
+				return format(v)
 			}
 		case map[string]any:
+			if code, ok := v["code"].(string); ok && strings.EqualFold(code, "cyber_policy") {
+				parsed.Code = code
+			}
 			if m, ok := v["message"].(string); ok && strings.TrimSpace(m) != "" {
-				return "HTTP " + strconv.Itoa(statusCode) + ": " + strings.TrimSpace(m)
+				return format(m)
 			}
 		}
 		if strings.TrimSpace(parsed.Msg) != "" {
-			return "HTTP " + strconv.Itoa(statusCode) + ": " + strings.TrimSpace(parsed.Msg)
+			return format(parsed.Msg)
 		}
 		if d, ok := parsed.Detail.(string); ok && strings.TrimSpace(d) != "" {
-			return "HTTP " + strconv.Itoa(statusCode) + ": " + strings.TrimSpace(d)
+			return format(d)
 		}
 	}
 	snippet := strings.TrimSpace(string(raw))
@@ -247,9 +260,9 @@ func extractAPIErrorMessage(statusCode int, raw []byte) string {
 		snippet = snippet[:180]
 	}
 	if snippet != "" {
-		return "HTTP " + strconv.Itoa(statusCode) + ": " + snippet
+		return format(snippet)
 	}
-	return "HTTP " + strconv.Itoa(statusCode)
+	return prefix
 }
 
 func buildMediaAPIError(statusCode int, raw []byte, apiKey string) error {

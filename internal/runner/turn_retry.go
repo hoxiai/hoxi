@@ -258,6 +258,8 @@ func buildRetryCutoffError(st SessionStatus, waitMs int64, now time.Time) *Messa
 	statusCode := 0
 	isRetryable := fault.IsRetryable
 	switch {
+	case kind == llm.FaultKindPolicy:
+		retryAfterMs = 0
 	case retryAfterMs >= llm.QuotaResetPromoteAfter.Milliseconds():
 		kind = llm.FaultKindQuota
 		statusCode = 429

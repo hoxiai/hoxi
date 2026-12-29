@@ -5,6 +5,8 @@ import { timelineSubtasks } from "./timeline-subtasks";
 
 export const timeline: TimelineI18n = {
   autoFailoverReasonRegion: "服务地区限制",
+  policyRejectionTitle: "模型服务商因安全策略拒绝了请求",
+  policyRejectionDetail: "请检查本次请求和会话上下文。如有疑问，可查看原始报错或联系服务商",
   agyRegionTitle: "Antigravity 在当前识别的地区不可用",
   agyRegionDetail: "Google 因地区限制拒绝了请求，请确认服务适用地区和网络设置，或改用其他服务商",
   agyNotSentTitle: "此请求未发送到 Antigravity",

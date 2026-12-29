@@ -1,7 +1,7 @@
 // web/src/__tests__/session-error-recovery.test.ts
 import { reconcile } from "solid-js/store";
 import { hoxiAPI } from "../services/api";
-import { selectNextDispatchTarget } from "../store/auto-failover";
+import { isPermanentRetryMessage, selectNextDispatchTarget } from "../store/auto-failover";
 import {
   clearAutoFailoverPending,
   clearTurnDispatchState,
@@ -19,6 +19,39 @@ import {
 import { assertDeepEqual, assertEqual, assertTrue, describe, it } from "./test-harness";
 
 describe("session error recovery on single-model turns", () => {
+  it("keeps policy rejections out of retries, pending model switches and provider health", async () => {
+    const { resolveErrorCardViewState } = await import("../components/timeline/assistant-error-card");
+    const wrapped = "HTTP 502: ChatGPT Codex error (cyber_policy): blocked";
+    assertTrue(isPermanentRetryMessage(wrapped));
+    assertEqual(isPermanentRetryMessage("HTTP 502: Bad Gateway"), false);
+    for (const data of [
+      { kind: "policy", message: "blocked" },
+      { kind: "server", message: wrapped, statusCode: 502, isRetryable: true },
+      { message: "This content was flagged for possible cybersecurity risk.", statusCode: 502 },
+    ]) {
+      const error = { name: "APIError", data };
+      assertDeepEqual(decideAutoFailover(error, 100), { failover: false, penalize: false, reason: "other" });
+      assertEqual(selectNextDispatchTarget("ses_policy", error, {
+        poolID: "test-pool",
+        target: { providerID: "a", modelID: "m" },
+        manualModel: { providerID: "b", modelID: "m" },
+        promptText: "Task",
+        triedKeys: new Set(["a/m"]),
+        sameModelRetries: 0,
+        backendRetried: false,
+        dispatchedAt: Date.now(),
+      }), null);
+      const view = resolveErrorCardViewState({
+        kind: "api", faultKind: data.kind, rawErrorMessage: data.message,
+        superseded: false, hasSelectedModel: true, hasFallbackModel: true,
+      });
+      assertEqual(view.tone, "notice");
+      assertEqual(view.showHealthBadge, false);
+      assertEqual(view.rawDetails, data.message);
+      assertDeepEqual(view.actions, [{ id: "diagnostics", primary: false }]);
+    }
+  });
+
   it("surfaces an exhausted model reply instead of resending the turn", () => {
     const error = {
       name: "NativeAgentError",

@@ -27,6 +27,7 @@ func TestSessionErrorDiagnostic(t *testing.T) {
 		{"OpenCodeError", 0, "private prompt", "OpenCode execution failed"},
 		{"ProcessError", 0, "private prompt", "runtime process failed"},
 		{"APIError", 503, "private prompt", "model provider service failed"},
+		{"APIError", 502, "ChatGPT Codex (cyber_policy): private detail", "model provider policy rejection"},
 		{"APIError", 400, "private prompt", "model API request rejected"},
 		{"private runtime output", 401, "private prompt", "model provider authentication failed"},
 		{"private runtime output", 0, "private prompt", "session execution failed"},

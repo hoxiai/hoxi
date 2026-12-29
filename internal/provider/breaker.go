@@ -577,6 +577,8 @@ func classifyCandidateFailure(status int, err error, body []byte) breakerClass {
 	}
 	if msg := failureText(err, body); msg != "" {
 		switch {
+		case isPolicyRejection(msg):
+			return breakerClassBadReq
 		case isQuotaExhausted([]byte(msg)):
 			return breakerClassQuota
 		case strings.Contains(msg, "model not found"),

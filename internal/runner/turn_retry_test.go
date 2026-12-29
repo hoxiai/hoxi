@@ -758,6 +758,11 @@ func TestOpenCodeStatusRelayCutsOffExcessiveRetryDelayAndAttempts(t *testing.T) 
 	if errLong.Data.Kind != "quota" || errLong.Data.StatusCode != 429 || errLong.Data.RetryAfterMs < 5_000_000 {
 		t.Fatalf("unexpected cutoff error classification for 5400s retry: %+v", errLong.Data)
 	}
+	policy := stLong
+	policy.Message = "HTTP 502: ChatGPT Codex (cyber_policy): blocked"
+	if err, cut := shouldCutOffTurnRetry(policy, now); !cut || err.Data.Kind != "policy" || err.Data.IsRetryable || err.Data.RetryAfterMs != 0 {
+		t.Fatalf("policy rejection must not become a quota failure: %+v", err)
+	}
 
 	// 2. Attempt > maxTurnRetryAttempts (3) must be cut off even with a short delay.
 	if _, cut4 := shouldCutOffTurnRetry(SessionStatus{

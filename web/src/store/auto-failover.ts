@@ -107,7 +107,13 @@ const NEVER_SWITCH_NAMES = new Set([
 const ABORT_RE = /\baborted?\b/;
 const CONTEXT_RE =
   /context (limit|length|window)|maximum context|too many tokens|prompt is too long|reduce the length|\u4e0a\u4e0b\u6587.*(\u8d85|\u8fc7\u957f)/;
-const POLICY_RE = /content.?(policy|filter|management)|safety system|\u5185\u5bb9\u5b89\u5168|\u8fdd\u89c4|\u654f\u611f\u5185\u5bb9/;
+const POLICY_RE = /content.?(policy|filter|management)|safety (system|policy)|\u5185\u5bb9\u5b89\u5168|\u8fdd\u89c4|\u654f\u611f\u5185\u5bb9/i;
+const CYBER_POLICY_RE = /\bcyber_policy\b|this content was flagged for possible cybersecurity risk/i;
+
+export function isPolicyRejection(kind?: string, message = ""): boolean {
+  // Earlier clients saved gateway-wrapped policy rejections as retryable 502s.
+  return kind === "policy" || CYBER_POLICY_RE.test(message) || (!kind && POLICY_RE.test(message));
+}
 const MODEL_RE = /model not found|model_not_found|model.*not.*available|is not loaded in the running engine|unknown model/;
 const QUOTA_RE =
   /insufficient.?(quota|balance|credits?|funds)|exceeded your current quota|quota exceeded for|subscription[_ ]quota[_ ]exceeded|credit balance|out of credits|payment required|billing|freeusagelimiterror|plan limit reached|daily usage limit|usage limit reached|budget exceeded|\u4f59\u989d\u4e0d\u8db3|\u989d\u5ea6|\u79ef\u5206\u4e0d\u8db3|\u6b20\u8d39|\u5747\u5df2\u9650\u989d|\u4f7f\u7528\u91cf\u5df2\u8d85\u51fa|\u914d\u989d\u5df2\u7528\u5c3d|\u8c03\u7528\u6b21\u6570\u5df2\u8fbe\u4e0a\u9650/;
@@ -132,7 +138,7 @@ export function decideAutoFailover(
   const notEndpoint = { failover: false, penalize: false, reason: "other" as const };
   const yes = (reason: AutoFailoverReason) => ({ failover: true, penalize: true, reason });
 
-  if (isUpstreamRequestCanceled(error)) return notEndpoint;
+  if (isUpstreamRequestCanceled(error) || isPolicyRejection(kind, msg)) return notEndpoint;
   if (name === "streaminterruptederror" && error.data?.isRetryable === false) {
     return notEndpoint;
   }
@@ -148,7 +154,6 @@ export function decideAutoFailover(
     case "no_turn_replay":
     case "outcome_unknown":
     case "context":
-    case "policy":
       return notEndpoint;
     case "badRequest":
       if (THINKING_PROTOCOL_MISMATCH_RE.test(msg)) {
@@ -167,7 +172,7 @@ export function decideAutoFailover(
   }
 
   if (NEVER_SWITCH_NAMES.has(name) || ABORT_RE.test(name) || (ABORT_RE.test(msg) && !NETWORK_RE.test(msg))) return notEndpoint;
-  if (CONTEXT_RE.test(msg) || POLICY_RE.test(msg)) return notEndpoint;
+  if (CONTEXT_RE.test(msg)) return notEndpoint;
   if (name === "providermodelnotfounderror" || MODEL_RE.test(msg)) return yes("model");
   if (status === 402 || QUOTA_RE.test(msg)) return yes("quota");
   if (status === 429 || RATE_RE.test(msg)) return yes("rateLimit");
@@ -446,7 +451,7 @@ export function isPermanentRetryMessage(message: string, statedResetMs = 0): boo
     AUTH_RE.test(msg) ||
     MODEL_RE.test(msg) ||
     CONTEXT_RE.test(msg) ||
-    POLICY_RE.test(msg)
+    isPolicyRejection(undefined, msg)
   );
 }
 
@@ -515,6 +520,7 @@ export function selectNextDispatchTarget(
 } | null {
   // Surface the failure and let the user decide whether to resend.
   if (isUpstreamRequestCanceled(currentError) || currentError.data?.kind === "no_turn_replay") return null;
+  if (isPolicyRejection(currentError.data?.kind, currentError.data?.message)) return null;
   if (currentError.data?.cliRequestId || isExternalCLITarget(sessionID, autoState.target.providerID)) {
     if (!autoState.requestID || currentError.data?.cliRequestId !== autoState.requestID || currentError.data.cliCanFallback !== true) return null;
   }

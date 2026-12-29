@@ -5,6 +5,8 @@ import { timelineSubtasks } from "./timeline-subtasks";
 
 export const timeline = {
   autoFailoverReasonRegion: "regional service restriction",
+  policyRejectionTitle: "The provider declined this request under its safety policy",
+  policyRejectionDetail: "Review the request and conversation context. For more information, check the original error or contact the provider.",
   agyRegionTitle: "Antigravity is unavailable in the detected region",
   agyRegionDetail: "Google rejected this request based on location. Check service eligibility and your network settings, or use a different provider.",
   agyNotSentTitle: "Request not sent to Antigravity",
