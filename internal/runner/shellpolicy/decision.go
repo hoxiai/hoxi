@@ -536,6 +536,9 @@ func metadataFilePaths(meta map[string]interface{}) []string {
 // permission-policy.js: requests that must reach the user in every mode.
 func isDestructivePermissionRequest(item map[string]interface{}) bool {
 	req := parsePermissionRequest(item)
+	if root := firstString(req.worktree, req.meta["cwd"]); root != "" && CrossesWorkWorkspace(item, root) {
+		return true
+	}
 	if req.isComputerUse() {
 		return true
 	}

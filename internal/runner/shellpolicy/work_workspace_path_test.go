@@ -292,3 +292,34 @@ func TestWorkAppWorkspaceTildeHomeAndSymlinkDotDotBlocked(t *testing.T) {
 		t.Fatalf("resolvePathWithSymlinks(link/../auth.json) = (%q, %v), want %q", realDotDot, ok, realAuth)
 	}
 }
+
+func TestWorkspaceApprovalRequiresSessionRoot(t *testing.T) {
+	home := filepath.Join(t.TempDir(), ".hoxi")
+	t.Setenv("HOXI_HOME", home)
+	app := filepath.Join(home, "workspaces", "default", "demo.app")
+	own, other := filepath.Join(app, "10"), filepath.Join(app, "101")
+	for _, dir := range []string{own, other} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := filepath.Join(other, "note.txt")
+	pol := ApprovalPolicy{Mode: ApprovalModeTrusted}
+	for _, item := range []map[string]interface{}{
+		toolReq("read_file", map[string]interface{}{"filepath": target, "worktree": other}),
+		req("bash", "cat \""+target+"\""),
+		req("external_directory", target),
+	} {
+		for _, root := range []string{own, "", app, filepath.Dir(app)} {
+			if approvalAutoApproves(item, pol, nil, root) || unattendedHardDeny(item, root) == "" || !classifyHighRiskRequest(item, root).NonExemptable {
+				t.Errorf("foreign workspace auto-approved from %q: %v", root, item)
+			}
+		}
+		if CrossesWorkWorkspace(item, other) {
+			t.Errorf("own workspace blocked: %v", item)
+		}
+	}
+	if !OutsideWorkWorkspace(own, filepath.Join("..", "101", "note.txt")) || !isProtectedWorktreePath(own, target) {
+		t.Fatal("foreign workspace unprotected")
+	}
+}

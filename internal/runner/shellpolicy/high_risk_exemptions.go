@@ -140,6 +140,9 @@ func ClassifyHighRiskRequest(item map[string]interface{}, worktree string) HighR
 }
 
 func approvalDecisionIsolatedWithScope(item map[string]interface{}, pol ApprovalPolicy, rules map[string]interface{}, worktree string, isolated bool, scope sandbox.PathScope) (bool, bool, []string) {
+	if CrossesWorkWorkspace(item, worktree) {
+		return false, false, nil
+	}
 	// Fast baseline: evaluate without high-risk exemptions first so baseline
 	// auto-approvals remain untouched and keep audit source "policy".
 	baseline := pol
@@ -179,6 +182,9 @@ func approvalDecisionIsolatedWithScope(item map[string]interface{}, pol Approval
 }
 
 func classifyHighRiskRequest(item map[string]interface{}, worktree string) HighRiskClassification {
+	if CrossesWorkWorkspace(item, worktree) {
+		return HighRiskClassification{NonExemptable: true}
+	}
 	var acc highRiskAccumulator
 	req := parsePermissionRequest(item)
 	perm := req.permission

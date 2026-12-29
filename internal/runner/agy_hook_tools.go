@@ -511,6 +511,9 @@ func (s *Service) inspectHookToolRiskIn(sessionID, tool, cwd string, args map[st
 		if p == "" {
 			return false
 		}
+		if shellpolicy.OutsideWorkWorkspace(worktree, p) {
+			return true
+		}
 		if isReadTool {
 			if preferenceRead && (preferencePathEqual(p, rawPath) || preferencePathEqual(p, resolved)) {
 				return false

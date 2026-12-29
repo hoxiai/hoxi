@@ -4,10 +4,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/hoxiai/hoxi/internal/hoxipaths"
 )
 
 // isValidWorkWorkspaceIdent reports whether seg is a non-empty safe identifier
-// segment for <scope> or <appId> under ~/.hoxi/workspaces/<scope>/<appId>/<storeId>.
+// segment for <scope> under ~/.hoxi/workspaces/<scope>/<appId>/<storeId>.
 func isValidWorkWorkspaceIdent(seg string) bool {
 	if seg == "" || len(seg) > 64 {
 		return false
@@ -153,7 +155,7 @@ func splitWorkAppWorkspacePathLexical(rawPath string) (wsKey, rel string, ok boo
 		return "", "", false
 	}
 	scopeSeg, appSeg, storeSeg := parts[1], parts[2], parts[3]
-	if !isValidWorkWorkspaceIdent(scopeSeg) || !isValidWorkWorkspaceIdent(appSeg) || !isValidWorkWorkspaceStoreSeg(storeSeg) {
+	if _, err := hoxipaths.ValidateWorkAppID(appSeg); err != nil || !isValidWorkWorkspaceIdent(scopeSeg) || isHoxiProtectedStateFilename(appSeg) || !isValidWorkWorkspaceStoreSeg(storeSeg) {
 		return "", "", false
 	}
 	// The fourth segment may also be a file in a storeless app. Keep it

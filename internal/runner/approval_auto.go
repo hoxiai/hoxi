@@ -320,6 +320,14 @@ func (s *Service) claimOpenCodePermission(item map[string]interface{}, sessionID
 			return true
 		}
 	}
+	if shellpolicy.CrossesWorkWorkspace(item, directory) {
+		meta := itemMetadata(item)
+		meta[approvalOnceReasonKey] = approvalSourcePathScope
+		delete(meta, grantClassesMetaKey)
+		item["metadata"] = meta
+		s.askOpenCodeUser(item, sessionID, directory)
+		return false
+	}
 	// Judge the request with verified kills of the session's own processes
 	// masked; the user still sees and the audit still records item itself.
 	judged, maskedOwnKill := s.ownedProcessJudgedItem(item, sessionID)
@@ -653,7 +661,7 @@ func (s *Service) reconcilePendingApprovals() {
 				continue
 			}
 		}
-		if itemMetadata(pa.req)["explicitAsk"] == true || s.reconcileDevelopmentGrant(pa) {
+		if shellpolicy.CrossesWorkWorkspace(pa.req, dir) || itemMetadata(pa.req)["explicitAsk"] == true || s.reconcileDevelopmentGrant(pa) {
 			continue
 		}
 		source, category := "", ""

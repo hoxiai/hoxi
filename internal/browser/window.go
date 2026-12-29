@@ -2,6 +2,7 @@ package browser
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -304,7 +305,8 @@ func (s *Service) acquirePersistentProfile(sc *scope) (string, error) {
 
 func sanitizeProfileSubKey(raw string) string {
 	raw = strings.TrimSpace(raw)
-	if raw == "" || len(raw) > 96 || strings.Contains(raw, "..") {
+	scoped := strings.HasPrefix(raw, "v2_")
+	if raw == "" || len(raw) > 256 || (!scoped && len(raw) > 96) || strings.Contains(raw, "..") {
 		return ""
 	}
 	for i := 0; i < len(raw); i++ {
@@ -316,6 +318,10 @@ func sanitizeProfileSubKey(raw string) string {
 		if !isAlphaNum && c != '_' && c != '-' && c != '.' {
 			return ""
 		}
+	}
+	// Keep case-sensitive identities distinct on case-insensitive disks.
+	if scoped {
+		return fmt.Sprintf("v2-%x", sha256.Sum256([]byte(raw)))
 	}
 	return raw
 }

@@ -277,7 +277,7 @@ func (sc *scope) dispose() {
 	sc.cancel()
 }
 
-var sessionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+var sessionPattern = regexp.MustCompile(`^(?:[A-Za-z0-9][A-Za-z0-9_.-]{0,127}|workstore_v2_[1-9][0-9]{0,2}_[A-Za-z0-9][A-Za-z0-9_.-]{0,224})$`)
 
 func requestScope(r *http.Request) (scopeKey, error) {
 	q := r.URL.Query()

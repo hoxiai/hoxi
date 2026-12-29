@@ -192,7 +192,8 @@ function splitWorkAppWorkspacePathLexical(rawPath) {
   const parts = rest.split("/");
   if (parts.length < 4 || parts[0] !== "workspaces") return null;
   const [, scopeSeg, appSeg, storeSeg] = parts;
-  if (!isValidWorkWorkspaceIdent(scopeSeg) || !isValidWorkWorkspaceIdent(appSeg) || !isValidWorkWorkspaceStoreSeg(storeSeg)) {
+  if (!isValidWorkWorkspaceIdent(scopeSeg) || !/^[a-z0-9][a-z0-9._-]{0,127}$/.test(appSeg) ||
+      appSeg.includes("..") || ["current", "versions", "hoxi.json"].includes(appSeg) || isHoxiProtectedStateFilename(appSeg) || !isValidWorkWorkspaceStoreSeg(storeSeg)) {
     return null;
   }
   const stack = [];
@@ -613,4 +614,19 @@ export function isProjectHoxiMemorySessionReadPath(rawPath) {
     return false;
   }
   return !isHoxiDisallowedScratchSeg(file, false) && !isHoxiProtectedStateFilename(file);
+}
+
+// UI mirror only. Go also checks the actual session root and follows symlinks.
+export function outsideWorkWorkspace(worktree, target) {
+  const root = String(worktree || "").trim().replaceAll("\\", "/").replace(/\/+$/, "");
+  const path = String(target || "").trim().replaceAll("\\", "/");
+  if (!path.toLowerCase().includes("/workspaces/")) {
+    return root.includes("/workspaces/") && path.split("/").includes("..");
+  }
+  if (!matchGlobalHoxiHomePrefix(path.toLowerCase())?.startsWith("workspaces/")) return false;
+  const scope = matchGlobalHoxiHomePrefix(root.toLowerCase());
+  if (!scope?.startsWith("workspaces/") || scope.split("/").length < 3) return true;
+  if (path === root) return false;
+  if (!path.startsWith(root + "/") || path.split("/").includes("..")) return true;
+  return scope.split("/").length === 3 && path.slice(root.length + 1).includes("/");
 }

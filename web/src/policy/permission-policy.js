@@ -21,6 +21,7 @@ import {
   READ_PERMISSIONS,
   externalDirectoryTargets,
   extractToolArgPaths,
+  hasAmbiguousPermissionPathInput,
   hasRiskySearchSelector,
   hasProtectedHoxiShellWrite,
   isOwnSessionRecordRead,
@@ -38,7 +39,7 @@ import {
   permissionToolNameForArgs,
   sensitiveOutsideOwnSession,
 } from "./external-path-risk.js";
-import { BACKGROUND_CONTROL_PATTERN, ENVRC_FILE_PATTERN, ENV_FILE_PATTERN, KEY_FILE_PATTERN } from "./hoxi-path-risk.js";
+import { outsideWorkWorkspace, BACKGROUND_CONTROL_PATTERN, ENVRC_FILE_PATTERN, ENV_FILE_PATTERN, KEY_FILE_PATTERN } from "./hoxi-path-risk.js";
 import { isRiskyHoxiWorkflowRequest } from "./workflow-tool.js";
 
 export {
@@ -686,6 +687,14 @@ function isHoxiBrowserUpload(input) {
 }
 
 export function isDestructivePermissionRequest(input) {
+  const root = input?.metadata?.worktree || input?.metadata?.cwd;
+  if (root) {
+    const outside = (target) => outsideWorkWorkspace(root, target);
+    if (hasAmbiguousPermissionPathInput(input, outside)) return true;
+    for (const cmd of commandCandidates(input)) {
+      if (/workspaces|\.\./i.test(cmd) && shellWords(cmd).some((word) => word.split(/[=;|&()<>]/).some(outside))) return true;
+    }
+  }
   const permission = String(input?.permission || input?.type || "").toLowerCase();
   if (permission === "hoxi_computer" || String(input?.metadata?.tool || "").toLowerCase() === "hoxi_computer") return true;
   if (permission === "doom_loop" || permission === "hoxi_mcp_guard") return true;

@@ -112,6 +112,9 @@ func unattendedDecision(item map[string]interface{}, worktree string) (allow boo
 // is not one of them. It runs in every mode: a class grant or an "always"
 // pattern cannot relax it.
 func unattendedHardDeny(item map[string]interface{}, worktree string) string {
+	if CrossesWorkWorkspace(item, worktree) {
+		return unattendedCategorySecret
+	}
 	if isRiskyHoxiWorkflowRequest(item) {
 		return unattendedCategoryDynamic
 	}

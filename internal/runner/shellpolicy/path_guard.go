@@ -243,7 +243,7 @@ func isProtectedRelPath(rel string) bool {
 func isProtectedWorktreePath(base, target string) bool {
 	cleanBase := filepath.Clean(strings.TrimSpace(base))
 	cleanTarget := filepath.Clean(strings.TrimSpace(target))
-	if isGlobalHoxiHomePath(cleanTarget) {
+	if OutsideWorkWorkspace(base, target) || isGlobalHoxiHomePath(cleanTarget) {
 		return true
 	}
 	if isWindowsDriveAbs(cleanBase) && isWindowsDriveAbs(cleanTarget) {
@@ -255,7 +255,7 @@ func isProtectedWorktreePath(base, target string) bool {
 	}
 	realBase, okBase := resolvePathWithSymlinks(base, 0)
 	realTarget, okTarget := resolvePathWithSymlinks(target, 0)
-	if !okBase || !okTarget || isGlobalHoxiHomePath(realTarget) {
+	if !okBase || !okTarget || OutsideWorkWorkspace(realBase, realTarget) || isGlobalHoxiHomePath(realTarget) {
 		return true
 	}
 	if isWindowsDriveAbs(realBase) && isWindowsDriveAbs(realTarget) {

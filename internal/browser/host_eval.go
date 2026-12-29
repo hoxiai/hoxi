@@ -118,6 +118,11 @@ func (s *Service) resolveHostScope(sessionID, directory, storeID string) *scope 
 		}
 	}
 
+	// An explicit Work scope already identifies its app and store. A
+	// store-only fallback could select a tab owned by another app.
+	if strings.HasPrefix(sessionID, "workstore_") || strings.HasPrefix(profKey, "v2_") {
+		return nil
+	}
 	if storeID != "" {
 		for _, sc := range s.scopes {
 			if compatible(sc, true) {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/hoxiai/hoxi/internal/agyhook"
+	"github.com/hoxiai/hoxi/internal/runner/shellpolicy"
 )
 
 // Headless runner CLIs cannot prompt, so their PreToolUse hooks call back
@@ -495,6 +496,10 @@ func (s *Service) gateCommand(r *http.Request, cred hookCredential, rec SessionR
 			s.recordUnattendedDeny(cred, item, unattendedCategoryTool)
 			return false, unattendedDenyReason(unattendedCategoryTool)
 		}
+	}
+	if shellpolicy.CrossesWorkWorkspace(item, effectiveRoot) {
+		ask.onceReason = approvalSourcePathScope
+		return s.awaitApproval(r, cred, ask)
 	}
 	if ask.forceAsk {
 		return s.awaitApproval(r, cred, ask)
