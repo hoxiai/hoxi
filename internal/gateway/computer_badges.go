@@ -96,12 +96,7 @@ func (g *Gateway) handleComputerBadges(w http.ResponseWriter, r *http.Request, w
 		interval = time.Duration(ms) * time.Millisecond
 	}
 
-	initial, err := g.computer.Badges(r.Context(), filterApp)
-	if err != nil {
-		writeJSONError(w, http.StatusConflict, err.Error())
-		return
-	}
-	events, err := g.computer.WatchBadges(r.Context(), filterApp, interval)
+	initial, events, err := g.computer.WatchBadgesWithInitial(r.Context(), filterApp, interval)
 	if err != nil {
 		writeJSONError(w, http.StatusConflict, err.Error())
 		return

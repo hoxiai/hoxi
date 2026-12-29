@@ -170,8 +170,18 @@ func (s *Service) WaitWithOptions(ctx context.Context, scope Scope, window strin
 		poll, done := context.WithTimeout(op, duration)
 		defer done()
 		initial := sanitizeAppBadge(bb.AppBadge(poll, targetApp))
+		firstCheck := strings.TrimSpace(condition.Name) != ""
 		for poll.Err() == nil {
-			cur := sanitizeAppBadge(bb.AppBadge(poll, targetApp))
+			var cur string
+			if firstCheck {
+				cur = initial
+				firstCheck = false
+			} else {
+				if sleepContext(poll, badgeStep) != nil {
+					break
+				}
+				cur = sanitizeAppBadge(bb.AppBadge(poll, targetApp))
+			}
 			if condition.matchesBadge(initial, cur) {
 				out := result(nil, "matched")
 				out.Badge = cur
@@ -182,9 +192,6 @@ func (s *Service) WaitWithOptions(ctx context.Context, scope Scope, window strin
 					}
 				}
 				return out, nil
-			}
-			if sleepContext(poll, badgeStep) != nil {
-				break
 			}
 		}
 		if cause := context.Cause(op); cause != nil {

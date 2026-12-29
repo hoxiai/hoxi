@@ -102,12 +102,20 @@ func (s *Service) badgeStepInterval(requested time.Duration) time.Duration {
 // without taking screenshots or changing window focus, emitting an event
 // whenever a badge changes. The channel closes when ctx is canceled.
 func (s *Service) WatchBadges(ctx context.Context, filterApp string, interval time.Duration) (<-chan BadgeChangeEvent, error) {
+	_, ch, err := s.WatchBadgesWithInitial(ctx, filterApp, interval)
+	return ch, err
+}
+
+// WatchBadgesWithInitial performs a single initial badge snapshot and begins
+// watching from that exact baseline so callers (such as SSE streams) never miss
+// or duplicate a change between initial state and live deltas.
+func (s *Service) WatchBadgesWithInitial(ctx context.Context, filterApp string, interval time.Duration) ([]BadgeSnapshot, <-chan BadgeChangeEvent, error) {
 	if ctx == nil {
-		return nil, errors.New("context_required")
+		return nil, nil, errors.New("context_required")
 	}
 	initial, err := s.Badges(ctx, filterApp)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	prev := make(map[string]BadgeSnapshot, len(initial))
 	for _, b := range initial {
@@ -179,5 +187,5 @@ func (s *Service) WatchBadges(ctx context.Context, filterApp string, interval ti
 		}
 	}()
 
-	return ch, nil
+	return initial, ch, nil
 }

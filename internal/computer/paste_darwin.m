@@ -1,10 +1,29 @@
 //go:build darwin && cgo
 
 #import "platform_darwin_internal.h"
+#import <ImageIO/ImageIO.h>
 #import <unistd.h>
 
 static const NSUInteger kHoxiMaxClipboardBackupBytes = 32 * 1024 * 1024;
 static const CGKeyCode kHoxiMacKeyCodeV = 9;
+
+static BOOL hoxiIsPNGData(NSData *raw) {
+ if (raw.length < 8) return NO;
+ const unsigned char *b = (const unsigned char *)raw.bytes;
+ return b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' &&
+        b[4] == '\r' && b[5] == '\n' && b[6] == 0x1a && b[7] == '\n';
+}
+
+static NSData *hoxiEncodeImageAsType(CGImageRef cgImg, CFStringRef uti) {
+ if (!cgImg || !uti) return nil;
+ NSMutableData *out = [NSMutableData data];
+ CGImageDestinationRef dest = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)out, uti, 1, NULL);
+ if (!dest) return nil;
+ CGImageDestinationAddImage(dest, cgImg, NULL);
+ BOOL ok = CGImageDestinationFinalize(dest);
+ CFRelease(dest);
+ return (ok && out.length > 0) ? out : nil;
+}
 
 BOOL hoxiPostUnicodeText(pid_t pid, NSString *raw) {
  NSString *normalized = [[raw stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"] stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
@@ -94,14 +113,14 @@ NSInteger hoxiWritePasteImageFile(NSPasteboard *pb, NSString *filePath) {
  if (!pb || ![filePath isKindOfClass:NSString.class] || !filePath.length) return -1;
  NSData *raw = [NSData dataWithContentsOfFile:filePath];
  if (!raw.length) return -1;
- NSImage *img = [[NSImage alloc] initWithData:raw];
- if (!img) return -1;
- NSData *tiff = [img TIFFRepresentation];
- NSData *png = nil;
- if (tiff.length) {
-  NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:tiff];
-  if (rep) png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
- }
+ CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)raw, NULL);
+ if (!src) return -1;
+ CGImageRef cgImg = CGImageSourceCreateImageAtIndex(src, 0, NULL);
+ CFRelease(src);
+ if (!cgImg) return -1;
+ NSData *png = hoxiIsPNGData(raw) ? raw : hoxiEncodeImageAsType(cgImg, CFSTR("public.png"));
+ NSData *tiff = hoxiEncodeImageAsType(cgImg, CFSTR("public.tiff"));
+ CGImageRelease(cgImg);
  if (!png.length && !tiff.length) return -1;
  NSURL *fileURL = [NSURL fileURLWithPath:filePath];
  NSPasteboardItem *item = [[NSPasteboardItem alloc] init];

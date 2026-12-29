@@ -62,8 +62,8 @@ func TestAtomicPasteboardRoundTrip(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	bin := filepath.Join(t.TempDir(), "paste-darwin-test")
-	build := subproc.CommandContext(ctx, "clang", "-fobjc-arc", "-I.",
-		"-framework", "Cocoa", "-framework", "ApplicationServices",
+	build := subproc.CommandContext(ctx, "clang", "-fobjc-arc", "-fblocks", "-I.",
+		"-framework", "Cocoa", "-framework", "ApplicationServices", "-framework", "ImageIO",
 		"testdata/paste_darwin_test.m", "-o", bin)
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("compile paste fixture: %v: %s", err, out)
