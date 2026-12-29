@@ -264,3 +264,62 @@ func TestEvaluateWorkflowToolCallDraftProposalAndPrivateBuildSuffixes(t *testing
 		}
 	}
 }
+
+func TestWorkflowPolicy1688CatalogPublishActionSplit(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOXI_HOME", home)
+	wsDir := t.TempDir()
+
+	svc := NewService(wsDir, worktree.NewManager(wsDir), statusbar.NewTracker(), filepath.Join(home, "sessions"))
+	t.Cleanup(svc.CloseAll)
+
+	info, _, err := svc.CreateSession(CreateSessionRequest{
+		Title:     "1688 Publish Action Split",
+		Directory: wsDir,
+		Runtime:   string(RuntimeNative),
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	meta := WorkflowToolMetadata{
+		Server:            "work-local-1688",
+		Name:              "1688_catalog_publish",
+		IsLocalWorkServer: true,
+	}
+
+	// Engage store kill switch to verify read-only actions bypass even kill switch, Policy Lease, and approval.
+	if _, _, err := svc.EngageAutonomyKillSwitch(false, "1688", "store-1", true, "test halt"); err != nil {
+		t.Fatalf("EngageAutonomyKillSwitch: %v", err)
+	}
+	scope := WorkflowScopeContext{AppID: "1688", StoreID: "store-1", SuspendOnRedline: true}
+
+	for _, roAction := range []string{"health", "status", "verify", "HEALTH"} {
+		d := svc.EvaluateWorkflowToolCallWithContext(info.ID, "build", meta, map[string]any{"action": roAction}, scope)
+		if !d.Allowed || d.Classification != "read-only" || d.RequiresApproval {
+			t.Fatalf("expected 1688_catalog_publish(action=%q) read-only allowed, got %+v", roAction, d)
+		}
+	}
+
+	// Disengage kill switch so write actions reach Policy Lease / approval gating.
+	if _, _, err := svc.EngageAutonomyKillSwitch(false, "1688", "store-1", false, "resume"); err != nil {
+		t.Fatalf("disengage kill switch: %v", err)
+	}
+	for _, writeArgs := range []map[string]any{
+		{"action": "publish", "id": "p1"},
+		{"action": "repost", "id": "p1"},
+		{"action": "expire", "id": "p1"},
+		{"action": "execute", "hoxiPublishProposalId": "aaa"},
+		{"id": "p1"}, // omitted defaults to publish
+		{"action": "health", "Action": "publish"}, // colliding key must fail closed!
+	} {
+		d := svc.EvaluateWorkflowToolCallWithContext(info.ID, "build", meta, writeArgs, scope)
+		if d.Allowed || !d.RequiresApproval {
+			t.Fatalf("expected 1688_catalog_publish(%v) to require approval/lease, got %+v", writeArgs, d)
+		}
+		dNoSuspend := svc.EvaluateWorkflowToolCall(info.ID, "build", meta, writeArgs)
+		if dNoSuspend.Allowed {
+			t.Fatalf("expected 1688_catalog_publish(%v) denied without lease/suspend, got %+v", writeArgs, dNoSuspend)
+		}
+	}
+}

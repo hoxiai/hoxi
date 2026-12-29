@@ -421,7 +421,7 @@ func (g *Gateway) executeWorkflowCore(
 							progress.Emit("hoxi_run_workflow: waiting for Hoxi approval on " + toolName)
 						}
 						execBudget.Pause()
-						outcome := g.runner.RequestWorkflowToolApprovalWithTimeout(
+						outcome := g.runner.RequestWorkflowToolApprovalWithScope(
 							cbReq.Context(),
 							grant.sessionID,
 							grant.runtime,
@@ -429,6 +429,7 @@ func (g *Gateway) executeWorkflowCore(
 							grant.messageID,
 							entry.Meta,
 							callReq.Arguments,
+							scopeCtx,
 							approvalWaitCap,
 						)
 						execBudget.Resume()

@@ -2,18 +2,21 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/hoxiai/hoxi/internal/agentcli"
+	"github.com/hoxiai/hoxi/internal/hoxipaths"
 	"github.com/hoxiai/hoxi/internal/llm"
 )
 
 const (
-	mediaCapabilitiesCacheTTL  = 15 * time.Second
+	mediaCapabilitiesCacheTTL  = 5 * time.Minute
 	openCodeLiveCatalogTimeout = 300 * time.Millisecond
 )
 
@@ -32,11 +35,19 @@ type MediaCapabilitiesSnapshot struct {
 	ComputedAt       time.Time
 }
 
+type mediaCapsFlight struct {
+	done     chan struct{}
+	snapshot MediaCapabilitiesSnapshot
+}
+
 type mediaCapsCacheState struct {
-	mu        sync.Mutex
-	valid     bool
-	expiresAt time.Time
-	snapshot  MediaCapabilitiesSnapshot
+	mu          sync.Mutex
+	valid       bool
+	generation  uint64
+	expiresAt   time.Time
+	fingerprint string
+	snapshot    MediaCapabilitiesSnapshot
+	inflight    *mediaCapsFlight
 }
 
 type liveOpenCodeProviderEntry struct {
@@ -59,36 +70,100 @@ func (s *Service) InvalidateMediaCapabilitiesCache() {
 		return
 	}
 	s.mediaCapsCache.mu.Lock()
+	s.mediaCapsCache.generation++
 	s.mediaCapsCache.valid = false
 	s.mediaCapsCache.expiresAt = time.Time{}
+	s.mediaCapsCache.fingerprint = ""
 	s.mediaCapsCache.snapshot = MediaCapabilitiesSnapshot{}
 	s.mediaCapsCache.mu.Unlock()
 }
 
+func (s *Service) mediaCapsConfigFingerprint() string {
+	var b strings.Builder
+	if s.officialBlocked.Load() {
+		b.WriteString("ob=1;")
+	} else {
+		b.WriteString("ob=0;")
+	}
+	paths := []string{
+		userHoxiModelsPath(),
+		s.workspaceHoxiModelsPath(),
+		s.mediaRolesFilePath(),
+		hoxipaths.EngineAuthPath(),
+	}
+	for _, p := range paths {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		if fi, err := os.Stat(p); err == nil {
+			fmt.Fprintf(&b, "%s:%d:%d;", p, fi.ModTime().UnixNano(), fi.Size())
+		} else {
+			fmt.Fprintf(&b, "%s:-;", p)
+		}
+	}
+	return b.String()
+}
+
 // GetMediaCapabilitiesSnapshot returns the local media capabilities snapshot,
-// serving from a short-TTL cache unless forceRefresh is true or the cache has
-// expired/been invalidated.
+// serving from an in-memory TTL + config-fingerprint cache unless forceRefresh
+// is true or config/auth/roles have changed. Concurrent cold callers coalesce
+// onto the in-flight computation and receive Cached=true once ready.
 func (s *Service) GetMediaCapabilitiesSnapshot(forceRefresh bool) MediaCapabilitiesSnapshot {
 	if s == nil {
 		return MediaCapabilitiesSnapshot{Slots: map[llm.ModelSlot][]llm.SlotModelOption{}}
 	}
 	now := time.Now()
+	fp := s.mediaCapsConfigFingerprint()
 	if !forceRefresh {
 		s.mediaCapsCache.mu.Lock()
-		if s.mediaCapsCache.valid && now.Before(s.mediaCapsCache.expiresAt) {
+		if s.mediaCapsCache.valid && s.mediaCapsCache.fingerprint == fp && now.Before(s.mediaCapsCache.expiresAt) {
 			cp := cloneMediaCapabilitiesSnapshot(s.mediaCapsCache.snapshot)
 			cp.Cached = true
 			s.mediaCapsCache.mu.Unlock()
 			return cp
 		}
+		if flight := s.mediaCapsCache.inflight; flight != nil {
+			s.mediaCapsCache.mu.Unlock()
+			<-flight.done
+			cp := cloneMediaCapabilitiesSnapshot(flight.snapshot)
+			cp.Cached = true
+			return cp
+		}
+		flight := &mediaCapsFlight{done: make(chan struct{})}
+		startGen := s.mediaCapsCache.generation
+		s.mediaCapsCache.inflight = flight
 		s.mediaCapsCache.mu.Unlock()
+
+		snap := s.computeMediaCapabilitiesSnapshot()
+		storedFP := s.mediaCapsConfigFingerprint()
+		flight.snapshot = cloneMediaCapabilitiesSnapshot(snap)
+		s.mediaCapsCache.mu.Lock()
+		if s.mediaCapsCache.generation == startGen {
+			s.mediaCapsCache.snapshot = cloneMediaCapabilitiesSnapshot(snap)
+			s.mediaCapsCache.fingerprint = storedFP
+			s.mediaCapsCache.valid = true
+			s.mediaCapsCache.expiresAt = time.Now().Add(mediaCapabilitiesCacheTTL)
+		}
+		if s.mediaCapsCache.inflight == flight {
+			s.mediaCapsCache.inflight = nil
+		}
+		s.mediaCapsCache.mu.Unlock()
+		close(flight.done)
+		return snap
 	}
 
-	snap := s.computeMediaCapabilitiesSnapshot()
 	s.mediaCapsCache.mu.Lock()
-	s.mediaCapsCache.snapshot = cloneMediaCapabilitiesSnapshot(snap)
-	s.mediaCapsCache.valid = true
-	s.mediaCapsCache.expiresAt = time.Now().Add(mediaCapabilitiesCacheTTL)
+	startGen := s.mediaCapsCache.generation
+	s.mediaCapsCache.mu.Unlock()
+	snap := s.computeMediaCapabilitiesSnapshot()
+	storedFP := s.mediaCapsConfigFingerprint()
+	s.mediaCapsCache.mu.Lock()
+	if s.mediaCapsCache.generation == startGen {
+		s.mediaCapsCache.snapshot = cloneMediaCapabilitiesSnapshot(snap)
+		s.mediaCapsCache.fingerprint = storedFP
+		s.mediaCapsCache.valid = true
+		s.mediaCapsCache.expiresAt = time.Now().Add(mediaCapabilitiesCacheTTL)
+	}
 	s.mediaCapsCache.mu.Unlock()
 	return snap
 }

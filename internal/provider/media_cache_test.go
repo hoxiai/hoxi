@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,7 +110,40 @@ func TestMediaCapabilitiesSnapshotFastCacheAndInvalidation(t *testing.T) {
 	// Ensure mutating caller's returned snapshot does not corrupt the cache.
 	afterRole.Slots[llm.ModelSlotImageGenerate] = nil
 	again := svc.GetMediaCapabilitiesSnapshot(false)
-	if len(again.Slots[llm.ModelSlotImageGenerate]) != 1 {
-		t.Fatalf("expected cloned snapshot to protect cached slot slice, got %+v", again.Slots[llm.ModelSlotImageGenerate])
+	if !again.Cached || len(again.Slots[llm.ModelSlotImageGenerate]) != 1 {
+		t.Fatalf("expected cached cloned snapshot to protect cached slot slice, got cached=%v slots=%+v", again.Cached, again.Slots[llm.ModelSlotImageGenerate])
+	}
+
+	// Concurrent cold calls after invalidation must coalesce and mark waiters Cached=true.
+	svc.InvalidateMediaCapabilitiesCache()
+	doneCh := make(chan MediaCapabilitiesSnapshot, 4)
+	for range 4 {
+		go func() {
+			doneCh <- svc.GetMediaCapabilitiesSnapshot(false)
+		}()
+	}
+	cachedHits := 0
+	for range 4 {
+		if snap := <-doneCh; snap.Cached {
+			cachedHits++
+		}
+	}
+	if cachedHits == 0 {
+		t.Fatal("expected concurrent cold callers to coalesce onto in-flight snapshot with Cached=true")
+	}
+
+	// External disk modification to models.json must bust fingerprint cache automatically.
+	updatedJSON := strings.Replace(modelsJSON, "gpt-image-1", "gpt-image-2", 1)
+	time.Sleep(15 * time.Millisecond)
+	if err := os.WriteFile(filepath.Join(home, "models.json"), []byte(updatedJSON), 0o600); err != nil {
+		t.Fatalf("rewrite models.json: %v", err)
+	}
+	reloaded := svc.GetMediaCapabilitiesSnapshot(false)
+	if reloaded.Cached || len(reloaded.ImageModels) != 1 || reloaded.ImageModels[0].ModelID != "gpt-image-2" {
+		t.Fatalf("expected disk edit to refresh cache, got cached=%v models=%+v", reloaded.Cached, reloaded.ImageModels)
+	}
+	hitAfterReload := svc.GetMediaCapabilitiesSnapshot(false)
+	if !hitAfterReload.Cached {
+		t.Fatal("expected subsequent call after reload to hit cache with Cached=true")
 	}
 }

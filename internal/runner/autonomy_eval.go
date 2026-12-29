@@ -211,11 +211,15 @@ func CanonicalAutonomyActions(tool string, args map[string]any) []string {
 		out = append(out, "media.speech")
 	}
 	if hasToolVerbToken(lowerTool, "publish") {
-		risk := strings.ToLower(strings.TrimSpace(foldedStringArg(args, "risk", "riskLevel", "risk_level")))
-		// Publish is only eligible for catalog.publish.low_risk when NOT flagged high/critical
-		// and NOT carrying money/delete parameters (checked separately by hard redlines).
-		if risk == "" || risk == "low" || risk == "low_risk" {
-			out = append(out, "catalog.publish.low_risk")
+		if !hasFoldedKeyCollision(args, "action") && !hasFoldedKeyCollision(args, "risk") &&
+			!hasFoldedKeyCollision(args, "riskLevel") && !hasFoldedKeyCollision(args, "risk_level") {
+			act := strings.ToLower(strings.TrimSpace(foldedStringArg(args, "action")))
+			risk := strings.ToLower(strings.TrimSpace(foldedStringArg(args, "risk", "riskLevel", "risk_level")))
+			// Publish is only eligible for catalog.publish.low_risk for publish/execute actions
+			// (never repost/expire) when NOT flagged high/critical and NOT carrying money/delete parameters.
+			if (act == "" || act == "publish" || act == "execute") && (risk == "" || risk == "low" || risk == "low_risk") {
+				out = append(out, "catalog.publish.low_risk")
+			}
 		}
 	}
 	return out

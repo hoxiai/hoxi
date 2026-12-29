@@ -327,3 +327,37 @@ func TestAppProtocolDesktopApprovalAndNotifications(t *testing.T) {
 		t.Fatalf("notification count %d", calls)
 	}
 }
+
+func TestAppProtocolDelegatesRegisteredCapSubroutesAndBlocksRemote(t *testing.T) {
+	g := newAppProtocolGateway(t)
+	g.mux.HandleFunc(appCapabilityPath+"/outbound-api/status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "route": r.URL.Path})
+	})
+
+	// 1. Registered extension subroute under /api/hoxi/cap/v1/ must reach g.mux through g.ServeHTTP.
+	req := httptest.NewRequest(http.MethodGet, appCapabilityPath+"/outbound-api/status", nil)
+	req.Host = "127.0.0.1:5400"
+	req.RemoteAddr = "127.0.0.1:41234"
+	rec := httptest.NewRecorder()
+	g.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("expected 200 for registered cap subroute via ServeHTTP, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 2. Unregistered subroute under /api/hoxi/cap/v1/ must STILL return 404 NOT_FOUND (never fall through to /api/).
+	missReq := httptest.NewRequest(http.MethodGet, appCapabilityPath+"/unknown-subroute", nil)
+	missReq.Host = "127.0.0.1:5400"
+	missReq.RemoteAddr = "127.0.0.1:41234"
+	missRec := httptest.NewRecorder()
+	g.ServeHTTP(missRec, missReq)
+	appTestStatus(t, missRec, http.StatusNotFound, "NOT_FOUND")
+
+	// 3. Remote requests to registered /api/hoxi/cap/v1/outbound-api/status must still be blocked 403.
+	remReq := httptest.NewRequest(http.MethodGet, appCapabilityPath+"/outbound-api/status", nil)
+	remReq.Host = "127.0.0.1:5400"
+	remReq.RemoteAddr = "127.0.0.1:41234"
+	remReq = remReq.WithContext(context.WithValue(remReq.Context(), remoteSourceKey{}, "tunnel"))
+	remRec := httptest.NewRecorder()
+	g.ServeHTTP(remRec, remReq)
+	appTestStatus(t, remRec, http.StatusForbidden, "REMOTE_FORBIDDEN")
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -32,6 +33,56 @@ type durableCallOutcome struct {
 	payload map[string]any
 }
 
+func (g *Gateway) resolveSessionWorkScope(sessionID, directory string) (string, string) {
+	if g == nil || strings.TrimSpace(sessionID) == "" {
+		return "", ""
+	}
+	servers := g.extensionSessionMCPServers(sessionID, directory)
+	if len(servers) == 0 {
+		return "", ""
+	}
+	var foundApp, foundStore string
+	matches := 0
+	for name, raw := range servers {
+		if !strings.HasPrefix(name, "work-local-") {
+			continue
+		}
+		cfg, ok := raw.(map[string]any)
+		if !ok || len(cfg) == 0 {
+			continue
+		}
+		if enabled, ok := cfg["enabled"].(bool); ok && !enabled {
+			continue
+		}
+		if disabled, ok := cfg["disabled"].(bool); ok && disabled {
+			continue
+		}
+		appID := strings.TrimSpace(strings.TrimPrefix(name, "work-local-"))
+		if appID == "" {
+			continue
+		}
+		storeID := "default"
+		if rawURL, _ := cfg["url"].(string); strings.TrimSpace(rawURL) != "" {
+			if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil {
+				if sid := strings.TrimSpace(u.Query().Get("storeId")); sid != "" && sid != "unbound" {
+					storeID = sid
+				}
+			}
+		} else if envMap, ok := cfg["environment"].(map[string]string); ok {
+			if sid := strings.TrimSpace(envMap["HOXI_WORK_STORE_ID"]); sid != "" && sid != "unbound" {
+				storeID = sid
+			}
+		}
+		matches++
+		if matches > 1 {
+			return "", ""
+		}
+		foundApp = appID
+		foundStore = storeID
+	}
+	return foundApp, foundStore
+}
+
 func (g *Gateway) resolveWorkflowScope(grant *workflowMCPGrant, opts workflowRunOptions) (appID, storeID, leaseID string) {
 	appID = strings.TrimSpace(opts.AppID)
 	storeID = strings.TrimSpace(opts.StoreID)
@@ -46,6 +97,16 @@ func (g *Gateway) resolveWorkflowScope(grant *workflowMCPGrant, opts workflowRun
 			}
 			if leaseID == "" {
 				leaseID = bound.LeaseID
+			}
+		}
+	}
+	if (appID == "" || storeID == "") && g != nil && grant != nil && grant.sessionID != "" {
+		if wApp, wStore := g.resolveSessionWorkScope(grant.sessionID, grant.directory); wApp != "" {
+			if appID == "" {
+				appID = wApp
+			}
+			if storeID == "" {
+				storeID = wStore
 			}
 		}
 	}

@@ -509,3 +509,211 @@ func TestDurableWorkflowStoreLockMutualExclusionAndKillSwitch(t *testing.T) {
 		t.Fatalf("expected suspended durable workflow cancelled by kill switch, got %+v", afterRun)
 	}
 }
+
+func TestWorkflow1688PublishHealthConcurrentAndBrowserLeaseAutoScope(t *testing.T) {
+	hoxiHome := t.TempDir()
+	t.Setenv("HOXI_HOME", hoxiHome)
+	wsDir := t.TempDir()
+
+	var healthCalls atomic.Int32
+	var rulesCalls atomic.Int32
+	var pushPlanCalls atomic.Int32
+	var syncHealthCalls atomic.Int32
+	var dossierCalls atomic.Int32
+
+	local1688 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var rpc struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+			Params struct {
+				Name      string         `json:"name"`
+				Arguments map[string]any `json:"arguments"`
+			} `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&rpc)
+		w.Header().Set("Content-Type", "application/json")
+		switch rpc.Method {
+		case "tools/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": rpc.ID,
+				"result": map[string]any{
+					"tools": []map[string]any{
+						{"name": "1688_store_rules", "description": "Store rules"},
+						{"name": "1688_catalog_push_plan", "description": "Push plan"},
+						{"name": "1688_catalog_sync_online", "description": "Sync online"},
+						{"name": "1688_analysis_dossier", "description": "Analysis dossier"},
+						{"name": "1688_catalog_publish", "description": "Catalog publish"},
+					},
+				},
+			})
+		case "tools/call":
+			var payload map[string]any
+			switch rpc.Params.Name {
+			case "1688_store_rules":
+				rulesCalls.Add(1)
+				payload = map[string]any{"ok": true, "rules": map[string]any{"autonomy": map[string]any{"mode": "draft_copilot"}}}
+			case "1688_catalog_push_plan":
+				pushPlanCalls.Add(1)
+				payload = map[string]any{"ok": true, "apiConfigured": false, "channel": "browser"}
+			case "1688_catalog_sync_online":
+				syncHealthCalls.Add(1)
+				payload = map[string]any{"ok": true, "configured": false, "reason": "unconfigured"}
+			case "1688_analysis_dossier":
+				dossierCalls.Add(1)
+				payload = map[string]any{"ok": true, "evidenceQuality": map[string]any{"autonomyGate": map[string]any{"requestedMode": "draft_copilot"}}}
+			case "1688_catalog_publish":
+				healthCalls.Add(1)
+				payload = map[string]any{"ok": true, "configured": false, "action": rpc.Params.Arguments["action"]}
+			}
+			raw, _ := json.Marshal(payload)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": rpc.ID,
+				"result": map[string]any{
+					"isError":           false,
+					"content":           []map[string]any{{"type": "text", "text": string(raw)}},
+					"structuredContent": payload,
+				},
+			})
+		}
+	}))
+	defer local1688.Close()
+
+	runnerSvc := runner.NewService(wsDir, worktree.NewManager(wsDir), statusbar.NewTracker(), filepath.Join(hoxiHome, "sessions"))
+	t.Cleanup(runnerSvc.CloseAll)
+	browserSvc := browser.New()
+	t.Cleanup(browserSvc.Close)
+
+	gw := NewExtensionTestGateway(wsDir, runnerSvc, browserSvc)
+	gw.SetWSBaseURL("ws://127.0.0.1:5489")
+	gw.SetGatewayToken("tok_5489")
+	gw.SetBrowserAgentToken("tok_browser_5489")
+	gw.initDurableWorkflows()
+	t.Cleanup(gw.closeDurableWorkflows)
+	runnerSvc.RegisterRoutes(gw.mux)
+	gw.mux.HandleFunc(workflowMCPPath, gw.handleWorkflowMCP)
+	gw.registerDurableWorkflowRoutes()
+
+	// Mount work-local-1688 via extension so resolveSessionWorkScope infers ("1688", "store-auto") automatically!
+	gw.extensions = append(gw.extensions, stubSessionMCPExt{
+		servers: map[string]any{
+			"work-local-1688": map[string]any{
+				"type":    "remote",
+				"url":     local1688.URL + "?sessionID=ses_1&storeId=store-auto",
+				"enabled": true,
+			},
+		},
+	})
+
+	info, _, err := runnerSvc.CreateSession(runner.CreateSessionRequest{
+		Title:     "1688 Workflow Acceptance",
+		Directory: wsDir,
+		Runtime:   string(runner.RuntimeAntigravity),
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	// Sign desktop Policy Lease for ("1688", "store-auto") with browser.type & browser.upload (WITHOUT calling BindSessionAutonomyScope!).
+	if _, err := runnerSvc.SignAutonomyLease(runner.AutonomyLeaseInput{
+		AppID:          "1688",
+		StoreID:        "store-auto",
+		AllowedDomains: []string{"*.1688.com"},
+		AllowedActions: []string{"browser.type", "browser.upload"},
+		MaxItemsPerRun: 5,
+		MaxDailyWrites: 10,
+		ExpiresAt:      time.Now().Add(time.Hour).UnixMilli(),
+	}, "desktop"); err != nil {
+		t.Fatalf("SignAutonomyLease: %v", err)
+	}
+	runnerSvc.SetBrowserDomainResolver(func(string, string) string { return "https://offer.1688.com/offer/post/fill_product_info.htm" })
+
+	var browserTypeCalls atomic.Int32
+	gw.mux.HandleFunc("/api/hoxi/browser/action", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["action"] == "type" {
+			browserTypeCalls.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "action": body["action"]})
+	})
+
+	rec, _ := runnerSvc.Store().Meta(info.ID)
+	entry, cleanup := gw.issueWorkflowMCPEntry(rec, "build", "msg_accept_1")
+	defer cleanup()
+	authHdr := entry["headers"].(map[string]string)["Authorization"]
+
+	postWF := func(id int, method string, params any) map[string]any {
+		raw, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5489"+workflowMCPPath, strings.NewReader(string(raw)))
+		req.Host = "127.0.0.1:5489"
+		req.RemoteAddr = "127.0.0.1:22345"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", authHdr)
+		w := httptest.NewRecorder()
+		gw.mux.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("workflow %s HTTP %d: %s", method, w.Code, w.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode %s: %v", method, err)
+		}
+		return out
+	}
+
+	// 1. tools/list reflects active leased browser actions and leaseId schema property.
+	listResp := postWF(1, "tools/list", map[string]any{})
+	listRaw, _ := json.Marshal(listResp)
+	if !strings.Contains(string(listRaw), "leased: browser.type, browser.upload") || !strings.Contains(string(listRaw), `"leaseId"`) {
+		t.Fatalf("expected leased browser actions and leaseId in tools/list, got %s", string(listRaw))
+	}
+
+	// 2. Inside durable+suspendOnApproval workflow:
+	//    - 1688_catalog_publish(action="health") executes directly (NOT suspended_approval!)
+	//    - concurrent batch of rules + push_plan + sync_online(health) + dossier all succeed
+	//    - leased hoxi_browser(action="type") executes directly via auto-resolved work-local-1688 scope!
+	script := `
+from concurrent.futures import ThreadPoolExecutor
+health = call_tool("1688_catalog_publish", action="health")
+with ThreadPoolExecutor(max_workers=4) as pool:
+    f1 = pool.submit(call_tool, "1688_store_rules", action="get")
+    f2 = pool.submit(call_tool, "1688_catalog_push_plan", action="plan", id="p1")
+    f3 = pool.submit(call_tool, "1688_catalog_sync_online", target="health")
+    f4 = pool.submit(call_tool, "1688_analysis_dossier", scope="store")
+    r1, r2, r3, r4 = f1.result(), f2.result(), f3.result(), f4.result()
+typed = call_tool("hoxi_browser", action="type", selector="@e1", text="240W快充线")
+result = {"health": health, "rules": r1, "plan": r2, "syncHealth": r3, "dossier": r4, "typed": typed}
+`
+	execResp := postWF(2, "tools/call", map[string]any{
+		"name": runner.BuiltInWorkflowMCPToolName,
+		"arguments": map[string]any{
+			"script":            script,
+			"durable":           true,
+			"suspendOnApproval": true,
+		},
+	})
+	resMap, _ := execResp["result"].(map[string]any)
+	sc, _ := resMap["structuredContent"].(map[string]any)
+	if resMap["isError"] == true || sc["status"] != string(workflow.StatusCompleted) {
+		t.Fatalf("expected completed workflow without suspension, got %+v", execResp)
+	}
+	if healthCalls.Load() != 1 || rulesCalls.Load() != 1 || pushPlanCalls.Load() != 1 || syncHealthCalls.Load() != 1 || dossierCalls.Load() != 1 || browserTypeCalls.Load() != 1 {
+		t.Fatalf("unexpected call counts: health=%d rules=%d plan=%d sync=%d dossier=%d type=%d",
+			healthCalls.Load(), rulesCalls.Load(), pushPlanCalls.Load(), syncHealthCalls.Load(), dossierCalls.Load(), browserTypeCalls.Load())
+	}
+
+	// 3. Unleased browser.click under suspendOnApproval=true suspends cleanly as suspended_approval!
+	suspResp := postWF(3, "tools/call", map[string]any{
+		"name": runner.BuiltInWorkflowMCPToolName,
+		"arguments": map[string]any{
+			"script":            `result = call_tool("hoxi_browser", action="click", selector="@e9")`,
+			"suspendOnApproval": true,
+		},
+	})
+	suspRes, _ := suspResp["result"].(map[string]any)
+	suspSC, _ := suspRes["structuredContent"].(map[string]any)
+	if suspRes["isError"] == true || suspSC["status"] != string(workflow.StatusSuspendedApproval) {
+		t.Fatalf("expected unleased browser.click to suspend cleanly, got %+v", suspResp)
+	}
+}

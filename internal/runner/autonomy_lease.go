@@ -703,3 +703,52 @@ func (s *Service) ClearSessionAutonomyScope(sessionID string) {
 	delete(s.autonomyLeases.sessionScopes, strings.TrimSpace(sessionID))
 	s.autonomyLeases.mu.Unlock()
 }
+
+// ActiveAutonomyLeaseActions returns the sorted, deduplicated set of allowed
+// actions granted by active desktop-signed Policy Leases for (appID, storeID).
+func (s *Service) ActiveAutonomyLeaseActions(appID, storeID, leaseID string) []string {
+	if s == nil || s.autonomyLeases == nil {
+		return nil
+	}
+	appID = strings.TrimSpace(appID)
+	storeID = strings.TrimSpace(storeID)
+	leaseID = strings.TrimSpace(leaseID)
+	if appID == "" || storeID == "" {
+		return nil
+	}
+	if halted, _ := s.IsAutonomyKillSwitchEngaged(appID, storeID); halted {
+		return nil
+	}
+	st := s.autonomyLeases
+	nowMs := st.now().UnixMilli()
+	wantKey := autonomyStoreKey(appID, storeID)
+	seen := make(map[string]bool)
+	st.mu.Lock()
+	for _, l := range st.leases {
+		if l.Revoked || nowMs >= l.ExpiresAt || strings.TrimSpace(l.SignedBy) != "desktop" {
+			continue
+		}
+		if autonomyStoreKey(l.AppID, l.StoreID) != wantKey {
+			continue
+		}
+		if leaseID != "" && l.ID != leaseID {
+			continue
+		}
+		for _, act := range l.AllowedActions {
+			norm := strings.ToLower(strings.TrimSpace(act))
+			if norm != "" {
+				seen[norm] = true
+			}
+		}
+	}
+	st.mu.Unlock()
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for act := range seen {
+		out = append(out, act)
+	}
+	sort.Strings(out)
+	return out
+}

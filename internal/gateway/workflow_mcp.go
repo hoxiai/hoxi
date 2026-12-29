@@ -454,7 +454,9 @@ func (g *Gateway) dispatchWorkflowMCP(
 		}
 		allowed := g.runner.FilterWorkflowAllowedTools(grant.sessionID, grant.mode, metaList)
 		approvalGated := g.runner.FilterWorkflowApprovalGatedTools(grant.sessionID, grant.mode, metaList)
-		tools := []map[string]any{workflowMCPToolDefinition(allowed, approvalGated)}
+		scopeAppID, scopeStoreID, scopeLeaseID := g.resolveWorkflowScope(grant, workflowRunOptions{})
+		leasedActions := g.runner.ActiveAutonomyLeaseActions(scopeAppID, scopeStoreID, scopeLeaseID)
+		tools := []map[string]any{workflowMCPToolDefinition(allowed, approvalGated, leasedActions)}
 		if !strings.EqualFold(strings.TrimSpace(grant.runtime), string(runner.RuntimeNative)) {
 			tools = append(tools, questionMCPToolDefinition())
 		}
@@ -480,7 +482,15 @@ func (g *Gateway) dispatchWorkflowMCP(
 	}
 }
 
-func workflowMCPToolDefinition(allowed, approvalGated []runner.WorkflowToolMetadata) map[string]any {
+func workflowMCPToolDefinition(allowed, approvalGated []runner.WorkflowToolMetadata, leasedActions ...[]string) map[string]any {
+	var leasedBrowser []string
+	if len(leasedActions) > 0 {
+		for _, act := range leasedActions[0] {
+			if strings.HasPrefix(act, "browser.") {
+				leasedBrowser = append(leasedBrowser, act)
+			}
+		}
+	}
 	names := make([]string, 0, len(allowed))
 	seen := make(map[string]bool, len(allowed))
 	for _, t := range allowed {
@@ -488,7 +498,11 @@ func workflowMCPToolDefinition(allowed, approvalGated []runner.WorkflowToolMetad
 		if n != "" && !seen[n] {
 			seen[n] = true
 			if n == runner.BuiltInBrowserMCPToolName {
-				names = append(names, n+" (read-only: snapshot/screenshot/diagnostics/wait)")
+				if len(leasedBrowser) > 0 {
+					names = append(names, n+" (read-only: snapshot/screenshot/diagnostics/wait; leased: "+strings.Join(leasedBrowser, ", ")+")")
+				} else {
+					names = append(names, n+" (read-only: snapshot/screenshot/diagnostics/wait; controlled writes via signed browser.* Policy Lease or suspendOnApproval=true)")
+				}
 			} else {
 				names = append(names, n)
 			}
@@ -516,7 +530,7 @@ func workflowMCPToolDefinition(allowed, approvalGated []runner.WorkflowToolMetad
 		"name": runner.BuiltInWorkflowMCPToolName,
 		"description": "Execute a deterministic Python 3 workflow script with policy-gated `call_tool(_tool_name, /, **kwargs)` for batch loops, rate-limited uploads, and draft orchestration. " +
 			"Pre-injected Python globals: `call_tool(_tool_name, /, **kwargs)` or `call_tool(_tool_name, dict_args)` (returns parsed dict/list/text; raises `ToolError` with `.tool`, `.message`, `.denied` on error/denial), `ToolError`, `log(*args)`, `args` (input dict), `WORKSPACES` (authorized workspace paths). Set global `result` to return structured output. " +
-			"Enforces Hoxi's unified permission & approval policy on every call: high-risk publish/delete/billing/exec tools immediately raise `ToolError(..., denied=True)` without bypassing approval. " +
+			"Enforces Hoxi's unified permission & approval policy on every call: read-only actions (including `1688_catalog_publish(action='health'|'status'|'verify')` and read-only `hoxi_browser` actions) run directly without approval; controlled browser writes/autofill/uploads (`browser.click`, `browser.type`, `browser.select`, `browser.upload`, `browser.navigate`, etc.) and low-risk publish actions execute automatically when covered by a valid desktop-signed Policy Lease (with domain & quota checks) or pause cleanly via `suspendOnApproval=true` (`status='suspended_approval'` + `approvalId`); hard redlines (delete/money/billing/shell/policy/`browser.evaluate`/secret upload) never bypass approval. " +
 			"For large batch jobs, keep each synchronous script under ~3 minutes (180s) and checkpoint chunked progress to disk so you can safely resume without hitting external CLI 5-minute MCP timeouts. " +
 			"Currently allowed `call_tool` targets in this session: " + allowSummary + "." + gatedSummary,
 		"inputSchema": map[string]any{
@@ -556,6 +570,10 @@ func workflowMCPToolDefinition(allowed, approvalGated []runner.WorkflowToolMetad
 				"storeId": map[string]any{
 					"type":        "string",
 					"description": "Optional Store ID for scoped autonomy lease and (appId, storeId) mutual exclusion lock",
+				},
+				"leaseId": map[string]any{
+					"type":        "string",
+					"description": "Optional pinned desktop-signed Policy Lease ID for scoped browser/publish execution",
 				},
 				"resumePolicy": map[string]any{
 					"type":        "string",
