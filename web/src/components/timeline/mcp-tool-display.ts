@@ -40,6 +40,9 @@ const BUILTIN_MCP_TOOLS = new Set([
   "hoxi_sound",
   "hoxi_data",
   "hoxi_tools",
+  "hoxi_apps_discover",
+  "hoxi_app_invoke",
+  "hoxi_app_ask",
 ]);
 
 const SENSITIVE_KEY_RE =
@@ -604,6 +607,50 @@ function resolveBuiltinMcpDisplay(parsed: ParsedMcpToolCall): McpToolDisplay | n
         action: t(isData ? "toolCard.actionData" : "toolCard.actionTools"),
         label: target,
         full: target,
+        server: parsed.server,
+        toolName: parsed.toolName,
+        builtinTool: parsed.builtinTool,
+      };
+    }
+    case "hoxi_apps_discover": {
+      const target = [asTrimmedString(args.appId), asTrimmedString(args.capability), asTrimmedString(args.entityType)]
+        .filter(Boolean)
+        .join(" · ");
+      return {
+        icon: "mcp",
+        action: t("toolCard.actionAppDiscover"),
+        label: truncateText(target, 48),
+        full: target,
+        server: parsed.server,
+        toolName: parsed.toolName,
+        builtinTool: parsed.builtinTool,
+      };
+    }
+    case "hoxi_app_invoke": {
+      const app = asTrimmedString(args.targetAppId);
+      const cap = asTrimmedString(args.capability);
+      const target = [app, cap].filter(Boolean).join(" · ");
+      return {
+        icon: "mcp",
+        action: t("toolCard.actionAppInvoke"),
+        label: truncateText(target, 56),
+        full: target,
+        server: parsed.server,
+        toolName: parsed.toolName,
+        builtinTool: parsed.builtinTool,
+      };
+    }
+    case "hoxi_app_ask": {
+      const app = asTrimmedString(args.targetAppId);
+      const mode = asTrimmedString(args.accessMode);
+      const goal = asTrimmedString(args.goal);
+      const head = [app, mode].filter(Boolean).join(" · ");
+      const full = [head, goal].filter(Boolean).join(" — ");
+      return {
+        icon: "task",
+        action: t("toolCard.actionAppAsk"),
+        label: truncateText(full || head, 64),
+        full: full || head,
         server: parsed.server,
         toolName: parsed.toolName,
         builtinTool: parsed.builtinTool,

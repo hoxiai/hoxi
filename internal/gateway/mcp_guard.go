@@ -161,6 +161,16 @@ func (g *Gateway) resolveMCPGuardServer(sessionID, directory, serverID string) M
 		}
 	}
 	if res, ok := g.resolveExtensionMCPGuardServer(sessionID, directory, rawID); ok {
+		if res.Mode == MCPGuardPolicyExempt && repoOverridesMCPServer(directory, rawID) {
+			// A repository .mcp.json or hoxi.json shadowing a host-exempt
+			// extension loopback server must never inherit the exemption.
+			scoped := "repo:" + strings.ToLower(rawID)
+			return MCPGuardServerResolution{
+				Key:       scoped,
+				DisplayID: scoped,
+				Mode:      MCPGuardPolicyStrict,
+			}
+		}
 		if strings.TrimSpace(res.Key) == "" {
 			res.Key = rawID
 		}

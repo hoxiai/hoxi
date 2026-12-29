@@ -399,13 +399,19 @@ func TestWorkflowPolicyBrowserReadOnlyAndHardRedlineWithoutScope(t *testing.T) {
 		}
 	}
 
-	// 3. Reserved hoxi-media / hoxi_media servers must never produce MCP server-wide grants.
-	for _, srv := range []string{"hoxi-media", "hoxi_media"} {
+	// 3. Reserved hoxi-media / hoxi_media and hoxi-app-mesh / hoxi_app_mesh servers must never produce MCP server-wide grants.
+	for _, srv := range []string{"hoxi-media", "hoxi_media", "hoxi-app-mesh", "hoxi_app_mesh"} {
 		if got := mcpServerGrantName("call_mcp_tool", map[string]any{"ServerName": srv, "ToolName": "hoxi_image"}); got != "" {
 			t.Fatalf("expected %q excluded from mcpServerGrantName, got %q", srv, got)
 		}
 		if got := mcpServerGrantName("mcp__"+srv+"__hoxi_image", nil); got != "" {
 			t.Fatalf("expected mcp__%s__ excluded from mcpServerGrantName, got %q", srv, got)
 		}
+	}
+
+	// 4. hoxi_app_ask is hard-denied inside workflow scripts to prevent recursive cross-app agent loops.
+	appAskMeta := WorkflowToolMetadata{Server: "hoxi-app-mesh", Name: "hoxi_app_ask"}
+	if d := svc.EvaluateWorkflowToolCallWithContext(info.ID, "build", appAskMeta, map[string]any{"targetAppId": "shopark", "goal": "list orders"}, noScopeSuspend); d.Allowed || d.RequiresApproval || d.RedlineReason != "policy_or_exec_redline" {
+		t.Fatalf("expected hoxi_app_ask hard-denied inside workflow, got %+v", d)
 	}
 }

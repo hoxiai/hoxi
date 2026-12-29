@@ -230,6 +230,9 @@ export function formatToolDisplayName(tool: string, part?: ToolPart): string {
     if (name.endsWith("__hoxi_computer")) return t("toolCard.actionComputer");
     if (name.endsWith("__hoxi_ask_question")) return t("toolCard.actionQuestion");
     if (name.endsWith("__hoxi_run_workflow")) return t("toolCard.actionWorkflow");
+    if (name.endsWith("__hoxi_apps_discover")) return t("toolCard.actionAppDiscover");
+    if (name.endsWith("__hoxi_app_invoke")) return t("toolCard.actionAppInvoke");
+    if (name.endsWith("__hoxi_app_ask")) return t("toolCard.actionAppAsk");
     return t("toolCard.actionMcp");
   }
   if (isQuestionTool(name)) return t("toolCard.actionQuestion");

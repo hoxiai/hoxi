@@ -512,7 +512,8 @@ func (s *Service) EvaluateWorkflowToolCallWithContext(
 func isWorkflowNeverExecTool(lowerName string) bool {
 	switch lowerName {
 	case "run_command", "bash", "shell", "exec", "terminal", "computer", "hoxi_computer",
-		"hoxi_schedule", "autonomy_lease", "autonomy_kill_switch", "approval_policy":
+		"hoxi_schedule", "autonomy_lease", "autonomy_kill_switch", "approval_policy",
+		"hoxi_app_ask":
 		return true
 	}
 	return false

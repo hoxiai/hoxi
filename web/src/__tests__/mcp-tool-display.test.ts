@@ -266,5 +266,40 @@ describe("MCP tool display", () => {
     assertEqual(kiloToolIconName(questionCall.tool, questionCall), "bubble-5");
     assertEqual(formatToolDisplayName(questionCall.tool, questionCall), zh.actionQuestion);
     assertEqual(extractDescription(questionCall), "Store currency");
+
+    const appDiscoverCall = mkTool("call_mcp_tool", {
+      input: {
+        ServerName: "hoxi-app-mesh",
+        ToolName: "hoxi_apps_discover",
+        Arguments: { appId: "shopark", capability: "commerce." },
+      },
+    });
+    assertEqual(formatToolDisplayName(appDiscoverCall.tool, appDiscoverCall), zh.actionAppDiscover);
+    assertEqual(extractDescription(appDiscoverCall), "shopark · commerce.");
+
+    const appInvokeCall = mkTool("mcp__hoxi-app-mesh__hoxi_app_invoke", {
+      input: {
+        targetAppId: "shopark",
+        capability: "commerce.product.import",
+        accountRef: "acct_0123456789abcdef",
+      },
+    });
+    assertEqual(formatToolDisplayName(appInvokeCall.tool, appInvokeCall), zh.actionAppInvoke);
+    assertEqual(extractDescription(appInvokeCall), "shopark · commerce.product.import");
+
+    const appAskCall = mkTool("call_mcp_tool", {
+      input: {
+        ServerName: "hoxi-app-mesh",
+        ToolName: "hoxi_app_ask",
+        Arguments: {
+          targetAppId: "shopark",
+          accessMode: "read",
+          goal: "Summarize yesterday unshipped orders",
+        },
+      },
+    });
+    assertEqual(kiloToolIconName(appAskCall.tool, appAskCall), "task");
+    assertEqual(formatToolDisplayName(appAskCall.tool, appAskCall), zh.actionAppAsk);
+    assertEqual(extractDescription(appAskCall), "shopark · read — Summarize yesterday unshipped orders");
   });
 });

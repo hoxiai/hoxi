@@ -23,7 +23,8 @@ func mcpServerGrantName(tool string, args map[string]interface{}) string {
 		return srv == "" || srv == "hoxi-browser" || srv == "hoxi_browser" ||
 			srv == "hoxi-computer" || srv == "hoxi_computer" ||
 			srv == "hoxi-workflow" || srv == "hoxi_workflow" ||
-			srv == "hoxi-media" || srv == "hoxi_media" || srv == "hoxi"
+			srv == "hoxi-media" || srv == "hoxi_media" ||
+			srv == "hoxi-app-mesh" || srv == "hoxi_app_mesh" || srv == "hoxi"
 	}
 	switch lower {
 	case "mcp_call_tool", "mcp_list_tools":
