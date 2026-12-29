@@ -101,7 +101,6 @@ func (s *Service) ExecuteBatch(
 	grant.InFlight = true
 	grant.InFlightAction = "batch"
 	grant.YieldingToUser = false
-	clear(grant.observations)
 	target := grant.App
 	be := s.backendForGrant(grant)
 	isolated := grant.VirtualDesktop
@@ -185,6 +184,9 @@ func (s *Service) ExecuteBatch(
 		}
 		actual, ok := snapshotWindow(latest, windowID)
 		if !ok || actual.Bounds.Width != obs.window.Bounds.Width || actual.Bounds.Height != obs.window.Bounds.Height {
+			if receipt.CompletedSteps == 0 {
+				s.dropObservationForEpoch(scope, epoch, observationID)
+			}
 			stepErr = errors.New("window_resized_or_closed")
 			receipt.FailedStep = idx + 1
 			receipt.FailedError = stepErr.Error()
@@ -194,6 +196,9 @@ func (s *Service) ExecuteBatch(
 		if step.ElementID > 0 {
 			element, err = revalidateElement(&step, obs, actual, latest.Elements)
 			if err != nil {
+				if receipt.CompletedSteps == 0 && err.Error() == "element_changed_requires_observation" {
+					s.dropObservationForEpoch(scope, epoch, observationID)
+				}
 				stepErr = err
 				receipt.FailedStep = idx + 1
 				receipt.FailedError = err.Error()
@@ -226,7 +231,10 @@ func (s *Service) ExecuteBatch(
 		}
 
 		uncertain := false
-		markUncertain := func() { uncertain = true }
+		markUncertain := func() {
+			uncertain = true
+			s.clearObservationsForEpoch(scope, epoch)
+		}
 		tier, _, dErr := s.dispatchAction(op, scope, epoch, be, isolated, target, actual, step, element, mode, yieldToUser, markUncertain)
 		if dErr != nil {
 			if errors.Is(dErr, errBackgroundRequiresForeground) || errors.Is(dErr, errBackgroundActionUnsupported) {
@@ -250,6 +258,7 @@ func (s *Service) ExecuteBatch(
 		lastDispatchAt = s.now()
 		s.mu.Lock()
 		if epoch.matches(s.grants[scope]) {
+			clear(grant.observations)
 			grant.BlockedAction = ""
 			grant.LastAction = step.Action
 			grant.LastActionAt = lastDispatchAt.UnixMilli()
@@ -282,7 +291,7 @@ func (s *Service) ExecuteBatch(
 
 	if err := sleepContext(op, s.postInputDelay); err != nil {
 		receipt.ObservationError = err.Error()
-	} else if snapshot, err := s.observeLockedWithOptions(op, scope, windowID, opts, &epoch, nil, lastDispatchAt); err != nil {
+	} else if snapshot, err := s.observePostAction(op, scope, windowID, opts, &epoch, lastDispatchAt); err != nil {
 		receipt.ObservationError = err.Error()
 	} else {
 		receipt.ObservationStatus = "observed"

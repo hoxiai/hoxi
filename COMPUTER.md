@@ -36,7 +36,7 @@ Hoxi 的电脑控制在 macOS、Windows 和 Linux 上提供同一套会话授权
 | --- | --- |
 | `status`、`apps` | 当前会话授权状态、运行中应用的名称与可执行文件身份（macOS 已授辅助功能权限时同时附带非受保护应用的 Dock 未读角标 `badge`，可零截图轮询未读变化） |
 | `state`、`screenshot` | 授权应用的窗口列表及**选定窗口**的界面元素（优先保留可见交互控件，含 `windowBounds`、`depth` 及可选 `focused`/`disabled`/`checked`/`selected`/`expanded`/`source` 标记）；`screenshot` 附带单窗口 JPEG，Agent 调用默认叠加 Set-of-Mark `elementID` 编号徽章（`annotate: false` 关闭）、AX 稀疏时自动融合系统本地 OCR 文本框（`role: "OCRText"`，`ocr: true/false` 可显式开关），并支持 `region` 局部高清裁切放大 |
-| `wait` | 固定等待或按条件等待（`seconds: 1..60`，默认 5 秒），支持 `element_present`/`element_absent`（`match: "exact"\|"contains"`）、`text_present`/`text_absent`、`window_changed`、`ui_stable` 与 **`badge_changed`**（macOS 只读监测已授权应用的 Dock 未读角标变化，无需 `windowID`、零截图零切焦点），不发送输入、不需要输入审批；可用 `screenshot: true` 获取最终截图 |
+| `wait` | 固定等待或按条件等待（`seconds: 1..60`，默认 5 秒），支持 `element_present`/`element_absent`（`match: "exact"\|"contains"`）、`text_present`/`text_absent`（AX 稀疏窗口自动启用本地 OCR 校验且不把原始截图回传给未请求截图的调用方）、`window_changed`、`ui_stable` 与 **`badge_changed`**（macOS 只读监测 Dock 未读角标变化，传入 `app` 时无需窗口控制授权、零截图零切焦点，仍拒绝受保护应用），不发送输入、不需要输入审批；可用 `screenshot: true` 获取最终截图 |
 | `locate` | 只读 BYOK 视觉定位：使用用户在「电脑控制」面板显式配置的视觉定位副模型（如 `UI-TARS`/`Qwen-VL`/`Gemini`/`Claude`/`GPT`，支持两阶段 2x 高清裁切精定位），根据自然语言 `target` 描述定位无 AX/OCR 的图标或画布目标并返回窗口坐标与 `observationID`；发送前自动涂黑密码区，绝不静默回退其他提供商 |
 | `menu` | 不传 `menuPath` 时只读枚举应用顶栏菜单树（macOS `AXMenuBar`）；传 `menuPath`（如 `["File", "Save"]`）时走语义后台触发菜单项（受常规输入审批约束） |
 | `batch` | 推测式多步动作批执行（`steps`: 1..8 步共享同一 `observationID`/`windowID` 与单次审批），每步前实时重验控件并支持 UI 偏移即时熔断，结束后统一返回现场观测与增量 Diff |
@@ -45,7 +45,7 @@ Hoxi 的电脑控制在 macOS、Windows 和 Linux 上提供同一套会话授权
 
 `observationID` 只绑定该次读取所选的 `windowID`。同一应用的其他窗口（含浮层/弹窗）虽出现在 `windows` 列表里，也须单独读取后才能输入。用 `elementID` 操作时，输入前会重新核对该窗口里的控件，包括可取得的原生标识、角色、文本和相对位置（允许 3px 级微抖动，超过则拒绝）；OCR 文本目标点击前同样校验不与任何密码框重叠。按 `elementID` 输入文字时，还会在清空、输入和随后的按键前核对该控件仍获得焦点；无法确认就中止剩余动作。手动坐标支持显式指定 `coordinateSpace: "image"`（按回传截图含局部裁切图的像素自动换算）或 `"normalized"`（0..1000 归一化空间），默认 `"window"`（原始窗口逻辑尺寸）。读取结果最多保留 5 分钟；一次输入会清除该授权下的旧观测。历史截图只保留最近几帧供模型参考，且传给模型的元素视图会自动省略冗余每项 `windowID` 与屏幕绝对坐标。
 
-**输入回执不代表业务完成。** `inputStatus: "dispatched"` 表示输入已发出，`dispatchTier` 标明实际投递通道（`"semantic"` / `"background"` / `"foreground"`，降级时附带 `fallbackReason`），`changed`（可选布尔值）对比输入前后可读界面/原图摘要，`diff` 提供结构化界面变化摘要（`windowChanged` / `focusChanged` / `added` / `removed` / `valueChanged` / `stateChanged`）。`observationStatus: "observed"` 带新观测与可选截图；`"unavailable"` 表示读回失败，返回原因，不返回新观测。输入过程中出错时可能已发出部分事件（`inputStatus: "uncertain"`）；应先检查界面，不要盲目重试。
+**输入回执不代表业务完成。** `inputStatus: "dispatched"` 表示输入已发出，`dispatchTier` 标明实际投递通道（`"semantic"` / `"background"` / `"foreground"`，降级时附带 `fallbackReason`），`changed`（可选布尔值）对比输入前后可读界面/原图摘要，`diff` 提供结构化界面变化摘要（`windowChanged` / `focusChanged` / `added` / `removed` / `valueChanged` / `stateChanged`）。`observationStatus: "observed"` 带新观测与可选截图（若操作关闭了临时浮窗/搜索弹框，会自动回落观测目标应用顶层可见窗口并标出 `windowChanged: true`）；`"unavailable"` 表示读回失败，返回原因，不返回新观测。前置于系统输入的避让/模式拒绝（如 `user_active_foreground_deferred`、`background_mode_requires_foreground`）保留原 `observationID`，停手后可直接复用重试；输入过程中出错时可能已发出部分事件（`inputStatus: "uncertain"`）；应先检查界面，不要盲目重试。
 
 **需要验证结果时用条件等待。** `wait` 传 `windowID` 与 `condition: { kind: "element_present" | "element_absent" | "text_present" | "text_absent" | "window_changed" | "ui_stable", name?, role?, match?: "exact" | "contains" }`；条件轮询前 2 秒采用 150ms 快轮询、之后回落至 350ms。`conditionStatus: "matched"` 返回匹配时的观测；`"timed_out"` 不返回可用于输入的新观测，也不代表应用操作失败。元素采样不完整时不确认消失。这些条件只证明可观测的界面状态。
 

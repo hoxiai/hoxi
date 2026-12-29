@@ -173,6 +173,35 @@ func TestComputerBadgesSnapshotWatchAndPasteRoutes(t *testing.T) {
 		t.Fatalf("SSE stream incomplete: sawSnapshot=%v sawBadgeEvent=%v", sawSnapshot, sawBadgeEvent)
 	}
 
+	// 3b. Grant-free read-only badge_changed wait via POST /api/hoxi/computer/action with explicit app.
+	doAgentAction := func(body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/api/hoxi/computer/action?sessionID="+sid+"&directory="+rootDir, strings.NewReader(body))
+		r.Host = "127.0.0.1:5400"
+		r.Header.Set("X-Hoxi-Agent", "true")
+		r.Header.Set("Authorization", "Bearer test-computer-agent-token")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, r)
+		return rec
+	}
+	// Blocked app must still fail closed with 403.
+	if rec := doAgentAction(`{"action":"wait","app":"Terminal","seconds":1,"condition":{"kind":"badge_changed"}}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for grant-free badge_changed wait on blocked Terminal, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	// Screenshot=true without grant must fail closed with 409 (no screenshot without grant).
+	if rec := doAgentAction(`{"action":"wait","app":"com.tencent.xinWeChat","seconds":1,"screenshot":true,"condition":{"kind":"badge_changed"}}`); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for ungranted badge_changed wait with screenshot=true, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	// Zero-screenshot badge_changed wait with explicit app succeeds without any grant.
+	go func() {
+		time.Sleep(120 * time.Millisecond)
+		be.setBadge(801, "6")
+	}()
+	if rec := doAgentAction(`{"action":"wait","app":"com.tencent.xinWeChat","seconds":3,"condition":{"kind":"badge_changed"}}`); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for grant-free badge_changed wait, got %d body=%s", rec.Code, rec.Body.String())
+	} else if !strings.Contains(rec.Body.String(), `"conditionStatus":"matched"`) || !strings.Contains(rec.Body.String(), `"badge":"6"`) {
+		t.Fatalf("unexpected grant-free badge_changed wait body: %s", rec.Body.String())
+	}
+
 	// 4. Authorize WeChat and verify action='wait' badge_changed + action='type' imagePath via gateway.
 	scope := computer.Scope{SessionID: sid, Directory: rootDir}
 	if _, err := compSvc.Authorize(context.Background(), scope, wechat.ID); err != nil {

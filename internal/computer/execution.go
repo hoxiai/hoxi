@@ -37,9 +37,9 @@ const (
 )
 
 const (
-	defaultUserIdleThreshold    = 1500 * time.Millisecond
-	defaultUserYieldTimeout     = 8 * time.Second
-	defaultUserIdlePollInterval = 150 * time.Millisecond
+	defaultUserIdleThreshold    = 750 * time.Millisecond
+	defaultUserYieldTimeout     = 6 * time.Second
+	defaultUserIdlePollInterval = 120 * time.Millisecond
 	syntheticInputSlack         = 250 * time.Millisecond
 )
 
@@ -234,7 +234,6 @@ func (s *Service) execute(ctx context.Context, scope Scope, a Action, opts Obser
 	grant.InFlight = true
 	grant.InFlightAction = a.Action
 	grant.YieldingToUser = false
-	clear(grant.observations)
 	target := grant.App
 	be := s.backendForGrant(grant)
 	isolated := grant.VirtualDesktop
@@ -263,6 +262,7 @@ func (s *Service) execute(ctx context.Context, scope Scope, a Action, opts Obser
 	}
 	actual, ok := snapshotWindow(latest, a.WindowID)
 	if !ok || actual.Bounds.Width != window.Bounds.Width || actual.Bounds.Height != window.Bounds.Height {
+		s.dropObservationForEpoch(scope, epoch, a.ObservationID)
 		return errors.New("window_resized_or_closed")
 	}
 	var element Element
@@ -272,6 +272,9 @@ func (s *Service) execute(ctx context.Context, scope Scope, a Action, opts Obser
 	if a.ElementID > 0 {
 		element, err = revalidateElement(&a, observation, actual, latest.Elements)
 		if err != nil {
+			if err.Error() == "element_changed_requires_observation" {
+				s.dropObservationForEpoch(scope, epoch, a.ObservationID)
+			}
 			return err
 		}
 	} else if !a.PointProvided && strings.TrimSpace(a.Target) != "" {
@@ -306,6 +309,7 @@ func (s *Service) execute(ctx context.Context, scope Scope, a Action, opts Obser
 		return err
 	}
 	markUncertain := func() {
+		s.clearObservationsForEpoch(scope, epoch)
 		if receipt != nil {
 			receipt.InputStatus = "uncertain"
 			receipt.ObservationStatus = "not_attempted"
@@ -326,6 +330,7 @@ func (s *Service) execute(ctx context.Context, scope Scope, a Action, opts Obser
 	dispatchDoneAt := s.now()
 	s.mu.Lock()
 	if epoch.matches(s.grants[scope]) {
+		clear(grant.observations)
 		grant.BlockedAction = ""
 		grant.LastAction = a.Action
 		grant.LastActionAt = dispatchDoneAt.UnixMilli()
@@ -342,7 +347,7 @@ func (s *Service) execute(ctx context.Context, scope Scope, a Action, opts Obser
 		receipt.ObservationStatus = "unavailable"
 		if err := sleepContext(op, s.postInputDelay); err != nil {
 			receipt.ObservationError = err.Error()
-		} else if snapshot, err := s.observeLockedWithOptions(op, scope, a.WindowID, opts, &epoch, nil, dispatchDoneAt); err != nil {
+		} else if snapshot, err := s.observePostAction(op, scope, a.WindowID, opts, &epoch, dispatchDoneAt); err != nil {
 			receipt.ObservationError = err.Error()
 		} else {
 			receipt.ObservationStatus = "observed"

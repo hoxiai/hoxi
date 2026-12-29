@@ -10,6 +10,7 @@ import (
 const (
 	conditionFastPollInterval = 150 * time.Millisecond
 	conditionSlowPollInterval = 350 * time.Millisecond
+	conditionOCRPollInterval  = 500 * time.Millisecond
 	conditionFastPollWindow   = 2 * time.Second
 )
 
@@ -120,6 +121,83 @@ func (s *Service) Wait(ctx context.Context, scope Scope, window string, duration
 	return s.WaitWithOptions(ctx, scope, window, duration, ObserveOptions{Image: image}, condition)
 }
 
+func waitBadgeLoop(
+	ctx context.Context,
+	bb BadgeBackend,
+	targetApp App,
+	duration time.Duration,
+	badgeStep time.Duration,
+	condition *WaitCondition,
+) (status, initial, latest string, err error) {
+	poll, done := context.WithTimeout(ctx, duration)
+	defer done()
+	initial = sanitizeAppBadge(bb.AppBadge(poll, targetApp))
+	latest = initial
+	firstCheck := strings.TrimSpace(condition.Name) != ""
+	for poll.Err() == nil {
+		var cur string
+		if firstCheck {
+			cur = initial
+			firstCheck = false
+		} else {
+			if sleepContext(poll, badgeStep) != nil {
+				break
+			}
+			cur = sanitizeAppBadge(bb.AppBadge(poll, targetApp))
+			if poll.Err() != nil {
+				break
+			}
+		}
+		latest = cur
+		if condition.matchesBadge(initial, cur) {
+			return "matched", initial, cur, nil
+		}
+	}
+	if cause := context.Cause(ctx); cause != nil {
+		return "", initial, latest, cause
+	}
+	return "timed_out", initial, latest, nil
+}
+
+// WaitBadgeForApp monitors a resolved non-blocked app's read-only OS unread
+// badge (e.g. macOS Dock AXStatusLabel) without taking screenshots, changing
+// focus, or requiring a window-control grant.
+func (s *Service) WaitBadgeForApp(ctx context.Context, app App, duration time.Duration, condition *WaitCondition) (WaitResult, error) {
+	if duration <= 0 || duration > MaxWaitDuration {
+		return WaitResult{}, errors.New("invalid_wait_seconds")
+	}
+	if condition == nil || condition.Kind != "badge_changed" {
+		return WaitResult{}, errors.New("invalid_wait_condition")
+	}
+	if err := condition.Validate(""); err != nil {
+		return WaitResult{}, err
+	}
+	if BlockedApp(app) {
+		return WaitResult{}, errors.New("badge_monitoring_unsupported")
+	}
+	bb, ok := s.backend.(BadgeBackend)
+	if !ok {
+		return WaitResult{}, errors.New("badge_monitoring_unsupported")
+	}
+	s.mu.Lock()
+	badgeStep := s.badgePollInterval
+	s.mu.Unlock()
+	if badgeStep <= 0 {
+		badgeStep = defaultBadgePollInterval
+	}
+	started := time.Now()
+	status, initial, latest, err := waitBadgeLoop(ctx, bb, app, duration, badgeStep, condition)
+	if err != nil {
+		return WaitResult{}, err
+	}
+	return WaitResult{
+		WaitedMs:        max(int64(1), time.Since(started).Milliseconds()),
+		ConditionStatus: status,
+		Badge:           latest,
+		PreviousBadge:   initial,
+	}, nil
+}
+
 func (s *Service) WaitWithOptions(ctx context.Context, scope Scope, window string, duration time.Duration, opts ObserveOptions, condition *WaitCondition) (WaitResult, error) {
 	if duration <= 0 || duration > MaxWaitDuration {
 		return WaitResult{}, errors.New("invalid_wait_seconds")
@@ -167,40 +245,9 @@ func (s *Service) WaitWithOptions(ctx context.Context, scope Scope, window strin
 		if badgeStep <= 0 {
 			badgeStep = defaultBadgePollInterval
 		}
-		poll, done := context.WithTimeout(op, duration)
-		defer done()
-		initial := sanitizeAppBadge(bb.AppBadge(poll, targetApp))
-		latest := initial
-		firstCheck := strings.TrimSpace(condition.Name) != ""
-		for poll.Err() == nil {
-			var cur string
-			if firstCheck {
-				cur = initial
-				firstCheck = false
-			} else {
-				if sleepContext(poll, badgeStep) != nil {
-					break
-				}
-				cur = sanitizeAppBadge(bb.AppBadge(poll, targetApp))
-				if poll.Err() != nil {
-					break
-				}
-			}
-			latest = cur
-			if condition.matchesBadge(initial, cur) {
-				out := result(nil, "matched")
-				out.Badge = cur
-				out.PreviousBadge = initial
-				if opts.Image {
-					if snap, sErr := s.observeWithOptions(op, scope, window, opts, &epoch, nil); sErr == nil {
-						out.Snapshot = &snap
-					}
-				}
-				return out, nil
-			}
-		}
-		if cause := context.Cause(op); cause != nil {
-			return WaitResult{}, cause
+		status, initial, latest, err := waitBadgeLoop(op, bb, targetApp, duration, badgeStep, condition)
+		if err != nil {
+			return WaitResult{}, err
 		}
 		s.mu.Lock()
 		active := epoch.matches(s.grants[scope])
@@ -208,9 +255,14 @@ func (s *Service) WaitWithOptions(ctx context.Context, scope Scope, window strin
 		if !active {
 			return WaitResult{}, errors.New("app_permission_changed")
 		}
-		out := result(nil, "timed_out")
+		out := result(nil, status)
 		out.Badge = latest
 		out.PreviousBadge = initial
+		if status == "matched" && opts.Image {
+			if snap, sErr := s.observeWithOptions(op, scope, window, opts, &epoch, nil); sErr == nil {
+				out.Snapshot = &snap
+			}
+		}
 		return out, nil
 	}
 	if condition == nil {
@@ -229,6 +281,9 @@ func (s *Service) WaitWithOptions(ctx context.Context, scope Scope, window strin
 
 	poll, done := context.WithTimeout(op, duration)
 	defer done()
+	_, hasOCR := be.(OCRBackend)
+	isTextCond := condition.Kind == "text_present" || condition.Kind == "text_absent"
+	ocrPolling := false
 	var prevFP string
 	stableHits := 0
 	match := func(snap Snapshot) bool {
@@ -240,6 +295,9 @@ func (s *Service) WaitWithOptions(ctx context.Context, scope Scope, window strin
 			}
 			prevFP = fp
 			stableHits = 0
+			return false
+		}
+		if condition.Kind == "text_absent" && hasOCR && !ocrPolling && shouldAutoRunOCR(snap.Elements) {
 			return false
 		}
 		return condition.matches(window, snap)
@@ -255,6 +313,16 @@ func (s *Service) WaitWithOptions(ctx context.Context, scope Scope, window strin
 			record = func(Snapshot) bool { return false }
 		}
 		snap, err := s.observeWithOptions(poll, scope, inspectWindow, pollOpts, &epoch, record)
+		if err == nil && isTextCond && hasOCR && !ocrPolling && shouldAutoRunOCR(snap.Elements) && snap.ObservationID == "" {
+			ocrPolling = true
+			ocrTrue := true
+			pollOpts = ObserveOptions{Image: true, Annotate: false, OCR: &ocrTrue}
+			ocrRecord := match
+			if opts.Image {
+				ocrRecord = func(Snapshot) bool { return false }
+			}
+			snap, err = s.observeWithOptions(poll, scope, inspectWindow, pollOpts, &epoch, ocrRecord)
+		}
 		if err == nil && opts.Image && match(snap) {
 			// For ui_stable, accept the final screenshot snapshot unconditionally
 			// after stability was reached.
@@ -273,9 +341,16 @@ func (s *Service) WaitWithOptions(ctx context.Context, scope Scope, window strin
 				return WaitResult{}, err
 			}
 		} else if snap.ObservationID != "" {
+			if !opts.Image {
+				snap.Image = ""
+			}
 			return result(&snap, "matched"), nil
 		}
-		if sleepContext(poll, conditionPollStep(time.Since(started))) != nil {
+		step := conditionPollStep(time.Since(started))
+		if ocrPolling && step < conditionOCRPollInterval {
+			step = conditionOCRPollInterval
+		}
+		if sleepContext(poll, step) != nil {
 			break
 		}
 	}

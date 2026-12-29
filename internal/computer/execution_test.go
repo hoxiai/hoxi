@@ -398,3 +398,137 @@ func TestActiveGrantsAndExecutionModeValidation(t *testing.T) {
 		t.Fatalf("expected empty ActiveGrants after revoke, got %+v", s.ActiveGrants())
 	}
 }
+
+type popupClosingBackend struct {
+	*fakeDesktop
+	mu          sync.Mutex
+	popupClosed bool
+}
+
+func (p *popupClosingBackend) Inspect(_ context.Context, app App, windowID string, wantImage bool) (Snapshot, error) {
+	p.mu.Lock()
+	closed := p.popupClosed
+	p.mu.Unlock()
+	mainWin := Window{ID: "main", Title: "可乐", Bounds: Rect{X: 0, Y: 0, Width: 900, Height: 680}}
+	popupWin := Window{ID: "popup", Title: "WeChat", Bounds: Rect{X: 80, Y: 60, Width: 320, Height: 420}}
+	if closed {
+		if windowID == "popup" {
+			return Snapshot{}, errNoVisibleTargetWindow
+		}
+		return Snapshot{
+			App:              app,
+			Windows:          []Window{mainWin},
+			WindowID:         "main",
+			Elements:         []Element{{ID: 1, WindowID: "main", Role: "AXTextArea", Name: "输入消息", Bounds: Rect{X: 300, Y: 580, Width: 500, Height: 80}}},
+			ElementsComplete: true,
+		}, nil
+	}
+	if windowID == "popup" {
+		return Snapshot{
+			App:              app,
+			Windows:          []Window{popupWin, mainWin},
+			WindowID:         "popup",
+			Elements:         []Element{{ID: 1, WindowID: "popup", Role: "AXButton", Name: "可乐", Bounds: Rect{X: 100, Y: 120, Width: 260, Height: 44}}},
+			ElementsComplete: true,
+		}, nil
+	}
+	return Snapshot{
+		App:              app,
+		Windows:          []Window{mainWin, popupWin},
+		WindowID:         "main",
+		Elements:         []Element{{ID: 1, WindowID: "main", Role: "AXTextArea", Name: "搜索", Bounds: Rect{X: 40, Y: 40, Width: 200, Height: 30}}},
+		ElementsComplete: true,
+	}, nil
+}
+
+func (p *popupClosingBackend) Input(_ context.Context, _ App, w Window, _ Action) error {
+	p.mu.Lock()
+	if w.ID == "popup" {
+		p.popupClosed = true
+	}
+	p.mu.Unlock()
+	return nil
+}
+
+func TestDeferredForegroundPreservesObservationIDForRetry(t *testing.T) {
+	s, d, scope := tieredFixture(t)
+	snap, err := s.Observe(context.Background(), scope, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Make foreground input defer due to active human input.
+	d.idleFn = func() time.Duration { return 5 * time.Millisecond }
+	if _, err := s.ExecuteAndObserve(context.Background(), scope, Action{
+		Action:        "click",
+		ObservationID: snap.ObservationID,
+		WindowID:      "one",
+		X:             15,
+		Y:             25,
+	}, false, false); !errors.Is(err, ErrUserActiveDeferred) {
+		t.Fatalf("expected ErrUserActiveDeferred, got %v", err)
+	}
+	// Human becomes idle; retrying with the EXACT SAME observationID must succeed without re-observing.
+	d.idleFn = func() time.Duration { return 2 * time.Second }
+	receipt, err := s.ExecuteAndObserve(context.Background(), scope, Action{
+		Action:        "click",
+		ObservationID: snap.ObservationID,
+		WindowID:      "one",
+		X:             15,
+		Y:             25,
+	}, false, false)
+	if err != nil || receipt.InputStatus != "dispatched" {
+		t.Fatalf("expected retry with preserved observationID to succeed: receipt=%+v err=%v", receipt, err)
+	}
+
+	// Same guarantee for ExecuteBatch.
+	snap2 := receipt.Snapshot
+	s.mu.Lock()
+	s.lastSyntheticForegroundAt = time.Now().Add(-5 * time.Second)
+	s.mu.Unlock()
+	d.idleFn = func() time.Duration { return 5 * time.Millisecond }
+	if _, err := s.ExecuteBatch(context.Background(), scope, snap2.ObservationID, "one", []Action{
+		{Action: "click", X: 15, Y: 25},
+	}, ObserveOptions{}, false); !errors.Is(err, ErrUserActiveDeferred) {
+		t.Fatalf("expected batch ErrUserActiveDeferred, got %v", err)
+	}
+	d.idleFn = func() time.Duration { return 2 * time.Second }
+	batchReceipt, err := s.ExecuteBatch(context.Background(), scope, snap2.ObservationID, "one", []Action{
+		{Action: "click", X: 15, Y: 25},
+	}, ObserveOptions{}, false)
+	if err != nil || batchReceipt.InputStatus != "dispatched" {
+		t.Fatalf("expected batch retry with preserved observationID to succeed: receipt=%+v err=%v", batchReceipt, err)
+	}
+}
+
+func TestPostActionObservationFallsBackWhenPopupWindowCloses(t *testing.T) {
+	base := &fakeDesktop{app: App{ID: "wx", PID: 4321, Name: "WeChat", BundleID: "com.tencent.xinWeChat", Started: "s1", Path: "/Applications/WeChat.app/Contents/MacOS/WeChat"}}
+	be := &popupClosingBackend{fakeDesktop: base}
+	s := newService(be)
+	scope := Scope{SessionID: "ses_popup_close", Directory: "/repo"}
+	if _, err := s.Authorize(context.Background(), scope, "wx"); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := s.Observe(context.Background(), scope, "popup", false)
+	if err != nil || snap.WindowID != "popup" {
+		t.Fatalf("Observe(popup) failed: snap=%+v err=%v", snap, err)
+	}
+	receipt, err := s.ExecuteAndObserve(context.Background(), scope, Action{
+		Action:        "click",
+		ObservationID: snap.ObservationID,
+		WindowID:      "popup",
+		X:             150,
+		Y:             140,
+	}, false, false)
+	if err != nil {
+		t.Fatalf("ExecuteAndObserve failed: %v", err)
+	}
+	if receipt.InputStatus != "dispatched" || receipt.ObservationStatus != "observed" || receipt.Snapshot == nil {
+		t.Fatalf("expected fallback observation after popup closed, got %+v", receipt)
+	}
+	if receipt.Snapshot.WindowID != "main" {
+		t.Fatalf("expected fallback windowID=main, got %q", receipt.Snapshot.WindowID)
+	}
+	if receipt.Diff == nil || !receipt.Diff.WindowChanged {
+		t.Fatalf("expected Diff.WindowChanged=true on popup->main fallback, got %+v", receipt.Diff)
+	}
+}

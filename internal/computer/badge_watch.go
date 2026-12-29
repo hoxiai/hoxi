@@ -3,6 +3,7 @@ package computer
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -37,14 +38,37 @@ type BadgeChangeEvent struct {
 	ChangedAt     int64  `json:"changedAt"`
 }
 
+func appBundleStem(rawPath string) string {
+	lower := strings.ToLower(strings.TrimSpace(rawPath))
+	if lower == "" {
+		return ""
+	}
+	slash := filepath.ToSlash(lower)
+	if idx := strings.Index(slash, ".app/"); idx >= 0 {
+		slash = slash[:idx]
+	} else {
+		slash = strings.TrimSuffix(slash, ".app")
+	}
+	return filepath.Base(slash)
+}
+
 func matchesBadgeAppFilter(app App, filter string) bool {
 	q := strings.ToLower(strings.TrimSpace(filter))
 	if q == "" {
 		return true
 	}
-	return strings.ToLower(strings.TrimSpace(app.ID)) == q ||
+	if strings.ToLower(strings.TrimSpace(app.ID)) == q ||
 		strings.ToLower(strings.TrimSpace(app.Name)) == q ||
-		strings.ToLower(strings.TrimSpace(app.BundleID)) == q
+		strings.ToLower(strings.TrimSpace(app.BundleID)) == q {
+		return true
+	}
+	if base := strings.ToLower(strings.TrimSpace(filepath.Base(app.Path))); base != "" && base != "." && base == q {
+		return true
+	}
+	if stem := appBundleStem(app.Path); stem != "" && stem != "." && stem == q {
+		return true
+	}
+	return false
 }
 
 // Badges returns the live read-only OS unread badge state for running,

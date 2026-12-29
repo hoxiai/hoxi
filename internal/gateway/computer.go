@@ -504,13 +504,16 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 200, map[string]any{"apps": apps})
 			return
 		}
+		var badgeWaitApp *computer.App
 		if targetQuery := strings.TrimSpace(req.App); targetQuery != "" {
 			target, err := g.computer.ResolveApp(ctx, targetQuery)
 			if err != nil {
 				writeJSONError(w, 403, err.Error())
 				return
 			}
-			if current := g.computer.Current(scope); current == nil || current.App.ID != target.ID {
+			if req.Action == "wait" && req.Condition != nil && req.Condition.Kind == "badge_changed" && !req.Screenshot {
+				badgeWaitApp = target
+			} else if current := g.computer.Current(scope); current == nil || current.App.ID != target.ID {
 				// Switching apps only happens on a read, and only after the
 				// user confirms the exact app in the native dialog.
 				if req.Action != "state" && req.Action != "screenshot" {
@@ -566,6 +569,15 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 				if dur <= 0 {
 					dur = time.Millisecond
 				}
+			}
+			if badgeWaitApp != nil {
+				res, err := g.computer.WaitBadgeForApp(ctx, *badgeWaitApp, dur, req.Condition)
+				if err != nil {
+					writeJSONError(w, 409, err.Error())
+					return
+				}
+				writeJSON(w, 200, res)
+				return
 			}
 			snapshot, err := g.computer.WaitWithOptions(ctx, scope, req.WindowID, dur, makeObserveOpts(req.Screenshot), req.Condition)
 			if err != nil {

@@ -272,3 +272,40 @@ func (s *Service) observeLockedWithOptions(
 	snapshot.ObservationID = token
 	return snapshot, nil
 }
+
+func (s *Service) clearObservationsForEpoch(scope Scope, epoch grantEpoch) {
+	s.mu.Lock()
+	if grant := s.grants[scope]; epoch.matches(grant) {
+		clear(grant.observations)
+	}
+	s.mu.Unlock()
+}
+
+func (s *Service) dropObservationForEpoch(scope Scope, epoch grantEpoch, id string) {
+	if id == "" {
+		return
+	}
+	s.mu.Lock()
+	if grant := s.grants[scope]; epoch.matches(grant) {
+		delete(grant.observations, id)
+	}
+	s.mu.Unlock()
+}
+
+// observePostAction reads the acted window after input and falls back to the
+// app's current top visible window if the acted transient popup/sheet closed
+// as a direct result of the click/key.
+func (s *Service) observePostAction(
+	ctx context.Context,
+	scope Scope,
+	windowID string,
+	opts ObserveOptions,
+	epoch *grantEpoch,
+	freshAfter time.Time,
+) (Snapshot, error) {
+	snap, err := s.observeLockedWithOptions(ctx, scope, windowID, opts, epoch, nil, freshAfter)
+	if err != nil && windowID != "" && errors.Is(err, errNoVisibleTargetWindow) {
+		return s.observeLockedWithOptions(ctx, scope, "", opts, epoch, nil, freshAfter)
+	}
+	return snap, err
+}

@@ -538,33 +538,43 @@ static NSDictionary *input(NSDictionary *payload) {
   if ([w[@"id"] isEqualToString:wanted]) { window = w; break; }
  }
  if (!window) return failure(@"window_closed");
+ NSDictionary *action = payload[@"action"];
+ NSString *op = action[@"action"];
  AXUIElementRef root = AXUIElementCreateApplication(pid);
  AXUIElementSetMessagingTimeout(root, 0.4);
  NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
- [app unhide];
+ id axWindow = selectedAXWindow(root, windows, window);
+ BOOL alreadyFront = frontIs(pid);
+ id preFocusedWin = alreadyFront ? axValue(root, kAXFocusedWindowAttribute) : nil;
+ BOOL alreadyFocused = (axWindow != nil && preFocusedWin != nil && CFEqual((__bridge CFTypeRef)preFocusedWin, (__bridge CFTypeRef)axWindow));
+ if (!alreadyFront) {
+  [app unhide];
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
- [app activateWithOptions:(NSApplicationActivateAllWindows | NSApplicationActivateIgnoringOtherApps)];
+  [app activateWithOptions:NSApplicationActivateIgnoringOtherApps];
 #pragma clang diagnostic pop
- AXUIElementSetAttributeValue(root, kAXFrontmostAttribute, kCFBooleanTrue);
- id axWindow = selectedAXWindow(root, windows, window);
- if (axWindow) {
+  AXUIElementSetAttributeValue(root, kAXFrontmostAttribute, kCFBooleanTrue);
+  for (int i = 0; i < 50 && !frontIs(pid); i++) usleep(10000);
+ }
+ if (!frontIs(pid)) { CFRelease(root); return failure(@"target_app_not_frontmost"); }
+ if (!alreadyFocused) {
+  id postFocusedWin = axValue(root, kAXFocusedWindowAttribute);
+  alreadyFocused = (axWindow != nil && postFocusedWin != nil && CFEqual((__bridge CFTypeRef)postFocusedWin, (__bridge CFTypeRef)axWindow));
+ }
+ if (axWindow && (!alreadyFocused || [op isEqualToString:@"focus"])) {
   AXUIElementSetAttributeValue((__bridge AXUIElementRef)axWindow, kAXMainAttribute, kCFBooleanTrue);
   AXUIElementPerformAction((__bridge AXUIElementRef)axWindow, kAXRaiseAction);
  }
- for (int i = 0; i < 50 && !frontIs(pid); i++) usleep(10000);
- if (!frontIs(pid)) { CFRelease(root); return failure(@"target_app_not_frontmost"); }
  window = nil;
  for (NSDictionary *w in appWindows(pid)) {
   if ([w[@"id"] isEqualToString:wanted]) { window = w; break; }
  }
- NSDictionary *action = payload[@"action"], *bounds = window[@"bounds"], *expected = payload[@"expectedBounds"];
+ NSDictionary *bounds = window[@"bounds"], *expected = payload[@"expectedBounds"];
  if (!window || fabs([bounds[@"width"] doubleValue] - [expected[@"width"] doubleValue]) > 0.5 ||
      fabs([bounds[@"height"] doubleValue] - [expected[@"height"] doubleValue]) > 0.5) {
   CFRelease(root);
   return failure(@"window_resized_or_closed");
  }
- NSString *op = action[@"action"];
  if ([op isEqualToString:@"focus"] || [op isEqualToString:@"type"] || [op isEqualToString:@"key"]) {
   id focusedWindow = axValue(root, kAXFocusedWindowAttribute);
   if (!axWindow || !focusedWindow || !CFEqual((__bridge CFTypeRef)focusedWindow, (__bridge CFTypeRef)axWindow)) {

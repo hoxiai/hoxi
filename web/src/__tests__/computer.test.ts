@@ -211,4 +211,59 @@ describe("desktop computer transport", () => {
       "wait 15s + screenshot"
     );
   });
+
+  it("reads and watches Dock unread badges via /api/hoxi/computer/badges{,/watch}", async () => {
+    const origFetch = globalThis.fetch;
+    const calls: Array<{ url: string; headers: Record<string, string> }> = [];
+    try {
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        calls.push({ url, headers });
+        if (url.includes("/api/hoxi/computer/badges/watch")) {
+          const encoder = new TextEncoder();
+          const stream = new ReadableStream({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  'event: snapshot\ndata: {"badges":[{"appID":"1:1","pid":1,"name":"WeChat","bundleID":"com.tencent.xinWeChat","badge":"2"}]}\n\n' +
+                    'event: badge\ndata: {"appID":"1:1","pid":1,"name":"WeChat","bundleID":"com.tencent.xinWeChat","previousBadge":"2","badge":"3","changedAt":1735470000000}\n\n'
+                )
+              );
+              controller.close();
+            },
+          });
+          return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+        }
+        return Response.json({
+          badges: [{ appID: "1:1", pid: 1, name: "WeChat", bundleID: "com.tencent.xinWeChat", badge: "2" }],
+        });
+      }) as typeof fetch;
+
+      const ac = new AbortController();
+      const snap = await computerAPI.badges(ac.signal, "com.tencent.xinWeChat");
+      assertEqual(snap.badges.length, 1);
+      assertEqual(snap.badges[0]?.badge, "2");
+      assertTrue(calls[0]?.url.includes("/api/hoxi/computer/badges?app=com.tencent.xinWeChat"), "expected app filter query");
+
+      const seenSnapshots: number[] = [];
+      const seenChanges: string[] = [];
+      const controller = new AbortController();
+      await computerAPI.watchBadges(
+        { app: "com.tencent.xinWeChat", intervalMs: 1500 },
+        {
+          onSnapshot: (badges) => seenSnapshots.push(badges.length),
+          onChange: (ev) => seenChanges.push(`${ev.previousBadge}->${ev.badge}`),
+        },
+        controller.signal
+      );
+      assertEqual(seenSnapshots.length, 1);
+      assertEqual(seenSnapshots[0], 1);
+      assertEqual(seenChanges.length, 1);
+      assertEqual(seenChanges[0], "2->3");
+      assertTrue(calls[1]?.url.includes("intervalMs=1500"), "expected intervalMs query");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });
