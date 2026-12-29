@@ -115,6 +115,13 @@ func sessionDeniedToolReason(rec SessionRecord, toolName string, args map[string
 		} else {
 			effectiveArgs = map[string]interface{}{}
 		}
+	} else if computerArgs, matched, valid := unwrapHoxiComputerMCPCall(toolName, args); matched {
+		matchTool = BuiltInComputerMCPToolName
+		if valid {
+			effectiveArgs = computerArgs
+		} else {
+			effectiveArgs = map[string]interface{}{}
+		}
 	}
 	act := strings.ToLower(strings.TrimSpace(firstString(effectiveArgs["action"], effectiveArgs["Action"])))
 	mcpTarget := strings.ToLower(strings.TrimSpace(firstString(args["tool"], args["toolName"], args["ToolName"], args["name"], args["Name"])))
@@ -142,6 +149,10 @@ func sessionDeniedToolReason(rec SessionRecord, toolName string, args map[string
 					if !isReadOnlyBrowserAction(act) {
 						return fmt.Sprintf("interactive browser action %q is disabled for this session", act), true
 					}
+				case "hoxi_computer":
+					if !isReadOnlyComputerAction(act, effectiveArgs) {
+						return fmt.Sprintf("interactive computer action %q is disabled for this session", act), true
+					}
 				case "hoxi_schedule":
 					if !isReadOnlyScheduleAction(act) {
 						return fmt.Sprintf("schedule mutation %q is disabled for this session", act), true
@@ -151,6 +162,16 @@ func sessionDeniedToolReason(rec SessionRecord, toolName string, args map[string
 				}
 			} else if sub != "" && act == sub {
 				return fmt.Sprintf("tool action %q:%q is disabled for this session", toolName, act), true
+			} else if sub != "" && matchedPrefix == "hoxi_browser" && act == "batch" {
+				stepActs, ok := extractSafeBrowserBatchActions(effectiveArgs)
+				if !ok {
+					return fmt.Sprintf("invalid browser batch action is disabled for this session"), true
+				}
+				for _, sa := range stepActs {
+					if sa == sub {
+						return fmt.Sprintf("tool action %q:%q inside batch is disabled for this session", toolName, sa), true
+					}
+				}
 			}
 		}
 		if r == "mcp:publish" && (lowerTool == "mcp_call_tool" || strings.HasPrefix(lowerTool, "mcp__")) {

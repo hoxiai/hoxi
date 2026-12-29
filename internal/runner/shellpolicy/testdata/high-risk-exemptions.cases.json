@@ -282,6 +282,24 @@
     "nonExemptable": true
   },
   {
+    "name": "hoxi_computer MCP prefixed call is non-exemptable",
+    "request": { "permission": "tool", "patterns": ["mcp__hoxi-computer__hoxi_computer"], "metadata": { "tool": "mcp__hoxi-computer__hoxi_computer", "args": "{\"action\":\"click\"}" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "hoxi_computer call_mcp_tool is non-exemptable",
+    "request": { "permission": "tool", "patterns": ["call_mcp_tool"], "metadata": { "tool": "call_mcp_tool", "args": "{\"ServerName\":\"hoxi-computer\",\"ToolName\":\"hoxi_computer\",\"Arguments\":{\"action\":\"click\"}}" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "shell curl to /api/hoxi/computer/mcp is non-exemptable",
+    "request": { "permission": "bash", "patterns": ["curl http://127.0.0.1:5400/api/hoxi/computer/mcp"], "metadata": { "command": "curl http://127.0.0.1:5400/api/hoxi/computer/mcp" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
     "name": "hoxi_schedule mutation is non-exemptable",
     "request": { "permission": "hoxi_schedule", "patterns": ["create"], "metadata": { "tool": "hoxi_schedule", "action": "create" } },
     "categories": [],

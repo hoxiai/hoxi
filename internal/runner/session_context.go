@@ -18,6 +18,7 @@ type sessionHooks struct {
 	bundle      SessionBundleResolver
 	mcp         SessionMCPResolver
 	browserMCP  BrowserMCPProvider
+	computerMCP ComputerMCPProvider
 	workflowMCP WorkflowMCPProvider
 	mediaMCP    MediaMCPProvider
 }

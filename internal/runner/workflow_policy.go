@@ -506,6 +506,7 @@ func (s *Service) hasWorkflowSessionGrant(sessionID string, meta WorkflowToolMet
 	srv := strings.ToLower(strings.TrimSpace(meta.Server))
 	if srv == "" || srv == "hoxi" ||
 		srv == BuiltInBrowserMCPServerName || srv == "hoxi_browser" ||
+		srv == BuiltInComputerMCPServerName || srv == "hoxi_computer" ||
 		srv == BuiltInWorkflowMCPServerName || srv == "hoxi_workflow" ||
 		srv == BuiltInMediaMCPServerName || srv == "hoxi_media" ||
 		strings.ContainsAny(srv, " \t\r\n/\\") {

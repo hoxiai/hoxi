@@ -187,6 +187,26 @@ export function upsertMessageInfo(info: MessageInfo) {
   }
 }
 
+function isComputerToolPart(part: MessagePart): part is Extract<MessagePart, { type: "tool" }> {
+  if (part.type !== "tool") return false;
+  const name = (part.tool || "").trim().toLowerCase();
+  if (
+    name === "hoxi_computer" ||
+    name === "mcp__hoxi-computer__hoxi_computer" ||
+    name === "mcp_hoxi-computer_hoxi_computer" ||
+    name === "hoxi-computer__hoxi_computer"
+  ) {
+    return true;
+  }
+  if (name !== "call_mcp_tool" && name !== "mcp_call_tool") return false;
+  const input = part.state.input;
+  if (!input || typeof input !== "object" || Array.isArray(input)) return false;
+  const rec = input as Record<string, unknown>;
+  const toolName = String(rec.ToolName ?? rec.toolName ?? rec.tool_name ?? rec.tool ?? "").trim().toLowerCase();
+  const serverName = String(rec.ServerName ?? rec.serverName ?? rec.server_name ?? rec.server ?? "").trim().toLowerCase();
+  return toolName === "hoxi_computer" && (serverName === "" || serverName === "hoxi-computer");
+}
+
 export function upsertMessagePart(part: MessagePart) {
   if (!part?.sessionID || isSessionDeleted(part.sessionID)) return;
   if (isAssistantOutputPart(part)) {
@@ -197,7 +217,7 @@ export function upsertMessagePart(part: MessagePart) {
     clearSessionRetrying(part.sessionID);
   }
   recordToolPartUpdate(part);
-  if (part.type === "tool" && part.tool === "hoxi_computer") {
+  if (isComputerToolPart(part)) {
     notifyComputerActivity();
     if (part.state.status === "running" && part.sessionID === workspace.activeSessionID) {
       setWorkspace({ inspectorOpen: true, inspectorTab: "computer" });
@@ -287,7 +307,7 @@ export function applyStreamFrameBatch(batch: StreamFrameBatch) {
       clearSessionRetrying(part.sessionID);
     }
     recordToolPartUpdate(part);
-    if (part.type === "tool" && part.tool === "hoxi_computer") {
+    if (isComputerToolPart(part)) {
       notifyComputerActivity();
       if (
         part.state.status === "running" &&

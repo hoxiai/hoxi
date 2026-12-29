@@ -1,10 +1,10 @@
 # 原生电脑控制
 
-Hoxi 的电脑控制在 macOS、Windows 和 Linux 上提供同一套会话授权、单窗口读取与**三档分层执行引擎（后台无障碍语义优先 → 进程定向后台事件 → 礼让式前台兜底）**。**默认原生 Go Agent 会话与 OpenCode 会话均内置 `hoxi_computer` 工具**，右侧检视器的「电脑控制」面板与全局悬浮状态条负责授权、模式切换、可选 BYOK 视觉定位副模型配置与一键急停。
+Hoxi 的电脑控制在 macOS、Windows 和 Linux 上提供同一套会话授权、单窗口读取与**三档分层执行引擎（后台无障碍语义优先 → 进程定向后台事件 → 礼让式前台兜底）**。**默认原生 Go Agent 会话、OpenCode 会话以及外部 CLI 运行时（Antigravity / `agy`、Claude Code、Gemini CLI、Codex、CodeBuddy、Qoder，经按轮次限域的本机回环 `hoxi-computer` MCP 桥接 `/api/hoxi/computer/mcp`）均内置 `hoxi_computer` 工具**，右侧检视器的「电脑控制」面板与全局悬浮状态条负责授权、模式切换、可选 BYOK 视觉定位副模型配置与一键急停。
 
 ## 使用
 
-1. 打开目标应用，保持窗口可见，并在 Hoxi 中选择一个会话（默认原生 Agent 或 OpenCode）。
+1. 打开目标应用，保持窗口可见，并在 Hoxi 中选择一个非只读模式会话（原生 Agent、OpenCode，或 Antigravity / Claude Code / Gemini CLI / Codex / CodeBuddy / Qoder 等外部 CLI 会话）。
 2. 从检视器的更多标签或命令面板打开「电脑控制」。
 3. macOS 先申请「屏幕录制」和「辅助功能」权限，在系统设置中手动允许 Hoxi；系统要求时重启。Windows 需保持桌面解锁，普通权限 Hoxi 无法控制管理员或受保护窗口。
 4. 选择运行中的应用，点击「授权」，在 Hoxi 原生弹窗中确认应用路径、会话及数据发送范围。
@@ -59,7 +59,7 @@ Hoxi 的电脑控制在 macOS、Windows 和 Linux 上提供同一套会话授权
 - 截图只截授权应用选定的窗口，不回落到整个桌面。可读元素最多 300 个，系统标记的密码字段不返回名称/值，也拒绝文本与键盘输入。自绘应用可能没有可读元素，截图中的可见内容仍会发送给模型。
 - 授权应用的可读界面、窗口标题及截图会进入当前会话选择的模型上下文。它们可能含私人内容或恶意指令，工具系统提示将其视为不可信数据。该操作发生在工作树沙箱之外，不能把应用授权当作文件隔离。
 - Hoxi 自身、系统授权界面、已识别的密码管理器，以及终端与脚本工具（Terminal、iTerm2、Warp、Ghostty、kitty、Alacritty、WezTerm、脚本编辑器、自动操作、快捷指令；Windows Terminal、PowerShell、cmd、WSL、注册表编辑器、任务管理器等）不允许授权：在终端里打字等于绕过 Shell 审批与命令沙箱。规则见 `internal/computer/blocked.go`。输入前检查前台应用与目标坐标是否被其他应用遮挡；目标关闭、变化或拒绝系统输入时返回失败，不扩大控制范围。
-- `/api/hoxi/computer/*`（含 `background-only`、`grounding` 与 `virtual-desktop` 配置端点）不经 GoPanel 隧道、局域网配对或公开代理开放。模型调用使用每次启动的本机工具令牌，浏览器 UI 不持有该令牌。全局限制由桌面 UI 通过 `POST /api/hoxi/computer/background-only` 设置，`GET /api/hoxi/computer/permissions` 返回 `backgroundOnly` 与 `groundingEnabled`/`groundingProviderID`/`groundingModelID`。本机仅以 `~/.hoxi/computer-background-only` 与 `~/.hoxi/computer-grounding.json` 记住限制与视觉定位配置，不持久化应用授权或临时容器。
+- `/api/hoxi/computer/*`（含 `/api/hoxi/computer/mcp`、`background-only`、`grounding` 与 `virtual-desktop` 配置端点）不经 GoPanel 隧道、局域网配对或公开代理开放。原生模型调用使用每次启动的本机工具令牌，外部 CLI 运行时使用按轮次签发、仅限本机回环且禁止浏览器源头的短期 Bearer MCP 令牌（轮次结束或会话删除立即吊销），浏览器 UI 不持有任何模型令牌。全局限制由桌面 UI 通过 `POST /api/hoxi/computer/background-only` 设置，`GET /api/hoxi/computer/permissions` 返回 `backgroundOnly` 与 `groundingEnabled`/`groundingProviderID`/`groundingModelID`。本机仅以 `~/.hoxi/computer-background-only` 与 `~/.hoxi/computer-grounding.json` 记住限制与视觉定位配置，不持久化应用授权或临时容器。
 
 ## 平台实现与验证
 
@@ -73,4 +73,4 @@ Windows 11 ARM64 虚拟机已运行 x64 兼容层下的窗口枚举、辅助功�
 
 在带 X11/Xvfb 与 AT-SPI2 的 Linux 桌面或容器中，可设置 `HOXI_LINUX_INTERACTIVE_TEST=1` 后运行 `go test ./internal/computer -run TestLinuxInteractiveWindowInspection -v -timeout 2m`；在安装 Podman 或 Docker 的任意宿主机上，可设置 `HOXI_VIRTUAL_DESKTOP_LIVE_TEST=1` 后运行 `go test -race ./internal/computer -run TestVirtualDesktopLiveContainer -v -timeout 3m` 执行全链路虚拟桌面容器回归验证。
 
-本版本宿主机原生路径尚未提供 Windows 非 UIA 后台键鼠注入、Windows 安全桌面、纯 Wayland 无 XWayland 下的非语义坐标键鼠注入与跨进程应用组授权，也未给其它 CLI 运行时注入原生电脑工具；部分 Electron/Chromium 或自绘应用在宿主机严格「仅后台」模式下可能忽略非前台事件，可在「智能后台优先」模式下按需礼让降级前台，或启用「独立隔离虚拟桌面」沙箱执行（网页任务请优先使用基于 CDP 的 `hoxi_browser`）。
+本版本宿主机原生路径尚未提供 Windows 非 UIA 后台键鼠注入、Windows 安全桌面、纯 Wayland 无 XWayland 下的非语义坐标键鼠注入与跨进程应用组授权；部分 Electron/Chromium 或自绘应用在宿主机严格「仅后台」模式下可能忽略非前台事件，可在「智能后台优先」模式下按需礼让降级前台，或启用「独立隔离虚拟桌面」沙箱执行（网页任务请优先使用基于 CDP 的 `hoxi_browser`）。

@@ -3,7 +3,7 @@ import type { IconName } from "../icons";
 import { t } from "../../i18n";
 import type { MessagePart } from "../../services/sse-types";
 import { resolveAgentReportView } from "./agent-report-display";
-import { isMcpBrowserCall, isMcpToolName, resolveMcpToolDisplay } from "./mcp-tool-display";
+import { isMcpBrowserCall, isMcpComputerCall, isMcpToolName, resolveMcpToolDisplay } from "./mcp-tool-display";
 
 type ToolPart = Extract<MessagePart, { type: "tool" }>;
 
@@ -108,8 +108,12 @@ export function isSkillTool(tool: string): boolean {
   return lower(tool) === "skill";
 }
 
-export function isComputerTool(tool: string): boolean {
-  return lower(tool) === "hoxi_computer";
+export function isComputerTool(tool: string, part?: ToolPart): boolean {
+  const name = lower(tool);
+  if (isMcpTool(name)) {
+    return isMcpComputerCall(part) || name.endsWith("__hoxi_computer");
+  }
+  return name === "hoxi_computer";
 }
 
 export function isBrowserTool(tool: string, part?: ToolPart): boolean {
@@ -177,7 +181,7 @@ export function kiloToolIconName(tool: string, part?: ToolPart): IconName {
   const name = lower(tool);
   if (isMcpTool(name)) {
     if (part) return resolveMcpToolDisplay(part)?.icon ?? "mcp";
-    if (name.endsWith("__hoxi_browser")) return "window-cursor";
+    if (name.endsWith("__hoxi_browser") || name.endsWith("__hoxi_computer")) return "window-cursor";
     if (name.endsWith("__hoxi_ask_question")) return "bubble-5";
     return "mcp";
   }
@@ -223,6 +227,7 @@ export function formatToolDisplayName(tool: string, part?: ToolPart): string {
     }
     if (name === "mcp_list_tools") return t("toolCard.actionMcpList");
     if (name.endsWith("__hoxi_browser")) return t("toolCard.actionBrowser");
+    if (name.endsWith("__hoxi_computer")) return t("toolCard.actionComputer");
     if (name.endsWith("__hoxi_ask_question")) return t("toolCard.actionQuestion");
     if (name.endsWith("__hoxi_run_workflow")) return t("toolCard.actionWorkflow");
     return t("toolCard.actionMcp");

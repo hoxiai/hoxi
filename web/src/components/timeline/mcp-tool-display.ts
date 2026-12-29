@@ -433,9 +433,53 @@ export function parseMcpToolCall(
   return { kind: "call", server, toolName, args, builtinTool };
 }
 
+export function formatComputerActionSummary(input: Record<string, unknown>): string {
+  const action = asTrimmedString(input.action);
+  const app = asTrimmedString(input.app);
+  const target =
+    typeof input.elementID === "number" && input.elementID > 0
+      ? `#${input.elementID}`
+      : asTrimmedString(input.target)
+        ? `"${truncateText(asTrimmedString(input.target), 28)}"`
+        : typeof input.x === "number" && typeof input.y === "number"
+          ? `(${Math.round(input.x)}, ${Math.round(input.y)})`
+          : "";
+  if ((action === "state" || action === "screenshot") && app) return `${action} ${app}`;
+  if (action === "click" || action === "move") {
+    const btn = typeof input.button === "string" && input.button && input.button !== "left" ? ` ${input.button}` : "";
+    const cnt = typeof input.clickCount === "number" && input.clickCount > 1 ? ` ×${input.clickCount}` : "";
+    return `${action}${btn}${cnt}${target ? ` ${target}` : ""}`;
+  }
+  if (action === "drag" && typeof input.endX === "number" && typeof input.endY === "number") {
+    return `drag ${target} → (${Math.round(input.endX)}, ${Math.round(input.endY)})`.trim();
+  }
+  if (action === "type" && typeof input.text === "string") {
+    const snippet = input.text.length > 32 ? `${input.text.slice(0, 32)}…` : input.text;
+    const keySuffix = asTrimmedString(input.key) ? ` + ${asTrimmedString(input.key)}` : "";
+    return `type${target ? ` ${target}` : ""} "${snippet}"${keySuffix}`;
+  }
+  if (action === "key" && asTrimmedString(input.key)) return `key ${asTrimmedString(input.key)}`;
+  if (action === "scroll") return `scroll Δ(${input.deltaX ?? 0}, ${input.deltaY ?? 0})`;
+  if (action === "wait") {
+    const sec = typeof input.seconds === "number" ? `${input.seconds}s` : "5s";
+    return `wait ${sec}${input.screenshot ? " + screenshot" : ""}`;
+  }
+  if (action === "locate" && target) return `locate ${target}`;
+  if (action === "menu" && Array.isArray(input.menuPath) && input.menuPath.length > 0) {
+    return `menu ${input.menuPath.filter((v): v is string => typeof v === "string").join(" → ")}`;
+  }
+  if (action === "batch" && Array.isArray(input.steps)) return `batch (${input.steps.length})`;
+  return action;
+}
+
 export function isMcpBrowserCall(part?: ToolPart, resolvedInput?: Record<string, unknown>): boolean {
   if (!part) return false;
   return parseMcpToolCall(part, resolvedInput)?.builtinTool === "hoxi_browser";
+}
+
+export function isMcpComputerCall(part?: ToolPart, resolvedInput?: Record<string, unknown>): boolean {
+  if (!part) return false;
+  return parseMcpToolCall(part, resolvedInput)?.builtinTool === "hoxi_computer";
 }
 
 function resolveBuiltinMcpDisplay(parsed: ParsedMcpToolCall): McpToolDisplay | null {
@@ -493,7 +537,7 @@ function resolveBuiltinMcpDisplay(parsed: ParsedMcpToolCall): McpToolDisplay | n
       };
     }
     case "hoxi_computer": {
-      const label = asTrimmedString(args.action);
+      const label = formatComputerActionSummary(args);
       return {
         icon: "window-cursor",
         action: t("toolCard.actionComputer"),

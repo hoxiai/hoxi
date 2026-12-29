@@ -91,10 +91,7 @@ type approvalGate struct {
 	onDemandTickets    map[string][]nativeOnDemandTicket   // session -> approved one-shot native on-demand profiles
 	sessionCreated     map[string]map[string]bool          // session -> canonical paths newly created by this session
 	checkpointPaths    map[string]map[string][]string      // session -> callID -> turn-snapshot revert relPaths
-	activeBrowserMCP   map[string]int
-	browserMCPTickets  map[string][]browserMCPTicket
-	activeMediaMCP     map[string]int
-	mediaMCPTickets    map[string][]mediaMCPTicket
+	builtInMCPState
 	waitLimit          time.Duration
 	subagentWait       time.Duration // see agySubagentHookWait
 }
@@ -240,8 +237,7 @@ func (s *Service) cancelApprovals(sessionID, reason string, clearTickets, includ
 	if clearTickets {
 		delete(s.gate.onDemandTickets, sessionID)
 		delete(s.gate.checkpointPaths, sessionID)
-		delete(s.gate.browserMCPTickets, sessionID)
-		delete(s.gate.mediaMCPTickets, sessionID)
+		s.gate.clearBuiltInMCPTicketsLocked(sessionID)
 	}
 	for _, p := range s.gate.pending {
 		if p.sid == sessionID && (includeDesktop || !p.desktopOnce) {
@@ -389,7 +385,7 @@ func (s *Service) decideHookCall(r *http.Request, cred hookCredential, p hookPay
 		if isReadToolAllowedInRoots(rec.WorktreePath, readRoots, p.ToolCall.Name, p.ToolCall.Args) ||
 			(!destructive && allPathsInSessionSharedSandbox(cred.sessionID, rec.WorktreePath, p.ToolCall.Args)) ||
 			(!destructive && isReadToolAllowedInAgyOwnBrain(rec.WorktreePath, activeConvID, p.ToolCall.Name, p.ToolCall.Args)) ||
-			(!destructive && s.hasActiveBrowserMCP(cred.sessionID) && isReadToolAllowedInAgyOwnMCPCache(rec.WorktreePath, p.ToolCall.Name, p.ToolCall.Args)) {
+			(!destructive && s.hasActiveBuiltInMCP(cred.sessionID) && isReadToolAllowedInAgyOwnMCPCache(rec.WorktreePath, p.ToolCall.Name, p.ToolCall.Args)) {
 			return hookDecisionApprove, ""
 		}
 		approved, reason := s.gateToolCall(r, cred, p.ToolCall.Name, p.ToolCall.Args, callID)
@@ -762,10 +758,7 @@ func (g *approvalGate) forgetSessionLocked(sessionID string) {
 	delete(g.onDemandTickets, sessionID)
 	delete(g.sessionCreated, sessionID)
 	delete(g.checkpointPaths, sessionID)
-	delete(g.activeBrowserMCP, sessionID)
-	delete(g.browserMCPTickets, sessionID)
-	delete(g.activeMediaMCP, sessionID)
-	delete(g.mediaMCPTickets, sessionID)
+	g.forgetBuiltInMCPSessionLocked(sessionID)
 	prefix := sessionID + "\x00"
 	for k := range g.resolvedQuestions {
 		if strings.HasPrefix(k, prefix) {

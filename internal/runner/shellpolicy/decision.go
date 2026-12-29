@@ -135,7 +135,7 @@ func parsePermissionRequest(item map[string]interface{}) permissionRequestView {
 }
 
 func (req permissionRequestView) isComputerUse() bool {
-	return req.permission == "hoxi_computer" || strings.EqualFold(firstString(req.meta["tool"]), "hoxi_computer")
+	return isHoxiComputerCall(req.raw)
 }
 
 func (req permissionRequestView) resolveWorktree(fallback string) string {

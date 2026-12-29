@@ -13,7 +13,7 @@ import ReadToolBody, { ToolMediaAttachmentsStrip } from "./ReadToolBody";
 import ShellOutputView from "./ShellOutputView";
 import ToolOutputView, { ToolErrorBlock } from "./ToolOutputView";
 import { resolveAgentReportView } from "./agent-report-display";
-import { formatBrowserActionSummary, resolveMcpToolDisplay } from "./mcp-tool-display";
+import { formatBrowserActionSummary, formatComputerActionSummary, resolveMcpToolDisplay } from "./mcp-tool-display";
 import { sanitizeDisplayToolInput } from "./read-tool-display";
 import { resolveToolRichView } from "./rich-view-spec";
 import { t } from "../../i18n";
@@ -297,38 +297,13 @@ export function extractDescription(part: ToolPart): string {
   }
   if (isQuestionTool(part.tool)) return questionSummaryText(part, findQuestionReply(part.callID));
   if (isAgentReportTool(part.tool)) return resolveAgentReportView(part).summary;
-  if (isComputerTool(part.tool)) {
-    const action = typeof input.action === "string" ? input.action.trim() : "";
-    const target =
-      typeof input.elementID === "number" && input.elementID > 0
-        ? `#${input.elementID}`
-        : typeof input.x === "number" && typeof input.y === "number"
-          ? `(${Math.round(input.x)}, ${Math.round(input.y)})`
-          : "";
-    if (action === "click" || action === "move") {
-      const btn = input.button && input.button !== "left" ? ` ${input.button}` : "";
-      const cnt = typeof input.clickCount === "number" && input.clickCount > 1 ? ` ×${input.clickCount}` : "";
-      return `${action}${btn}${cnt}${target ? ` ${target}` : ""}`;
-    }
-    if (action === "drag" && typeof input.endX === "number" && typeof input.endY === "number") {
-      return `drag ${target} → (${Math.round(input.endX)}, ${Math.round(input.endY)})`.trim();
-    }
-    if (action === "type" && typeof input.text === "string") {
-      const snippet = input.text.length > 32 ? `${input.text.slice(0, 32)}…` : input.text;
-      const keySuffix = typeof input.key === "string" && input.key.trim() ? ` + ${input.key.trim()}` : "";
-      return `type${target ? ` ${target}` : ""} "${snippet}"${keySuffix}`;
-    }
-    if (action === "key" && typeof input.key === "string") return `key ${input.key}`;
-    if (action === "scroll") return `scroll Δ(${input.deltaX ?? 0}, ${input.deltaY ?? 0})`;
-    if (action === "wait") {
-      const sec = typeof input.seconds === "number" ? `${input.seconds}s` : "5s";
-      return `wait ${sec}${input.screenshot ? " + screenshot" : ""}`;
-    }
-    if (action) return action;
-  }
   if (isMcpTool(part.tool)) {
     const mcp = resolveMcpToolDisplay(part, input);
     if (mcp?.label) return mcp.label;
+  }
+  if (isComputerTool(part.tool, part)) {
+    const summary = formatComputerActionSummary(input);
+    if (summary) return summary;
   }
   if (isBrowserTool(part.tool, part)) {
     const summary = formatBrowserActionSummary(input);

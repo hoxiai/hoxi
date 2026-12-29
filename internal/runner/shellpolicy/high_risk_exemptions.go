@@ -95,7 +95,7 @@ var (
 		backgroundControlPattern,
 		`\.hoxi/(?:models|media-roles|intake|collab(?:-(?:joined|ops))?|schedules|auth|tunnel(?:-dev)?|node-relay(?:-dev)?|cloudflared|pairing|relay-keys|work-apps|dataprofiles|approval-policy|hoxi)\.(?:json|db)`,
 		`(?:^|[\s'"=(@<>:,])(?:~|\$HOME|\$\{HOME\})/\.hoxi(?:/[*?]|/?(?:$|[\s;&|)'"]))`,
-		`/api/hoxi/(?:tools/run|dataprofiles\b|intake\b|collab\b|ops\b|work/joined-collabs\b|schedules\b|computer/(?:action|grant|pause|stop))\b`,
+		`/api/hoxi/(?:tools/run|dataprofiles\b|intake\b|collab\b|ops\b|work/joined-collabs\b|schedules\b|computer/(?:action|grant|pause|stop|mcp))\b`,
 		`(?:^|[\s;&|(])(?:export\s+|env(?:\s+-\S+)*\s+)?BASH_ENV=`,
 	}, "|"))
 

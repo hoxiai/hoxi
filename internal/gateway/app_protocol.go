@@ -52,6 +52,10 @@ func GuardAppProtocolFromRemote(next http.Handler) http.Handler {
 			writeJSONError(w, http.StatusForbidden, "browser MCP is desktop-only")
 			return
 		}
+		if path.Clean(r.URL.Path) == computerMCPPath || r.URL.Path == computerMCPPath {
+			writeJSONError(w, http.StatusForbidden, "computer MCP is desktop-only")
+			return
+		}
 		if path.Clean(r.URL.Path) == workflowMCPPath || r.URL.Path == workflowMCPPath {
 			writeJSONError(w, http.StatusForbidden, "workflow MCP is desktop-only")
 			return
@@ -288,6 +292,12 @@ func (g *Gateway) serveAppProtocol(w http.ResponseWriter, r *http.Request) {
 			g.serveAppCapability(w, r, cap, grant)
 		}
 		return
+	}
+	if g.mux != nil {
+		if _, pattern := g.mux.Handler(r); strings.HasPrefix(pattern, appCapabilityPath+"/") {
+			g.mux.ServeHTTP(w, r)
+			return
+		}
 	}
 	writeAppError(w, http.StatusNotFound, "NOT_FOUND", "unknown application protocol route")
 }

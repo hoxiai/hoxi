@@ -63,7 +63,7 @@ var (
 		`\bterraform\s+(?:destroy|apply)\b`,
 		`\bkubectl\s+delete\b`,
 		`\bdocker\s+(?:system\s+prune|rm|rmi)\b`,
-		`/api/hoxi/(?:tools/run|dataprofiles\b|mcp/guard\b|mcp-auth\b|intake\b|collab\b|ops\b|work/joined-collabs\b|schedules\b|computer/(?:action|grant|pause|stop))\b`,
+		`/api/hoxi/(?:tools/run|dataprofiles\b|mcp/guard\b|mcp-auth\b|intake\b|collab\b|ops\b|work/joined-collabs\b|schedules\b|computer/(?:action|grant|pause|stop|mcp))\b`,
 	}, "|"))
 
 	deobfuscator = strings.NewReplacer(`\`, "", `'`, "", `"`, "", `[`, "", `]`, "")

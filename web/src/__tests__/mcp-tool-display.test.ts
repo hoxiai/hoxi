@@ -6,6 +6,7 @@ import {
   extractTargetFile,
   formatToolDisplayName,
   isBrowserTool,
+  isComputerTool,
   isEditingTool,
   isMcpTool,
   isReadTool,
@@ -229,6 +230,25 @@ describe("MCP tool display", () => {
     assertEqual(kiloToolIconName(browserCall.tool, browserCall), "window-cursor");
     assertEqual(formatToolDisplayName(browserCall.tool, browserCall), zh.actionBrowser);
     assertEqual(extractDescription(browserCall), "click @e3");
+
+    const computerCall = mkTool("call_mcp_tool", {
+      input: {
+        ServerName: "hoxi-computer",
+        ToolName: "hoxi_computer",
+        Arguments: { action: "click", elementID: 7 },
+      },
+    });
+    assertTrue(isComputerTool(computerCall.tool, computerCall));
+    assertEqual(kiloToolIconName(computerCall.tool, computerCall), "window-cursor");
+    assertEqual(formatToolDisplayName(computerCall.tool, computerCall), zh.actionComputer);
+    assertEqual(extractDescription(computerCall), "click #7");
+
+    const computerShot = mkTool("mcp__hoxi-computer__hoxi_computer", {
+      input: { action: "screenshot", app: "WeChat" },
+    });
+    assertTrue(isComputerTool(computerShot.tool, computerShot));
+    assertEqual(formatToolDisplayName(computerShot.tool, computerShot), zh.actionComputer);
+    assertEqual(extractDescription(computerShot), "screenshot WeChat");
 
     const workflowCall = mkTool("mcp__hoxi-workflow__hoxi_run_workflow", {
       input: { description: "Batch upload 12 product photos" },

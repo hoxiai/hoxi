@@ -507,6 +507,30 @@ describe("SSE client & 120Hz rAF delta batching", () => {
       });
       assertEqual(workspace.inspectorOpen, true);
       assertEqual(workspace.inspectorTab, "computer");
+
+      // Also auto-opens for external CLI MCP-wrapped hoxi_computer calls (e.g. Antigravity call_mcp_tool).
+      setWorkspace({ inspectorOpen: false, inspectorTab: "diffs" });
+      applyStreamFrameBatch({
+        infos: [{ id: "m2", sessionID: sid, role: "assistant", time: { created: 2 } }],
+        parts: [
+          {
+            id: "p2",
+            messageID: "m2",
+            sessionID: sid,
+            type: "tool",
+            tool: "call_mcp_tool",
+            callID: "c2",
+            state: {
+              status: "running",
+              input: { ServerName: "hoxi-computer", ToolName: "hoxi_computer", Arguments: { action: "screenshot", app: "WeChat" } },
+              time: { start: 2 },
+            },
+          },
+        ],
+        deltas: [],
+      });
+      assertEqual(workspace.inspectorOpen, true);
+      assertEqual(workspace.inspectorTab, "computer");
     } finally {
       setWorkspace(reconcile(saved));
     }

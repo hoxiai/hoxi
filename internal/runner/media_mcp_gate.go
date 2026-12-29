@@ -347,7 +347,7 @@ func (s *Service) gateExternalMediaMCPHookCall(
 }
 
 // gateExternalBuiltInMCPHookCall routes PreToolUse hook calls targeting Hoxi's
-// built-in dynamic MCP servers (hoxi-browser and hoxi-media) cleanly.
+// built-in dynamic MCP servers (hoxi-browser, hoxi-computer, and hoxi-media) cleanly.
 func (s *Service) gateExternalBuiltInMCPHookCall(
 	r *http.Request,
 	cred hookCredential,
@@ -357,6 +357,9 @@ func (s *Service) gateExternalBuiltInMCPHookCall(
 	callID, doomKey string,
 ) (handled, approved bool, reason string) {
 	if handled, approved, reason = s.gateExternalBrowserMCPHookCall(r, cred, rec, tool, args, callID, doomKey); handled {
+		return handled, approved, reason
+	}
+	if handled, approved, reason = s.gateExternalComputerMCPHookCall(r, cred, rec, tool, args, callID, doomKey); handled {
 		return handled, approved, reason
 	}
 	return s.gateExternalMediaMCPHookCall(r, cred, rec, tool, args, callID, doomKey)

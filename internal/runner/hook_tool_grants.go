@@ -20,6 +20,7 @@ func mcpServerGrantName(tool string, args map[string]interface{}) string {
 	}
 	isReservedHostMCP := func(srv string) bool {
 		return srv == "" || srv == "hoxi-browser" || srv == "hoxi_browser" ||
+			srv == "hoxi-computer" || srv == "hoxi_computer" ||
 			srv == "hoxi-workflow" || srv == "hoxi_workflow" || srv == "hoxi"
 	}
 	switch lower {

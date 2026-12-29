@@ -551,7 +551,7 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
               </ActionIconButton>
             </Show>
 
-            <Show when={isComputerTool(props.part.tool)}>
+            <Show when={isComputerTool(props.part.tool, props.part)}>
               <ActionIconButton
                 variant="accent"
                 label={t("computer.open")}

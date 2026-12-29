@@ -253,6 +253,7 @@ func isReadToolAllowedInAgyOwnMCPCache(worktree, tool string, args map[string]in
 		normTarget := normalizeComparePath(realTarget)
 		allowed := []string{
 			filepath.Join(realRoot, BuiltInBrowserMCPServerName, BuiltInBrowserMCPToolName+".json"),
+			filepath.Join(realRoot, BuiltInComputerMCPServerName, BuiltInComputerMCPToolName+".json"),
 			filepath.Join(realRoot, BuiltInWorkflowMCPServerName, BuiltInWorkflowMCPToolName+".json"),
 			filepath.Join(realRoot, BuiltInWorkflowMCPServerName, BuiltInQuestionMCPToolName+".json"),
 			filepath.Join(realRoot, BuiltInMediaMCPServerName, BuiltInMediaImageToolName+".json"),

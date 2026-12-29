@@ -34,6 +34,7 @@ import {
 import { isSafeLiteralAssignedBinaryWord } from "./trusted-exec-helpers.js";
 import { isCredentialEnvName, unattendedScriptCategoryWith } from "./unattended-policy.js";
 import { INDIRECT_EXPANSION, parseUnattendedScript } from "./unattended-shell.js";
+import { isHoxiComputerRequest } from "./computer-tool.js";
 
 export const HIGH_RISK_EXEMPTIONS = [
   "env_secrets", "system_credentials", "credential_egress",
@@ -98,7 +99,7 @@ const EX_NON_EXEMPTABLE_RE = new RegExp(
     BACKGROUND_CONTROL_PATTERN,
     String.raw`\.hoxi\/(?:models|media-roles|intake|collab(?:-(?:joined|ops))?|schedules|auth|tunnel(?:-dev)?|node-relay(?:-dev)?|cloudflared|pairing|relay-keys|work-apps|dataprofiles|approval-policy|hoxi)\.(?:json|db)`,
     String.raw`(?:^|[\s'"=(@<>:,])(?:~|\$HOME|\$\{HOME\})\/\.hoxi(?:\/[*?]|\/?(?:$|[\s;&|)'"]))`,
-    String.raw`\/api\/hoxi\/(?:tools\/run|dataprofiles\b|intake\b|collab\b|ops\b|work\/joined-collabs\b|schedules\b|computer\/(?:action|grant|pause|stop))\b`,
+    String.raw`\/api\/hoxi\/(?:tools\/run|dataprofiles\b|intake\b|collab\b|ops\b|work\/joined-collabs\b|schedules\b|computer\/(?:action|grant|pause|stop|mcp))\b`,
     String.raw`(?:^|[\s;&|(])(?:export\s+|env(?:\s+-\S+)*\s+)?BASH_ENV=`,
   ].join("|"),
   "i",
@@ -655,7 +656,7 @@ export function classifyHighRiskRequest(input, options = {}) {
     .trim();
   const worktree = String(options?.worktree || meta.worktree || "").trim();
 
-  if (perm === "hoxi_computer" || tool === "hoxi_computer" || perm === "doom_loop" || perm === "hoxi_mcp_guard" || tool === "hoxi_mcp_guard") {
+  if (isHoxiComputerRequest(input) || perm === "doom_loop" || perm === "hoxi_mcp_guard" || tool === "hoxi_mcp_guard") {
     return { categories: [], nonExemptable: true };
   }
   if (perm === "hoxi_tools" || tool === "hoxi_tools" || tool.startsWith("hoxi_tools_")) {

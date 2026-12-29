@@ -3,6 +3,7 @@
 // concise reason banner on ApprovalGateCard; never weakens Go gate decisions
 // and never surfaces secret values or raw file paths in `detail`.
 import { maskCommandDataArguments } from "./command-data-args.js";
+import { isHoxiComputerRequest } from "./computer-tool.js";
 import {
   EDIT_PERMISSIONS,
   READ_PERMISSIONS,
@@ -345,7 +346,7 @@ export function explainPermissionRequest(input, options = {}) {
     const srv = typeof meta.mcpGuardServer === "string" ? meta.mcpGuardServer.trim() : "";
     return srv ? { code: "mcp_guard", severity: "danger", detail: srv } : { code: "mcp_guard", severity: "danger" };
   }
-  if (perm === "hoxi_computer" || tool === "hoxi_computer") return { code: "computer_use", severity: "danger" };
+  if (isHoxiComputerRequest(input)) return { code: "computer_use", severity: "danger" };
   if (tool === "unsandboxed") return { code: "unsandboxed", severity: "danger", detail: "unsandboxed" };
   if (meta.productionSSH === true) {
     const profile = productionSSHProfile(meta);

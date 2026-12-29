@@ -165,4 +165,10 @@ func TestMCPServerScopedSessionGrant(t *testing.T) {
 	if got := mcpServerGrantName("mcp__hoxi-browser__hoxi_browser", nil); got != "" {
 		t.Fatalf("mcp__hoxi-browser must not get a blanket MCP server grant, got: %q", got)
 	}
+	if got := mcpServerGrantName("call_mcp_tool", map[string]interface{}{"ServerName": "hoxi-computer", "ToolName": "hoxi_computer"}); got != "" {
+		t.Fatalf("hoxi-computer must not get a blanket MCP server grant, got: %q", got)
+	}
+	if got := mcpServerGrantName("mcp__hoxi-computer__hoxi_computer", nil); got != "" {
+		t.Fatalf("mcp__hoxi-computer must not get a blanket MCP server grant, got: %q", got)
+	}
 }

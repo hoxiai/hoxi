@@ -17,6 +17,8 @@ func TestBuildTurnSystemPromptIncludesHoxiIdentityAndExecutionGuidance(t *testin
 		"Hoxi command execution:",
 		"hoxi_browser",
 		"hoxi-browser",
+		"hoxi_computer",
+		"hoxi-computer",
 		"Caller instruction",
 	} {
 		if !strings.Contains(got, want) {

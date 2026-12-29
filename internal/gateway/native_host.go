@@ -35,6 +35,7 @@ type nativeHostState struct {
 	mcpGuard       *mcpguard.Service
 	lspMgr         *lsp.Manager
 	browserMCP      browserMCPState
+	computerMCP     computerMCPState
 	workflowMCP     workflowMCPState
 	mediaMCP        mediaMCPState
 	durableWorkflow durableWorkflowState
@@ -66,6 +67,7 @@ func (g *Gateway) initNativeHost() {
 	g.remoteHostMgr = newDefaultRemoteHostService()
 	g.initNativeLSP()
 	if g.runner != nil {
+		g.runner.SetComputerMCPProvider(g.issueComputerMCPEntry)
 		g.runner.SetMediaMCPProvider(g.issueMediaMCPEntry)
 		g.runner.SetDataProfileSafetyChecker(func(profileID string) (string, bool, bool) {
 			pub, ok := dp.GetPublic(profileID)
@@ -572,6 +574,7 @@ func (g *Gateway) registerNativeHostRoutes() {
 		g.dataProfileMgr.RegisterRoutes(g.mux, isRemoteRequest)
 	}
 	g.mux.HandleFunc(browserMCPPath, g.handleBrowserMCP)
+	g.mux.HandleFunc(computerMCPPath, g.handleComputerMCP)
 	g.mux.HandleFunc(workflowMCPPath, g.handleWorkflowMCP)
 	g.registerDurableWorkflowRoutes()
 	g.registerBrowserHandoffRoutes()

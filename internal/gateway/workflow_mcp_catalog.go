@@ -35,7 +35,7 @@ func (g *Gateway) workflowSessionEndpoints(sessionID, directory string) []workfl
 	sort.Strings(names)
 	var out []workflowMCPEndpoint
 	for _, name := range names {
-		if name == runner.BuiltInWorkflowMCPServerName || name == runner.BuiltInBrowserMCPServerName || name == runner.BuiltInMediaMCPServerName {
+		if name == runner.BuiltInWorkflowMCPServerName || name == runner.BuiltInBrowserMCPServerName || name == runner.BuiltInComputerMCPServerName || name == runner.BuiltInMediaMCPServerName {
 			continue
 		}
 		cfg, ok := merged[name].(map[string]any)

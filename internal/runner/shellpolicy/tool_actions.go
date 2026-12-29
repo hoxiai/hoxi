@@ -53,6 +53,78 @@ func isHoxiBrowserToolAlias(name string) bool {
 	}
 }
 
+func isHoxiComputerToolAlias(name string) bool {
+	switch name {
+	case "hoxi_computer", "mcp__hoxi-computer__hoxi_computer", "mcp_hoxi-computer_hoxi_computer", "hoxi-computer__hoxi_computer":
+		return true
+	default:
+		return false
+	}
+}
+
+func foldedArgsStringAny(args map[string]interface{}, keys ...string) (val string, conflict bool) {
+	if len(args) == 0 {
+		return "", false
+	}
+	matches := 0
+	for k, raw := range args {
+		matched := false
+		for _, target := range keys {
+			if strings.EqualFold(strings.TrimSpace(k), target) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		matches++
+		if matches > 1 {
+			return "", true
+		}
+		val = firstString(raw)
+	}
+	return val, false
+}
+
+func anyFoldedArgsEquals(args map[string]interface{}, want string, keys ...string) bool {
+	for k, raw := range args {
+		for _, target := range keys {
+			if strings.EqualFold(strings.TrimSpace(k), target) && strings.EqualFold(strings.TrimSpace(firstString(raw)), want) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isHoxiComputerCall(item map[string]interface{}) bool {
+	perm := permissionName(item)
+	meta := itemMetadata(item)
+	toolObj, _ := item["tool"].(map[string]interface{})
+	toolName := strings.ToLower(strings.TrimSpace(firstString(meta["tool"], toolObj["name"], firstPattern(item))))
+	if isHoxiComputerToolAlias(perm) || isHoxiComputerToolAlias(toolName) {
+		return true
+	}
+	if toolName != "call_mcp_tool" && toolName != "mcp_call_tool" {
+		return false
+	}
+	args := parseToolArgs(meta["args"])
+	if len(args) == 0 {
+		return false
+	}
+	serverKeys := []string{"ServerName", "server", "server_name"}
+	toolKeys := []string{"ToolName", "tool", "tool_name", "name"}
+	srv, srvConflict := foldedArgsStringAny(args, serverKeys...)
+	tn, tnConflict := foldedArgsStringAny(args, toolKeys...)
+	if srvConflict || tnConflict {
+		return anyFoldedArgsEquals(args, "hoxi-computer", serverKeys...) ||
+			anyFoldedArgsEquals(args, "hoxi_computer", toolKeys...)
+	}
+	return strings.EqualFold(strings.TrimSpace(srv), "hoxi-computer") ||
+		strings.EqualFold(strings.TrimSpace(tn), "hoxi_computer")
+}
+
 func foldedRawArg(args map[string]interface{}, key string) (val interface{}, found bool, conflict bool) {
 	if len(args) == 0 {
 		return nil, false, false
@@ -70,6 +142,46 @@ func foldedRawArg(args map[string]interface{}, key string) (val interface{}, fou
 		found = true
 	}
 	return val, found, false
+}
+
+func isSafeBrowserBatchStep(act string) bool {
+	switch strings.ToLower(strings.TrimSpace(act)) {
+	case "click", "type", "select", "key", "hover", "scroll", "wait":
+		return true
+	default:
+		return false
+	}
+}
+
+func isUnsafeHoxiBrowserBatch(args, meta map[string]interface{}) bool {
+	rawSteps, hasSteps, stepsConflict := foldedRawArg(args, "steps")
+	if stepsConflict {
+		return true
+	}
+	if !hasSteps {
+		rawSteps, hasSteps, stepsConflict = foldedRawArg(meta, "steps")
+		if stepsConflict || !hasSteps {
+			return true
+		}
+	}
+	list, ok := rawSteps.([]interface{})
+	if !ok || len(list) == 0 || len(list) > 8 {
+		return true
+	}
+	for _, item := range list {
+		step, ok := item.(map[string]interface{})
+		if !ok || step == nil {
+			return true
+		}
+		if rawFiles, hasFiles, filesConflict := foldedRawArg(step, "files"); filesConflict || (hasFiles && rawFiles != nil) {
+			return true
+		}
+		stepAct, actConflict := foldedArgsString(step, "action")
+		if actConflict || !isSafeBrowserBatchStep(stepAct) {
+			return true
+		}
+	}
+	return false
 }
 
 func isHoxiBrowserUpload(item map[string]interface{}) bool {
@@ -109,9 +221,15 @@ func isHoxiBrowserUpload(item map[string]interface{}) bool {
 	if act == "upload" {
 		return true
 	}
+	if act == "batch" && isUnsafeHoxiBrowserBatch(args, meta) {
+		return true
+	}
 	for _, pat := range append(stringList(item["patterns"]), stringList(item["pattern"])...) {
 		fields := strings.Fields(strings.ToLower(strings.TrimSpace(pat)))
 		if len(fields) > 0 && fields[0] == "upload" {
+			return true
+		}
+		if len(fields) > 0 && fields[0] == "batch" && isUnsafeHoxiBrowserBatch(args, meta) {
 			return true
 		}
 	}

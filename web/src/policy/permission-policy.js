@@ -41,6 +41,7 @@ import {
 } from "./external-path-risk.js";
 import { outsideWorkWorkspace, BACKGROUND_CONTROL_PATTERN, ENVRC_FILE_PATTERN, ENV_FILE_PATTERN, KEY_FILE_PATTERN } from "./hoxi-path-risk.js";
 import { isRiskyHoxiWorkflowRequest } from "./workflow-tool.js";
+import { isHoxiComputerRequest } from "./computer-tool.js";
 
 export {
   ENVRC_FILE_PATTERN,
@@ -87,7 +88,7 @@ const DESTRUCTIVE_RE = new RegExp(
     String.raw`\bterraform\s+(?:destroy|apply)\b`,
     String.raw`\bkubectl\s+delete\b`,
     String.raw`\bdocker\s+(?:system\s+prune|rm|rmi)\b`,
-    String.raw`\/api\/hoxi\/(?:tools\/run|dataprofiles\b|mcp\/guard\b|mcp-auth\b|intake\b|collab\b|ops\b|work\/joined-collabs\b|schedules\b|computer\/(?:action|grant|pause|stop))\b`,
+    String.raw`\/api\/hoxi\/(?:tools\/run|dataprofiles\b|mcp\/guard\b|mcp-auth\b|intake\b|collab\b|ops\b|work\/joined-collabs\b|schedules\b|computer\/(?:action|grant|pause|stop|mcp))\b`,
   ].join("|"),
   "i",
 );
@@ -657,6 +658,23 @@ function foldedRawArg(argsObj, key) {
   return { value, found: found === 1, conflict: false };
 }
 
+const SAFE_BROWSER_BATCH_STEPS = new Set(["click", "type", "select", "key", "hover", "scroll", "wait"]);
+
+function isUnsafeHoxiBrowserBatch(argsObj, meta) {
+  let raw = foldedRawArg(argsObj, "steps");
+  if (raw.conflict) return true;
+  if (!raw.found) raw = foldedRawArg(meta, "steps");
+  if (raw.conflict || !raw.found || !Array.isArray(raw.value) || raw.value.length === 0 || raw.value.length > 8) return true;
+  for (const step of raw.value) {
+    if (!step || typeof step !== "object" || Array.isArray(step)) return true;
+    const files = foldedRawArg(step, "files");
+    if (files.conflict || (files.found && files.value != null)) return true;
+    const sa = foldedArgString(step, "action");
+    if (sa.conflict || !SAFE_BROWSER_BATCH_STEPS.has(sa.value.trim().toLowerCase())) return true;
+  }
+  return false;
+}
+
 function isHoxiBrowserUpload(input) {
   const permission = String(input?.permission || input?.type || "").trim().toLowerCase();
   const meta = input?.metadata || {};
@@ -678,10 +696,11 @@ function isHoxiBrowserUpload(input) {
   const argAct = foldedArgString(argsObj, "action");
   if (argAct.conflict) return true;
   const act = String(meta.action || argAct.value || "").trim().toLowerCase();
-  if (act === "upload") return true;
+  if (act === "upload" || (act === "batch" && isUnsafeHoxiBrowserBatch(argsObj, meta))) return true;
   for (const pat of [...(Array.isArray(input?.patterns) ? input.patterns : []), input?.pattern]) {
     if (typeof pat !== "string" || !pat.trim()) continue;
-    if (pat.trim().toLowerCase().split(/\s+/)[0] === "upload") return true;
+    const head = pat.trim().toLowerCase().split(/\s+/)[0];
+    if (head === "upload" || (head === "batch" && isUnsafeHoxiBrowserBatch(argsObj, meta))) return true;
   }
   return false;
 }
@@ -696,7 +715,7 @@ export function isDestructivePermissionRequest(input) {
     }
   }
   const permission = String(input?.permission || input?.type || "").toLowerCase();
-  if (permission === "hoxi_computer" || String(input?.metadata?.tool || "").toLowerCase() === "hoxi_computer") return true;
+  if (isHoxiComputerRequest(input)) return true;
   if (permission === "doom_loop" || permission === "hoxi_mcp_guard") return true;
   const hoxiTools = hoxiToolsAction(input);
   if (hoxiTools.isHoxiTools) return hoxiTools.action !== "discover" && hoxiTools.action !== "inspect";
