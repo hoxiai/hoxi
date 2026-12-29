@@ -1289,5 +1289,47 @@
     "request": { "permission": "hoxi_mcp_guard", "patterns": ["demo-mcp"], "metadata": { "tool": "hoxi_mcp_guard", "mcpGuardServer": "demo-mcp" } },
     "categories": [],
     "nonExemptable": true
+  },
+  {
+    "name": "Work workspace cross-store bash read is non-exemptable",
+    "request": { "permission": "bash", "patterns": ["cat /Users/alice/.hoxi/workspaces/default/demo-app/11/note.txt"], "metadata": { "command": "cat /Users/alice/.hoxi/workspaces/default/demo-app/11/note.txt" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "Work workspace quote-obfuscated bash read is non-exemptable",
+    "request": { "permission": "bash", "patterns": ["cat ~/.hoxi/work\"\"spaces/default/demo-app/11/note.txt"], "metadata": { "command": "cat ~/.hoxi/work\"\"spaces/default/demo-app/11/note.txt" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "Work workspace backslash-obfuscated bash read is non-exemptable",
+    "request": { "permission": "bash", "patterns": ["cat ~/.hoxi/work\\spaces/default/demo-app/11/note.txt"], "metadata": { "command": "cat ~/.hoxi/work\\spaces/default/demo-app/11/note.txt" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "Work workspace relative cd + .hoxi/workspaces read is non-exemptable",
+    "request": { "permission": "bash", "patterns": ["cd && cat .hoxi/workspaces/default/demo-app/11/note.txt"], "metadata": { "command": "cd && cat .hoxi/workspaces/default/demo-app/11/note.txt" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "App-only Work workspace relative store subdir read_file is non-exemptable",
+    "request": { "permission": "tool", "patterns": ["read_file"], "metadata": { "worktree": "/Users/alice/.hoxi/workspaces/default/demo-app", "tool": "read_file", "filepath": "10/note.txt" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "App-only Work workspace relative store subdir bash cat is non-exemptable",
+    "request": { "permission": "bash", "patterns": ["cat 10/note.txt"], "metadata": { "worktree": "/Users/alice/.hoxi/workspaces/default/demo-app", "command": "cat 10/note.txt" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "hoxi_browser call_mcp_tool snake_case alias upload is non-exemptable",
+    "request": { "permission": "tool", "patterns": ["call_mcp_tool"], "metadata": { "tool": "call_mcp_tool", "args": "{\"server\":\"hoxi-browser\",\"tool\":\"hoxi_browser\",\"args\":{\"action\":\"upload\",\"files\":[\"README.md\"]}}" } },
+    "categories": [],
+    "nonExemptable": true
   }
 ]

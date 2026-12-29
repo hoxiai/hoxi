@@ -323,3 +323,123 @@ func TestWorkspaceApprovalRequiresSessionRoot(t *testing.T) {
 		t.Fatal("foreign workspace unprotected")
 	}
 }
+
+func TestWorkWorkspaceBypassPreventionAndAppOnlyRoot(t *testing.T) {
+	fakeHome := t.TempDir()
+	hoxiHome := filepath.Join(fakeHome, ".hoxi")
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("HOXI_HOME", hoxiHome)
+
+	appRoot := filepath.Join(hoxiHome, "workspaces", "default", "demo-app")
+	store10 := filepath.Join(appRoot, "10")
+	store11 := filepath.Join(appRoot, "11")
+	for _, dir := range []string{store10, store11} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rootReadme := filepath.Join(appRoot, "README.md")
+	store10Note := filepath.Join(store10, "note.txt")
+	store11Note := filepath.Join(store11, "note.txt")
+	for _, f := range []string{rootReadme, store10Note, store11Note} {
+		if err := os.WriteFile(f, []byte("hello"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Symlink at app-only root pointing into store 10 subdirectory.
+	rootSymlinkToStore := filepath.Join(appRoot, "linked-note.txt")
+	if err := os.Symlink(store10Note, rootSymlinkToStore); err != nil {
+		t.Fatal(err)
+	}
+
+	trusted := ApprovalPolicy{Mode: ApprovalModeTrusted}
+
+	// Bypass 1: quote, single-quote, backslash, glob-bracket, brace, and shell -c obfuscations.
+	obfuscatedCmds := []string{
+		`cat ~/.hoxi/work""spaces/default/demo-app/11/note.txt`,
+		`cat ~/.hoxi/work\spaces/default/demo-app/11/note.txt`,
+		`cat ` + hoxiHome + `/work's'paces/default/demo-app/11/note.txt`,
+		`cat ` + hoxiHome + `/work[s]paces/default/demo-app/11/note.txt`,
+		`cat ` + hoxiHome + `/workspaces/default/demo-app/{10,11}/note.txt`,
+		`echo ok && bash -c 'cat ~/.hoxi/work""spaces/default/demo-app/11/note.txt'`,
+	}
+	for _, cmd := range obfuscatedCmds {
+		item := req("bash", cmd)
+		if !CrossesWorkWorkspace(item, store10) {
+			t.Errorf("expected CrossesWorkWorkspace=true for obfuscated cmd %q from store10", cmd)
+		}
+		if approvalAutoApproves(item, trusted, nil, store10) {
+			t.Errorf("trusted mode unexpectedly approved obfuscated cross-store cmd %q", cmd)
+		}
+		if !classifyHighRiskRequest(item, store10).NonExemptable {
+			t.Errorf("expected NonExemptable for obfuscated cross-store cmd %q", cmd)
+		}
+	}
+
+	// Bypass 2: cd + relative .hoxi/workspaces/... (plain and obfuscated).
+	relWorkspacesCmds := []string{
+		`cd && cat .hoxi/workspaces/default/demo-app/11/note.txt`,
+		`cd && cat ./.hoxi/workspaces/default/demo-app/11/note.txt`,
+		`cd && cat .hoxi/work""spaces/default/demo-app/11/note.txt`,
+		`cd && cat .HOXI/Workspaces/default/demo-app/11/note.txt`,
+	}
+	for _, cmd := range relWorkspacesCmds {
+		item := req("bash", cmd)
+		for _, root := range []string{store10, appRoot, "/repo", ""} {
+			if !CrossesWorkWorkspace(item, root) {
+				t.Errorf("expected CrossesWorkWorkspace=true for %q from root=%q", cmd, root)
+			}
+			if approvalAutoApproves(item, trusted, nil, root) {
+				t.Errorf("trusted mode unexpectedly approved %q from root=%q", cmd, root)
+			}
+		}
+	}
+
+	// Bypass 3: app-only workspace relative subdirectory access and symlink escapes must block,
+	// while benign root-level file reads stay allowed.
+	for _, denied := range []map[string]interface{}{
+		toolReq("read_file", map[string]interface{}{"filepath": "10/note.txt"}),
+		toolReq("read_file", map[string]interface{}{"filepath": "./10/note.txt"}),
+		toolReq("read_file", map[string]interface{}{"filepath": "linked-note.txt"}),
+		toolReq("read_file", map[string]interface{}{"filepath": rootSymlinkToStore}),
+		req("bash", "cat 10/note.txt"),
+		req("bash", "cat ./10/note.txt"),
+		req("bash", `cat 1""0/note.txt`),
+		req("bash", "cat linked-note.txt"),
+		req("bash", "cd 10 && cat note.txt"),
+		req("bash", "ls 10/"),
+	} {
+		if !CrossesWorkWorkspace(denied, appRoot) {
+			t.Errorf("expected CrossesWorkWorkspace=true in app-only root for %v", denied)
+		}
+		if approvalAutoApproves(denied, trusted, nil, appRoot) {
+			t.Errorf("trusted mode unexpectedly approved app-only subdir access %v", denied)
+		}
+		if !classifyHighRiskRequest(denied, appRoot).NonExemptable {
+			t.Errorf("expected NonExemptable for app-only subdir access %v", denied)
+		}
+	}
+
+	// Benign root-level reads/commands in app-only workspace remain allowed.
+	for _, allowed := range []map[string]interface{}{
+		toolReq("read_file", map[string]interface{}{"filepath": "README.md"}),
+		toolReq("read_file", map[string]interface{}{"filepath": rootReadme}),
+		req("bash", "cat README.md"),
+		req("bash", "cat ./README.md"),
+		req("bash", "ls"),
+		req("bash", "ls -la"),
+		req("bash", "ls ."),
+		req("bash", "head -n 10 README.md"),
+		req("bash", "curl -s https://example.com/api/v1"),
+	} {
+		if CrossesWorkWorkspace(allowed, appRoot) {
+			t.Errorf("expected CrossesWorkWorkspace=false for benign app-only root item %v", allowed)
+		}
+	}
+
+	// Same-store tilde path inside own store10 stays allowed when HOME matches.
+	sameStoreTilde := req("bash", `cat ~/.hoxi/workspaces/default/demo-app/10/note.txt`)
+	if CrossesWorkWorkspace(sameStoreTilde, store10) {
+		t.Errorf("same-store tilde command unexpectedly blocked: %v", sameStoreTilde)
+	}
+}

@@ -5,6 +5,9 @@
 #import <unistd.h>
 
 static const NSUInteger kHoxiMaxClipboardBackupBytes = 32 * 1024 * 1024;
+static const unsigned long long kHoxiMaxPasteImageFileBytes = 20ULL * 1024ULL * 1024ULL;
+static const int64_t kHoxiMaxPasteImageDim = 16384LL;
+static const int64_t kHoxiMaxPasteImagePixels = 64000000LL;
 static const CGKeyCode kHoxiMacKeyCodeV = 9;
 
 static BOOL hoxiIsPNGData(NSData *raw) {
@@ -12,6 +15,21 @@ static BOOL hoxiIsPNGData(NSData *raw) {
  const unsigned char *b = (const unsigned char *)raw.bytes;
  return b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' &&
         b[4] == '\r' && b[5] == '\n' && b[6] == 0x1a && b[7] == '\n';
+}
+
+static BOOL hoxiImageSourceWithinBounds(CGImageSourceRef src) {
+ if (!src) return NO;
+ CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(src, 0, NULL);
+ if (!props) return NO;
+ NSNumber *wNum = (__bridge NSNumber *)CFDictionaryGetValue(props, kCGImagePropertyPixelWidth);
+ NSNumber *hNum = (__bridge NSNumber *)CFDictionaryGetValue(props, kCGImagePropertyPixelHeight);
+ int64_t w = [wNum isKindOfClass:NSNumber.class] ? [wNum longLongValue] : 0;
+ int64_t h = [hNum isKindOfClass:NSNumber.class] ? [hNum longLongValue] : 0;
+ CFRelease(props);
+ if (w <= 0 || h <= 0 || w > kHoxiMaxPasteImageDim || h > kHoxiMaxPasteImageDim) {
+  return NO;
+ }
+ return (w * h) <= kHoxiMaxPasteImagePixels;
 }
 
 static NSData *hoxiEncodeImageAsType(CGImageRef cgImg, CFStringRef uti) {
@@ -63,7 +81,8 @@ BOOL hoxiPostUnicodeText(pid_t pid, NSString *raw) {
  return YES;
 }
 
-NSArray<NSDictionary<NSPasteboardType, NSData *> *> *hoxiSavePasteboardSnapshot(NSPasteboard *pb) {
+NSArray<NSDictionary<NSPasteboardType, NSData *> *> *hoxiSavePasteboardSnapshotWithLimit(NSPasteboard *pb, NSUInteger maxBytes, BOOL *completeOut) {
+ if (completeOut) *completeOut = YES;
  if (!pb) return @[];
  NSMutableArray<NSDictionary<NSPasteboardType, NSData *> *> *snapshot = [NSMutableArray array];
  NSUInteger totalBytes = 0;
@@ -73,13 +92,20 @@ NSArray<NSDictionary<NSPasteboardType, NSData *> *> *hoxiSavePasteboardSnapshot(
    if (![type isKindOfClass:NSString.class] || !type.length) continue;
    NSData *data = [item dataForType:type];
    if (!data) continue;
-   if (totalBytes + data.length > kHoxiMaxClipboardBackupBytes) continue;
+   if (data.length > maxBytes || totalBytes > maxBytes - data.length) {
+    if (completeOut) *completeOut = NO;
+    return nil;
+   }
    entry[type] = [data copy];
    totalBytes += data.length;
   }
   if (entry.count > 0) [snapshot addObject:entry];
  }
  return snapshot;
+}
+
+NSArray<NSDictionary<NSPasteboardType, NSData *> *> *hoxiSavePasteboardSnapshot(NSPasteboard *pb, BOOL *completeOut) {
+ return hoxiSavePasteboardSnapshotWithLimit(pb, kHoxiMaxClipboardBackupBytes, completeOut);
 }
 
 BOOL hoxiRestorePasteboardSnapshot(NSPasteboard *pb, NSArray<NSDictionary<NSPasteboardType, NSData *> *> *snapshot, NSInteger expectedChangeCount) {
@@ -109,19 +135,34 @@ NSInteger hoxiWritePasteText(NSPasteboard *pb, NSString *text) {
  return pb.changeCount;
 }
 
-NSInteger hoxiWritePasteImageFile(NSPasteboard *pb, NSString *filePath) {
- if (!pb || ![filePath isKindOfClass:NSString.class] || !filePath.length) return -1;
+NSPasteboardItem *hoxiPreparePasteImageItem(NSString *filePath) {
+ if (![filePath isKindOfClass:NSString.class] || !filePath.length) return nil;
+ NSDictionary<NSFileAttributeKey, id> *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:filePath error:nil];
+ unsigned long long fsize = [attrs fileSize];
+ if (fsize == 0 || fsize > kHoxiMaxPasteImageFileBytes) return nil;
  NSData *raw = [NSData dataWithContentsOfFile:filePath];
- if (!raw.length) return -1;
+ if (!raw.length) return nil;
  CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)raw, NULL);
- if (!src) return -1;
+ if (!src) return nil;
+ if (!hoxiImageSourceWithinBounds(src)) {
+  CFRelease(src);
+  return nil;
+ }
  CGImageRef cgImg = CGImageSourceCreateImageAtIndex(src, 0, NULL);
  CFRelease(src);
- if (!cgImg) return -1;
+ if (!cgImg) return nil;
+ size_t decodedW = CGImageGetWidth(cgImg);
+ size_t decodedH = CGImageGetHeight(cgImg);
+ if (decodedW == 0 || decodedH == 0 ||
+     (int64_t)decodedW > kHoxiMaxPasteImageDim || (int64_t)decodedH > kHoxiMaxPasteImageDim ||
+     ((int64_t)decodedW * (int64_t)decodedH) > kHoxiMaxPasteImagePixels) {
+  CGImageRelease(cgImg);
+  return nil;
+ }
  NSData *png = hoxiIsPNGData(raw) ? raw : hoxiEncodeImageAsType(cgImg, CFSTR("public.png"));
  NSData *tiff = hoxiEncodeImageAsType(cgImg, CFSTR("public.tiff"));
  CGImageRelease(cgImg);
- if (!png.length && !tiff.length) return -1;
+ if (!png.length && !tiff.length) return nil;
  NSURL *fileURL = [NSURL fileURLWithPath:filePath];
  NSPasteboardItem *item = [[NSPasteboardItem alloc] init];
  if (png.length) [item setData:png forType:NSPasteboardTypePNG];
@@ -129,25 +170,48 @@ NSInteger hoxiWritePasteImageFile(NSPasteboard *pb, NSString *filePath) {
  if (fileURL.absoluteString.length) {
   [item setString:fileURL.absoluteString forType:NSPasteboardTypeFileURL];
  }
+ return item;
+}
+
+NSInteger hoxiWritePasteItem(NSPasteboard *pb, NSPasteboardItem *item) {
+ if (!pb || !item) return -1;
  [pb clearContents];
  if (![pb writeObjects:@[item]]) return -1;
  return pb.changeCount;
 }
 
-NSDictionary *hoxiPasteForeground(pid_t pid, NSString *text, NSString *imagePath) {
- NSPasteboard *pb = [NSPasteboard generalPasteboard];
- NSArray<NSDictionary<NSPasteboardType, NSData *> *> *saved = hoxiSavePasteboardSnapshot(pb);
- NSInteger expectedChangeCount = -1;
- if ([imagePath isKindOfClass:NSString.class] && imagePath.length > 0) {
-  expectedChangeCount = hoxiWritePasteImageFile(pb, imagePath);
-  if (expectedChangeCount < 0) {
+NSInteger hoxiWritePasteImageFile(NSPasteboard *pb, NSString *filePath) {
+ if (!pb) return -1;
+ NSPasteboardItem *item = hoxiPreparePasteImageItem(filePath);
+ if (!item) return -1;
+ return hoxiWritePasteItem(pb, item);
+}
+
+NSDictionary *hoxiPasteToPasteboard(NSPasteboard *pb, pid_t pid, NSString *text, NSString *imagePath) {
+ BOOL isImage = [imagePath isKindOfClass:NSString.class] && imagePath.length > 0;
+ NSPasteboardItem *preparedItem = nil;
+ if (isImage) {
+  // Decode and encode image BEFORE snapshotting pb to eliminate the race window.
+  preparedItem = hoxiPreparePasteImageItem(imagePath);
+  if (!preparedItem) {
    return hoxiFailure(@"clipboard_image_load_failed");
   }
+ }
+ BOOL complete = NO;
+ NSArray<NSDictionary<NSPasteboardType, NSData *> *> *saved = hoxiSavePasteboardSnapshot(pb, &complete);
+ if (!complete) {
+  return hoxiFailure(@"clipboard_backup_too_large");
+ }
+ NSInteger expectedChangeCount = -1;
+ if (isImage) {
+  expectedChangeCount = hoxiWritePasteItem(pb, preparedItem);
  } else {
   expectedChangeCount = hoxiWritePasteText(pb, [text isKindOfClass:NSString.class] ? text : @"");
-  if (expectedChangeCount < 0) {
-   return hoxiFailure(@"clipboard_write_failed");
-  }
+ }
+ if (expectedChangeCount < 0) {
+  // [pb clearContents] already ran; restore saved snapshot using current changeCount.
+  hoxiRestorePasteboardSnapshot(pb, saved, pb.changeCount);
+  return hoxiFailure(isImage ? @"clipboard_image_load_failed" : @"clipboard_write_failed");
  }
  if (!hoxiFrontIs(pid)) {
   hoxiRestorePasteboardSnapshot(pb, saved, expectedChangeCount);
@@ -158,4 +222,8 @@ NSDictionary *hoxiPasteForeground(pid_t pid, NSString *text, NSString *imagePath
  usleep(180000);
  hoxiRestorePasteboardSnapshot(pb, saved, expectedChangeCount);
  return @{};
+}
+
+NSDictionary *hoxiPasteForeground(pid_t pid, NSString *text, NSString *imagePath) {
+ return hoxiPasteToPasteboard([NSPasteboard generalPasteboard], pid, text, imagePath);
 }

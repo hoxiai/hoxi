@@ -86,6 +86,40 @@ func TestWaitBadgeChangedZeroScreenshot(t *testing.T) {
 	}
 }
 
+func TestWaitBadgeChangedTimeoutReturnsLatestBadge(t *testing.T) {
+	app := App{ID: "201:1", PID: 201, Name: "WeChat", BundleID: "com.tencent.xinWeChat", Path: "/Applications/WeChat.app/Contents/MacOS/WeChat", Started: "1"}
+	win := Window{ID: "w1", Title: "WeChat", Bounds: Rect{X: 0, Y: 0, Width: 800, Height: 600}}
+	be := &dynamicBadgeBackend{
+		apps:     []App{app},
+		snapshot: Snapshot{App: app, Windows: []Window{win}, WindowID: "w1", ElementsComplete: true},
+		badges:   map[int]string{201: "1"},
+	}
+	svc := NewWithBackend(be)
+	svc.badgePollInterval = 15 * time.Millisecond
+	scope := Scope{SessionID: "ses_badge_timeout", Directory: t.TempDir()}
+	if _, err := svc.Authorize(context.Background(), scope, app.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Change badge from "1" -> "3" while waiting specifically for "5", then let it time out.
+	go func() {
+		time.Sleep(35 * time.Millisecond)
+		be.setBadge(201, "3")
+	}()
+
+	res, err := svc.WaitWithOptions(
+		context.Background(), scope, "", 160*time.Millisecond,
+		ObserveOptions{Image: false},
+		&WaitCondition{Kind: "badge_changed", Name: "5"},
+	)
+	if err != nil {
+		t.Fatalf("Wait badge_changed failed: %v", err)
+	}
+	if res.ConditionStatus != "timed_out" || res.PreviousBadge != "1" || res.Badge != "3" {
+		t.Fatalf("expected timed_out with PreviousBadge=\"1\" Badge=\"3\", got %+v", res)
+	}
+}
+
 func TestWatchBadgesEmitsChangesAndExcludesBlockedApps(t *testing.T) {
 	wechat := App{ID: "301:1", PID: 301, Name: "WeChat", BundleID: "com.tencent.xinWeChat", Path: "/Applications/WeChat.app/Contents/MacOS/WeChat", Started: "1"}
 	terminal := App{ID: "302:1", PID: 302, Name: "Terminal", BundleID: "com.apple.Terminal", Path: "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal", Started: "1"}

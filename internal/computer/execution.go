@@ -287,7 +287,7 @@ func (s *Service) execute(ctx context.Context, scope Scope, a Action, opts Obser
 		a.PointProvided = true
 	}
 	if a.Action == "type" && strings.TrimSpace(a.ImagePath) != "" {
-		resolvedImg, rErr := ResolvePasteImagePath(scope.Directory, a.ImagePath)
+		resolvedImg, rErr := ResolvePasteImagePathForScope(scope, a.ImagePath)
 		if rErr != nil {
 			return rErr
 		}
@@ -435,6 +435,9 @@ func (s *Service) dispatchBackgroundOnly(
 	element Element,
 	markUncertain func(),
 ) (string, string, error) {
+	if isolated && a.Action == "type" && strings.TrimSpace(a.ImagePath) != "" {
+		return "", "", errors.New("clipboard_image_paste_unsupported_on_platform")
+	}
 	if !isolated && (a.Action == "focus" || a.Action == "drag" || a.Action == "move") {
 		return "", "", errBackgroundActionUnsupported
 	}

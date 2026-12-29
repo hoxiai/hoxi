@@ -201,6 +201,9 @@ func (v *virtualDesktopBackend) CaptureRegion(ctx context.Context, _ App, window
 }
 
 func (v *virtualDesktopBackend) SemanticInput(ctx context.Context, _ App, _ Window, element Element, action Action) error {
+	if strings.TrimSpace(action.ImagePath) != "" {
+		return errors.New("clipboard_image_paste_unsupported_on_platform")
+	}
 	var resp struct {
 		OK    bool   `json:"ok"`
 		Error string `json:"error"`
@@ -226,6 +229,9 @@ func (v *virtualDesktopBackend) BackgroundInput(ctx context.Context, app App, wi
 }
 
 func (v *virtualDesktopBackend) Input(ctx context.Context, _ App, window Window, action Action) error {
+	if strings.TrimSpace(action.ImagePath) != "" {
+		return errors.New("clipboard_image_paste_unsupported_on_platform")
+	}
 	payload := map[string]any{
 		"operation":    "input",
 		"windowID":     window.ID,

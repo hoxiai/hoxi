@@ -1,13 +1,80 @@
 package computer
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
+	"encoding/json"
+	"hash/crc32"
+	"image"
 	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func writeRealPNG(t *testing.T, path string, w, h int) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	img.Set(0, 0, color.RGBA{R: 10, G: 20, B: 30, A: 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeFakeIHDRPNG(t *testing.T, path string, w, h uint32) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Minimal valid PNG header (signature + CRC-verified IHDR + IEND) with huge dimensions.
+	var ihdr bytes.Buffer
+	ihdr.WriteString("IHDR")
+	_ = binary.Write(&ihdr, binary.BigEndian, w)
+	_ = binary.Write(&ihdr, binary.BigEndian, h)
+	ihdr.Write([]byte{8, 6, 0, 0, 0}) // bitDepth=8, RGBA, compression/filter/interlace=0
+
+	var buf bytes.Buffer
+	buf.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	_ = binary.Write(&buf, binary.BigEndian, uint32(13))
+	buf.Write(ihdr.Bytes())
+	_ = binary.Write(&buf, binary.BigEndian, crc32.ChecksumIEEE(ihdr.Bytes()))
+	// Append valid IEND chunk so strict parsers accept the container metadata.
+	_ = binary.Write(&buf, binary.BigEndian, uint32(0))
+	buf.WriteString("IEND")
+	_ = binary.Write(&buf, binary.BigEndian, crc32.ChecksumIEEE([]byte("IEND")))
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeFakeHeaderBMP(t *testing.T, path string, w, h int32) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 54)
+	buf[0], buf[1] = 'B', 'M'
+	binary.LittleEndian.PutUint32(buf[2:6], uint32(len(buf)))
+	binary.LittleEndian.PutUint32(buf[10:14], 54)
+	binary.LittleEndian.PutUint32(buf[14:18], 40) // BITMAPINFOHEADER
+	binary.LittleEndian.PutUint32(buf[18:22], uint32(w))
+	binary.LittleEndian.PutUint32(buf[22:26], uint32(h))
+	binary.LittleEndian.PutUint16(buf[26:28], 1)
+	binary.LittleEndian.PutUint16(buf[28:30], 24)
+	if err := os.WriteFile(path, buf, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestValidateActionPasteAndImagePath(t *testing.T) {
 	obs := strings.Repeat("a", 32)
@@ -48,13 +115,7 @@ func TestResolvePasteImagePathSecurity(t *testing.T) {
 
 	// Real PNG inside workspace succeeds.
 	validPNG := filepath.Join(ws, "assets", "reply.png")
-	if err := os.MkdirAll(filepath.Dir(validPNG), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	pngHeader := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
-	if err := os.WriteFile(validPNG, pngHeader, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeRealPNG(t, validPNG, 8, 8)
 	got, err := ResolvePasteImagePath(ws, "assets/reply.png")
 	if err != nil {
 		t.Fatalf("valid relative workspace PNG rejected: %v", err)
@@ -75,9 +136,7 @@ func TestResolvePasteImagePathSecurity(t *testing.T) {
 
 	// Outside workspace image rejected.
 	outsidePNG := filepath.Join(outside, "leak.png")
-	if err := os.WriteFile(outsidePNG, pngHeader, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeRealPNG(t, outsidePNG, 8, 8)
 	if _, err := ResolvePasteImagePath(ws, outsidePNG); err == nil || err.Error() != "image_path_outside_workspace" {
 		t.Fatalf("expected image_path_outside_workspace for outside file, got %v", err)
 	}
@@ -93,26 +152,101 @@ func TestResolvePasteImagePathSecurity(t *testing.T) {
 
 	// Protected dot-directory (.git / .ssh) inside workspace rejected.
 	gitPNG := filepath.Join(ws, ".git", "secret.png")
-	if err := os.MkdirAll(filepath.Dir(gitPNG), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(gitPNG, pngHeader, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeRealPNG(t, gitPNG, 8, 8)
 	if _, err := ResolvePasteImagePath(ws, ".git/secret.png"); err == nil || err.Error() != "image_path_outside_workspace" {
 		t.Fatalf("expected protected .git path rejection, got %v", err)
 	}
 
 	// .hoxi/attachments inside workspace is allowed (for generated/attached media).
 	attPNG := filepath.Join(ws, ".hoxi", "attachments", "clip.png")
-	if err := os.MkdirAll(filepath.Dir(attPNG), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(attPNG, pngHeader, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeRealPNG(t, attPNG, 8, 8)
 	if _, err := ResolvePasteImagePath(ws, ".hoxi/attachments/clip.png"); err != nil {
 		t.Fatalf("expected .hoxi/attachments image to be allowed, got %v", err)
+	}
+}
+
+func TestResolvePasteImagePathDimensionsAndGlobalAttachmentScope(t *testing.T) {
+	hoxiHome := filepath.Join(t.TempDir(), ".hoxi")
+	t.Setenv("HOXI_HOME", hoxiHome)
+	wsA := t.TempDir()
+	wsB := t.TempDir()
+
+	// 1. Decompression bomb / oversized dimension protection.
+	hugeSidePNG := filepath.Join(wsA, "huge-side.png")
+	writeFakeIHDRPNG(t, hugeSidePNG, 20000, 100)
+	if _, err := ResolvePasteImagePath(wsA, "huge-side.png"); err == nil || err.Error() != "image_dimensions_exceed_limit" {
+		t.Fatalf("expected image_dimensions_exceed_limit for 20000x100 PNG, got %v", err)
+	}
+	hugePixelsPNG := filepath.Join(wsA, "huge-pixels.png")
+	writeFakeIHDRPNG(t, hugePixelsPNG, 9000, 9000) // 81MP > 64MP
+	if _, err := ResolvePasteImagePath(wsA, "huge-pixels.png"); err == nil || err.Error() != "image_dimensions_exceed_limit" {
+		t.Fatalf("expected image_dimensions_exceed_limit for 9000x9000 PNG, got %v", err)
+	}
+	hugeBMP := filepath.Join(wsA, "huge.bmp")
+	writeFakeHeaderBMP(t, hugeBMP, 20000, 10)
+	if _, err := ResolvePasteImagePath(wsA, "huge.bmp"); err == nil || err.Error() != "image_dimensions_exceed_limit" {
+		t.Fatalf("expected image_dimensions_exceed_limit for 20000x10 BMP, got %v", err)
+	}
+	corruptPNG := filepath.Join(wsA, "corrupt.png")
+	if err := os.WriteFile(corruptPNG, append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, bytes.Repeat([]byte{0xff}, 32)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolvePasteImagePath(wsA, "corrupt.png"); err == nil || err.Error() != "unsupported_image_format" {
+		t.Fatalf("expected unsupported_image_format for corrupt PNG, got %v", err)
+	}
+
+	// 2. Global ~/.hoxi/attachments ownership enforcement (no cross-session leaks).
+	attRoot := filepath.Join(hoxiHome, "attachments")
+	writeAtt := func(id, filename, sessionID, dir string) string {
+		t.Helper()
+		attDir := filepath.Join(attRoot, id)
+		blobPath := filepath.Join(attDir, "blob_"+filename)
+		writeRealPNG(t, blobPath, 4, 4)
+		metaBytes, _ := json.Marshal(map[string]any{
+			"id":        id,
+			"sessionID": sessionID,
+			"directory": dir,
+			"filename":  filename,
+		})
+		if err := os.WriteFile(filepath.Join(attDir, "meta.json"), metaBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return blobPath
+	}
+
+	sessABlob := writeAtt("att_100_aabbcc", "photo.png", "ses_A", wsA)
+	// Same session succeeds.
+	if _, err := ResolvePasteImagePathForScope(Scope{SessionID: "ses_A", Directory: wsA}, sessABlob); err != nil {
+		t.Fatalf("expected own session global attachment to succeed, got %v", err)
+	}
+	// Different session (even in the same directory) MUST be rejected.
+	if _, err := ResolvePasteImagePathForScope(Scope{SessionID: "ses_B", Directory: wsA}, sessABlob); err == nil || err.Error() != "image_path_outside_workspace" {
+		t.Fatalf("expected cross-session global attachment rejection, got %v", err)
+	}
+	// Missing sessionID MUST be rejected when attachment belongs to ses_A.
+	if _, err := ResolvePasteImagePath(wsA, sessABlob); err == nil || err.Error() != "image_path_outside_workspace" {
+		t.Fatalf("expected scopeless caller rejection for session-owned attachment, got %v", err)
+	}
+
+	// Directory-scoped attachment (empty sessionID) only matches its own directory.
+	dirABlob := writeAtt("att_200_ddeeff", "draft.png", "", wsA)
+	if _, err := ResolvePasteImagePathForScope(Scope{SessionID: "ses_A", Directory: wsA}, dirABlob); err != nil {
+		t.Fatalf("expected directory-scoped global attachment in matching workspace to succeed, got %v", err)
+	}
+	if _, err := ResolvePasteImagePathForScope(Scope{SessionID: "ses_B", Directory: wsB}, dirABlob); err == nil || err.Error() != "image_path_outside_workspace" {
+		t.Fatalf("expected directory-scoped global attachment in other workspace to fail, got %v", err)
+	}
+
+	// Unowned / stray file inside global attachments dir MUST be rejected.
+	stray := filepath.Join(attRoot, "stray.png")
+	writeRealPNG(t, stray, 4, 4)
+	if _, err := ResolvePasteImagePathForScope(Scope{SessionID: "ses_A", Directory: wsA}, stray); err == nil || err.Error() != "image_path_outside_workspace" {
+		t.Fatalf("expected stray global attachment rejection, got %v", err)
+	}
+	// Attachment with neither sessionID nor directory MUST be rejected.
+	unowned := writeAtt("att_300_112233", "anon.png", "", "")
+	if _, err := ResolvePasteImagePathForScope(Scope{SessionID: "ses_A", Directory: wsA}, unowned); err == nil || err.Error() != "image_path_outside_workspace" {
+		t.Fatalf("expected unowned global attachment rejection, got %v", err)
 	}
 }
 
@@ -146,10 +280,7 @@ func (b *pasteTestBackend) SemanticInput(context.Context, App, Window, Element, 
 func TestPasteBypassesSemanticAndRefusesBackgroundOnly(t *testing.T) {
 	ws := t.TempDir()
 	imgFile := filepath.Join(ws, "send.png")
-	// Write a valid PNG header + payload.
-	if err := os.WriteFile(imgFile, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13}, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeRealPNG(t, imgFile, 8, 8)
 	_ = makeTestJPEG(t, 20, 20, color.RGBA{R: 10, G: 20, B: 30, A: 255})
 
 	app := App{ID: "100:1", PID: 100, Name: "WeChat", BundleID: "com.tencent.xinWeChat", Path: "/Applications/WeChat.app/Contents/MacOS/WeChat", Started: "1"}

@@ -118,6 +118,28 @@ func TestVirtualDesktopGrantIsolationAndCleanupLifecycle(t *testing.T) {
 		t.Fatal("expected switching isolated virtual desktop to foreground to be rejected")
 	}
 
+	// Image paste is not supported inside isolated virtual desktop containers and must fail honestly.
+	imgPath := filepath.Join(scope.Directory, "clip.png")
+	writeRealPNG(t, imgPath, 8, 8)
+	snap2, err := s.Observe(context.Background(), scope, "one", false)
+	if err != nil {
+		t.Fatalf("second observe failed: %v", err)
+	}
+	err = s.Execute(context.Background(), scope, Action{
+		Action: "type", ObservationID: snap2.ObservationID, WindowID: "one",
+		X: 20, Y: 20, PointProvided: true, ImagePath: "clip.png",
+	})
+	if err == nil || err.Error() != "clipboard_image_paste_unsupported_on_platform" {
+		t.Fatalf("expected clipboard_image_paste_unsupported_on_platform on virtual desktop Execute, got %v", err)
+	}
+	vbe := &virtualDesktopBackend{}
+	if err := vbe.Input(context.Background(), vdBase.app, Window{ID: "one"}, Action{Action: "type", ImagePath: imgPath}); err == nil || err.Error() != "clipboard_image_paste_unsupported_on_platform" {
+		t.Fatalf("expected clipboard_image_paste_unsupported_on_platform on virtualDesktopBackend.Input, got %v", err)
+	}
+	if err := vbe.SemanticInput(context.Background(), vdBase.app, Window{ID: "one"}, Element{ID: 1}, Action{Action: "type", ImagePath: imgPath}); err == nil || err.Error() != "clipboard_image_paste_unsupported_on_platform" {
+		t.Fatalf("expected clipboard_image_paste_unsupported_on_platform on virtualDesktopBackend.SemanticInput, got %v", err)
+	}
+
 	s.Revoke(scope)
 	if cleaned.Load() != 1 {
 		t.Fatalf("expected container cleanup to run once on Revoke, got %d", cleaned.Load())

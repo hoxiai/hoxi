@@ -170,6 +170,7 @@ func (s *Service) WaitWithOptions(ctx context.Context, scope Scope, window strin
 		poll, done := context.WithTimeout(op, duration)
 		defer done()
 		initial := sanitizeAppBadge(bb.AppBadge(poll, targetApp))
+		latest := initial
 		firstCheck := strings.TrimSpace(condition.Name) != ""
 		for poll.Err() == nil {
 			var cur string
@@ -181,7 +182,11 @@ func (s *Service) WaitWithOptions(ctx context.Context, scope Scope, window strin
 					break
 				}
 				cur = sanitizeAppBadge(bb.AppBadge(poll, targetApp))
+				if poll.Err() != nil {
+					break
+				}
 			}
+			latest = cur
 			if condition.matchesBadge(initial, cur) {
 				out := result(nil, "matched")
 				out.Badge = cur
@@ -204,7 +209,7 @@ func (s *Service) WaitWithOptions(ctx context.Context, scope Scope, window strin
 			return WaitResult{}, errors.New("app_permission_changed")
 		}
 		out := result(nil, "timed_out")
-		out.Badge = initial
+		out.Badge = latest
 		out.PreviousBadge = initial
 		return out, nil
 	}

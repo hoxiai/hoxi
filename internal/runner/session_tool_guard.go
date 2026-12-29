@@ -74,6 +74,67 @@ func isReadOnlyScheduleAction(action string) bool {
 	}
 }
 
+func isValidComputerBatchStepAction(action string) bool {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "click", "drag", "scroll", "type", "key", "focus", "move":
+		return true
+	default:
+		return false
+	}
+}
+
+func extractComputerBatchActions(args map[string]interface{}) ([]string, bool) {
+	if args == nil || hasFoldedKeyCollision(args, "steps") {
+		return nil, false
+	}
+	rawSteps, ok := foldedArg(args, "steps")
+	if !ok || rawSteps == nil {
+		return nil, false
+	}
+	var stepMaps []map[string]interface{}
+	switch v := rawSteps.(type) {
+	case []interface{}:
+		if len(v) == 0 || len(v) > 8 {
+			return nil, false
+		}
+		stepMaps = make([]map[string]interface{}, 0, len(v))
+		for _, item := range v {
+			m, ok := item.(map[string]interface{})
+			if !ok || m == nil {
+				return nil, false
+			}
+			stepMaps = append(stepMaps, m)
+		}
+	case []map[string]interface{}:
+		if len(v) == 0 || len(v) > 8 {
+			return nil, false
+		}
+		stepMaps = v
+	default:
+		return nil, false
+	}
+	acts := make([]string, 0, len(stepMaps))
+	for _, m := range stepMaps {
+		if hasFoldedKeyCollision(m, "action") {
+			return nil, false
+		}
+		rawAct, hasAct := foldedArg(m, "action")
+		if !hasAct {
+			return nil, false
+		}
+		actStr, ok := rawAct.(string)
+		if !ok {
+			return nil, false
+		}
+		norm := strings.ToLower(strings.TrimSpace(actStr))
+		if !isValidComputerBatchStepAction(norm) {
+			return nil, false
+		}
+		acts = append(acts, norm)
+	}
+	return acts, true
+}
+
 func isHighRiskMCPToolName(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	if lower == "" {
@@ -108,12 +169,14 @@ func sessionDeniedToolReason(rec SessionRecord, toolName string, args map[string
 		}
 	}
 	effectiveArgs := args
+	invalidBuiltInArgs := false
 	if browserArgs, matched, valid := unwrapHoxiBrowserMCPCall(toolName, args); matched {
 		matchTool = BuiltInBrowserMCPToolName
 		if valid {
 			effectiveArgs = browserArgs
 		} else {
 			effectiveArgs = map[string]interface{}{}
+			invalidBuiltInArgs = true
 		}
 	} else if computerArgs, matched, valid := unwrapHoxiComputerMCPCall(toolName, args); matched {
 		matchTool = BuiltInComputerMCPToolName
@@ -121,10 +184,15 @@ func sessionDeniedToolReason(rec SessionRecord, toolName string, args map[string
 			effectiveArgs = computerArgs
 		} else {
 			effectiveArgs = map[string]interface{}{}
+			invalidBuiltInArgs = true
 		}
 	}
-	act := strings.ToLower(strings.TrimSpace(firstString(effectiveArgs["action"], effectiveArgs["Action"])))
-	mcpTarget := strings.ToLower(strings.TrimSpace(firstString(args["tool"], args["toolName"], args["ToolName"], args["name"], args["Name"])))
+	actCollision := invalidBuiltInArgs || hasFoldedKeyCollision(effectiveArgs, "action")
+	act := ""
+	if !actCollision {
+		act = strings.ToLower(strings.TrimSpace(foldedStringArg(effectiveArgs, "action")))
+	}
+	mcpTarget := strings.ToLower(strings.TrimSpace(foldedStringArg(args, "tool", "toolName", "tool_name", "name")))
 
 	for _, rule := range rec.DeniedTools {
 		r := strings.ToLower(strings.TrimSpace(rule))
@@ -143,6 +211,9 @@ func sessionDeniedToolReason(rec SessionRecord, toolName string, args map[string
 		}
 		if matchedPrefix != "" {
 			sub := strings.TrimPrefix(r, matchedPrefix+":")
+			if sub != "" && actCollision {
+				return fmt.Sprintf("invalid or colliding action arguments on %q are disabled for this session", toolName), true
+			}
 			if sub == "write" {
 				switch matchedPrefix {
 				case "hoxi_browser":
@@ -165,7 +236,17 @@ func sessionDeniedToolReason(rec SessionRecord, toolName string, args map[string
 			} else if sub != "" && matchedPrefix == "hoxi_browser" && act == "batch" {
 				stepActs, ok := extractSafeBrowserBatchActions(effectiveArgs)
 				if !ok {
-					return fmt.Sprintf("invalid browser batch action is disabled for this session"), true
+					return "invalid browser batch action is disabled for this session", true
+				}
+				for _, sa := range stepActs {
+					if sa == sub {
+						return fmt.Sprintf("tool action %q:%q inside batch is disabled for this session", toolName, sa), true
+					}
+				}
+			} else if sub != "" && matchedPrefix == "hoxi_computer" && act == "batch" {
+				stepActs, ok := extractComputerBatchActions(effectiveArgs)
+				if !ok {
+					return "invalid computer batch action is disabled for this session", true
 				}
 				for _, sa := range stepActs {
 					if sa == sub {
@@ -210,13 +291,9 @@ func sessionOpenCodeDeniedToolReason(rec SessionRecord, item map[string]interfac
 		for k, v := range meta {
 			args[k] = v
 		}
-	} else if _, hasAct := args["action"]; !hasAct {
-		if _, hasCapAct := args["Action"]; !hasCapAct {
-			if v, ok := meta["action"]; ok {
-				args["action"] = v
-			} else if v, ok := meta["Action"]; ok {
-				args["Action"] = v
-			}
+	} else if _, hasAct := foldedArg(args, "action"); !hasAct {
+		if v, ok := foldedArg(meta, "action"); ok {
+			args["action"] = v
 		}
 	}
 	candidates := []string{

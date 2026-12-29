@@ -140,7 +140,7 @@ func ClassifyHighRiskRequest(item map[string]interface{}, worktree string) HighR
 }
 
 func approvalDecisionIsolatedWithScope(item map[string]interface{}, pol ApprovalPolicy, rules map[string]interface{}, worktree string, isolated bool, scope sandbox.PathScope) (bool, bool, []string) {
-	if CrossesWorkWorkspace(item, worktree) {
+	if crossesAnyWorkWorkspace(item, worktree) {
 		return false, false, nil
 	}
 	// Fast baseline: evaluate without high-risk exemptions first so baseline
@@ -182,7 +182,7 @@ func approvalDecisionIsolatedWithScope(item map[string]interface{}, pol Approval
 }
 
 func classifyHighRiskRequest(item map[string]interface{}, worktree string) HighRiskClassification {
-	if CrossesWorkWorkspace(item, worktree) {
+	if crossesAnyWorkWorkspace(item, worktree) {
 		return HighRiskClassification{NonExemptable: true}
 	}
 	var acc highRiskAccumulator

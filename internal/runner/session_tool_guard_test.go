@@ -213,3 +213,122 @@ func TestClaudeAndGeminiHooksEnforceSessionDeniedTools(t *testing.T) {
 		t.Fatalf("expected OpenCode readonly hoxi_browser snapshot with map args allowed, got deny: %q", reason)
 	}
 }
+
+func TestSessionDeniedToolReasonFoldedKeysAndComputerBatch(t *testing.T) {
+	t.Parallel()
+
+	// 1. Folded uppercase/mixed-case action keys cannot bypass tool:action or tool:write rules.
+	recActions := SessionRecord{
+		DeniedTools: normalizeDeniedTools([]string{
+			"hoxi_computer:click",
+			"hoxi_browser:click",
+		}),
+	}
+	for _, tc := range []struct {
+		name string
+		tool string
+		args map[string]interface{}
+	}{
+		{"hoxi_computer uppercase ACTION click", "hoxi_computer", map[string]interface{}{"ACTION": "click"}},
+		{"hoxi_computer mixed-case aCtIoN click", "hoxi_computer", map[string]interface{}{"aCtIoN": "CLICK"}},
+		{"hoxi_computer call_mcp_tool ACTION click", "call_mcp_tool", map[string]interface{}{
+			"ServerName": "hoxi-computer", "ToolName": "hoxi_computer",
+			"Arguments": map[string]interface{}{"ACTION": "click"},
+		}},
+		{"hoxi_computer colliding action keys fail closed", "hoxi_computer", map[string]interface{}{"action": "status", "ACTION": "click"}},
+		{"hoxi_browser uppercase ACTION click", "hoxi_browser", map[string]interface{}{"ACTION": "click"}},
+		{"hoxi_browser colliding action keys fail closed", "hoxi_browser", map[string]interface{}{"action": "snapshot", "ACTION": "click"}},
+		{"hoxi_browser batch with uppercase ACTION click", "hoxi_browser", map[string]interface{}{
+			"action": "batch",
+			"steps":  []interface{}{map[string]interface{}{"ACTION": "click", "selector": "@e1"}},
+		}},
+	} {
+		if _, denied := sessionDeniedToolReason(recActions, tc.tool, tc.args); !denied {
+			t.Errorf("%s: expected deny, got allow", tc.name)
+		}
+	}
+	if _, denied := sessionDeniedToolReason(recActions, "hoxi_computer", map[string]interface{}{"ACTION": "status"}); denied {
+		t.Error("expected hoxi_computer ACTION=status to remain allowed when only click is denied")
+	}
+	if _, denied := sessionDeniedToolReason(recActions, "hoxi_browser", map[string]interface{}{"ACTION": "snapshot"}); denied {
+		t.Error("expected hoxi_browser ACTION=snapshot to remain allowed when only click is denied")
+	}
+	// OpenCode permission item helper also catches uppercase ACTION without clobbering it.
+	ocUpperClick := map[string]interface{}{
+		"permission": "hoxi_browser",
+		"metadata":   map[string]interface{}{"tool": "hoxi_browser", "action": "snapshot", "args": map[string]interface{}{"ACTION": "click"}},
+	}
+	if _, denied := sessionOpenCodeDeniedToolReason(recActions, ocUpperClick); !denied {
+		t.Error("expected OpenCode hoxi_browser with ACTION=click to be denied")
+	}
+
+	// 2. hoxi_computer batch smuggling against DeniedTools: ["hoxi_computer:type"].
+	recNoType := SessionRecord{
+		DeniedTools: normalizeDeniedTools([]string{"hoxi_computer:type"}),
+	}
+	deniedBatches := []struct {
+		name string
+		tool string
+		args map[string]interface{}
+	}{
+		{"direct batch containing type", "hoxi_computer", map[string]interface{}{
+			"action": "batch",
+			"steps": []interface{}{
+				map[string]interface{}{"action": "click", "x": 10, "y": 20},
+				map[string]interface{}{"action": "type", "text": "secret"},
+			},
+		}},
+		{"batch with uppercase ACTION and STEPS", "hoxi_computer", map[string]interface{}{
+			"ACTION": "BATCH",
+			"STEPS": []interface{}{
+				map[string]interface{}{"ACTION": "TYPE", "text": "secret"},
+			},
+		}},
+		{"call_mcp_tool wrapped computer batch containing type", "call_mcp_tool", map[string]interface{}{
+			"ServerName": "hoxi-computer",
+			"ToolName":   "hoxi_computer",
+			"Arguments": map[string]interface{}{
+				"action": "batch",
+				"steps":  []interface{}{map[string]interface{}{"Action": "type", "text": "pw"}},
+			},
+		}},
+		{"batch with colliding step action keys fails closed", "hoxi_computer", map[string]interface{}{
+			"action": "batch",
+			"steps":  []interface{}{map[string]interface{}{"action": "click", "Action": "type"}},
+		}},
+		{"batch with colliding top-level steps keys fails closed", "hoxi_computer", map[string]interface{}{
+			"action": "batch",
+			"steps":  []interface{}{map[string]interface{}{"action": "click"}},
+			"Steps":  []interface{}{map[string]interface{}{"action": "type"}},
+		}},
+		{"batch with empty steps fails closed", "hoxi_computer", map[string]interface{}{
+			"action": "batch",
+			"steps":  []interface{}{},
+		}},
+		{"batch with non-object step fails closed", "hoxi_computer", map[string]interface{}{
+			"action": "batch",
+			"steps":  []interface{}{"click"},
+		}},
+		{"batch with nested batch step fails closed", "hoxi_computer", map[string]interface{}{
+			"action": "batch",
+			"steps":  []interface{}{map[string]interface{}{"action": "batch", "steps": []interface{}{map[string]interface{}{"action": "type"}}}},
+		}},
+	}
+	for _, tc := range deniedBatches {
+		if _, denied := sessionDeniedToolReason(recNoType, tc.tool, tc.args); !denied {
+			t.Errorf("%s: expected deny, got allow", tc.name)
+		}
+	}
+
+	// Safe hoxi_computer batch containing only click/scroll remains allowed when only type is denied.
+	okBatch := map[string]interface{}{
+		"action": "batch",
+		"steps": []interface{}{
+			map[string]interface{}{"action": "click", "x": 10, "y": 20},
+			map[string]interface{}{"action": "scroll", "deltaY": -120},
+		},
+	}
+	if reason, denied := sessionDeniedToolReason(recNoType, "hoxi_computer", okBatch); denied {
+		t.Fatalf("expected non-type computer batch to be allowed, got deny: %q", reason)
+	}
+}

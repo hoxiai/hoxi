@@ -184,6 +184,32 @@ func isUnsafeHoxiBrowserBatch(args, meta map[string]interface{}) bool {
 	return false
 }
 
+func foldedRawArgAny(args map[string]interface{}, keys ...string) (val interface{}, found bool, conflict bool) {
+	if len(args) == 0 {
+		return nil, false, false
+	}
+	matches := 0
+	for k, raw := range args {
+		matched := false
+		for _, target := range keys {
+			if strings.EqualFold(strings.TrimSpace(k), target) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		matches++
+		if matches > 1 {
+			return nil, true, true
+		}
+		val = raw
+		found = true
+	}
+	return val, found, false
+}
+
 func isHoxiBrowserUpload(item map[string]interface{}) bool {
 	perm := permissionName(item)
 	meta := itemMetadata(item)
@@ -191,15 +217,19 @@ func isHoxiBrowserUpload(item map[string]interface{}) bool {
 	toolName := strings.ToLower(strings.TrimSpace(firstString(meta["tool"], toolObj["name"], firstPattern(item))))
 	args := parseToolArgs(meta["args"])
 	isBrowser := isHoxiBrowserToolAlias(perm) || isHoxiBrowserToolAlias(toolName)
-	if !isBrowser && toolName == "call_mcp_tool" {
-		srv, srvConflict := foldedArgsString(args, "ServerName")
-		tn, tnConflict := foldedArgsString(args, "ToolName")
+	if !isBrowser && (toolName == "call_mcp_tool" || toolName == "mcp_call_tool") {
+		serverKeys := []string{"ServerName", "server", "server_name"}
+		toolKeys := []string{"ToolName", "tool", "tool_name", "name"}
+		argKeys := []string{"Arguments", "args"}
+		srv, srvConflict := foldedArgsStringAny(args, serverKeys...)
+		tn, tnConflict := foldedArgsStringAny(args, toolKeys...)
 		if srvConflict || tnConflict {
-			return true
+			return anyFoldedArgsEquals(args, "hoxi-browser", serverKeys...) ||
+				anyFoldedArgsEquals(args, "hoxi_browser", toolKeys...)
 		}
-		if strings.EqualFold(strings.TrimSpace(srv), "hoxi-browser") && strings.EqualFold(strings.TrimSpace(tn), "hoxi_browser") {
+		if strings.EqualFold(strings.TrimSpace(srv), "hoxi-browser") || strings.EqualFold(strings.TrimSpace(tn), "hoxi_browser") {
 			isBrowser = true
-			rawInner, hasInner, innerConflict := foldedRawArg(args, "Arguments")
+			rawInner, hasInner, innerConflict := foldedRawArgAny(args, argKeys...)
 			if innerConflict || !hasInner {
 				return true
 			}

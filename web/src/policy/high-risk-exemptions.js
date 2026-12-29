@@ -35,6 +35,7 @@ import { isSafeLiteralAssignedBinaryWord } from "./trusted-exec-helpers.js";
 import { isCredentialEnvName, unattendedScriptCategoryWith } from "./unattended-policy.js";
 import { INDIRECT_EXPANSION, parseUnattendedScript } from "./unattended-shell.js";
 import { isHoxiComputerRequest } from "./computer-tool.js";
+import { crossesAnyWorkWorkspace } from "./work-workspace-scope.js";
 
 export const HIGH_RISK_EXEMPTIONS = [
   "env_secrets", "system_credentials", "credential_egress",
@@ -648,6 +649,10 @@ function classifyBashCommand(acc, cmd, worktree) {
  * non-exemptable structural floors. Mirrors ClassifyHighRiskRequest in Go.
  */
 export function classifyHighRiskRequest(input, options = {}) {
+  const authoritativeWorktree = String(options?.worktree ?? "").trim();
+  if (crossesAnyWorkWorkspace(input, authoritativeWorktree, { commandCandidates, destructiveScanForms, shellWords })) {
+    return { categories: [], nonExemptable: true };
+  }
   const acc = { cats: new Set(), nonExemptable: false };
   const perm = String(input?.permission || input?.type || "").toLowerCase().trim();
   const meta = input?.metadata || {};

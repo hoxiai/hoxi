@@ -17,6 +17,7 @@ import { isOpaqueShellCommand } from "./opaque-command.js";
 import { ENV_FILE_PATTERN, ENVRC_FILE_PATTERN, KEY_FILE_PATTERN, unwrapSandboxCommand, splitCommandChain, shellWords } from "./permission-policy.js";
 import { hasProtectedGitOutput } from "./git-output.js";
 import { BACKGROUND_CONTROL_PATTERN, isCredentialEnvNameLexical } from "./hoxi-path-risk.js";
+import { crossesWorkWorkspaceCommand } from "./work-workspace-scope.js";
 import { classifyWrappedHighRisk } from "./protected-shell-write.js";
 import { concretizeLiterals, shellExpansionNames } from "./shell-constants.js";
 import { attachedInlineCode, isInlineSafeNodeFlag } from "./inline-script-arguments.js";
@@ -59,6 +60,7 @@ export function unattendedCommandDecision(command) {
 // unpacked, and an opaque command is scanned again as raw text.
 function unattendedCommandCategory(command) {
   const cmd = unwrapSandboxCommand(String(command ?? ""));
+  if (crossesWorkWorkspaceCommand(cmd, "", { destructiveScanForms, shellWords }, true, 0)) return "secret";
   for (const form of destructiveScanForms(cmd)) {
     if (hasProtectedGitOutput(form, splitCommandChain, shellWords)) return "secret";
     const cat = scanUnattendedText(form);

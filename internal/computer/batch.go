@@ -150,7 +150,7 @@ func (s *Service) ExecuteBatch(
 		step.ObservationID = observationID
 		step.WindowID = windowID
 		if step.Action == "type" && strings.TrimSpace(step.ImagePath) != "" {
-			resolvedImg, rErr := ResolvePasteImagePath(scope.Directory, step.ImagePath)
+			resolvedImg, rErr := ResolvePasteImagePathForScope(scope, step.ImagePath)
 			if rErr != nil {
 				stepErr = rErr
 				receipt.FailedStep = idx + 1

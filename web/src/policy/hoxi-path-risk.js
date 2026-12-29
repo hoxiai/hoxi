@@ -1,7 +1,7 @@
 // Shared .hoxi global-home vs project-scratch path classification.
 // Mirrors internal/runner/shellpolicy/hoxi_path_risk.go and path constants
 // in internal/runner/shellpolicy/external_path_risk.go.
-import { cleanPolicyPath } from "./policy-paths.js";
+import { cleanPolicyPath, isAbsPolicyPath, joinPolicyPath } from "./policy-paths.js";
 
 export const BACKGROUND_CONTROL_PATTERN = String.raw`(?:\.hoxi/(?:browser-profile-background|computer-background-only|approval-project-grants\.json)|/api/hoxi/(?:computer/background-only|permission/project-grants))(?:$|[/\s;&|)'"*?.])`;
 
@@ -163,6 +163,13 @@ function matchGlobalHoxiHomePrefix(slash) {
     const rootDir = `${homeRoot}/`;
     if (!SENSITIVE_PATH_PREFIXES.some((sp) => rootDir.startsWith(sp)) && slash.startsWith(rootDir)) {
       return slash.slice(rootDir.length);
+    }
+  }
+  const userHome = configuredUserHomeSlash();
+  if (userHome) {
+    const userHoxiDir = `${userHome}/.hoxi/`;
+    if (!SENSITIVE_PATH_PREFIXES.some((sp) => userHoxiDir.startsWith(sp)) && slash.startsWith(userHoxiDir)) {
+      return slash.slice(userHoxiDir.length);
     }
   }
   for (const prefix of ["~/.hoxi/", "$home/.hoxi/", "${home}/.hoxi/"]) {
@@ -616,17 +623,143 @@ export function isProjectHoxiMemorySessionReadPath(rawPath) {
   return !isHoxiDisallowedScratchSeg(file, false) && !isHoxiProtectedStateFilename(file);
 }
 
+function hasDotDotSegment(p) {
+  return String(p || "").split(/[\\/]/).includes("..");
+}
+
+function isNonFileURL(s) {
+  const m = /^([a-z][a-z0-9+.-]*):\/\//i.exec(String(s || ""));
+  return Boolean(m && m[1].toLowerCase() !== "file");
+}
+
+function extractRelativeHoxiWorkspacesTail(slashTarget) {
+  const lower = slashTarget.toLowerCase();
+  if (lower === ".hoxi/workspaces" || lower.startsWith(".hoxi/workspaces/")) {
+    return slashTarget.slice(".hoxi/".length);
+  }
+  const idx = lower.indexOf("/.hoxi/workspaces/");
+  if (idx >= 0) return slashTarget.slice(idx + "/.hoxi/".length);
+  if (lower.endsWith("/.hoxi/workspaces")) return slashTarget.slice(slashTarget.length - "workspaces".length);
+  return null;
+}
+
+function configuredUserHomeSlash() {
+  const env = globalThis.process?.env;
+  if (!env) return "";
+  const userHome = env.HOME?.trim() || env.USERPROFILE?.trim();
+  if (!userHome) return "";
+  const cleaned = cleanPolicyPath(userHome).replace(/\/+$/, "").toLowerCase();
+  if (!cleaned.startsWith("/") && !/^[a-z]:\//.test(cleaned)) return "";
+  return cleaned;
+}
+
+function expandWorkWorkspacePathLexical(rawPath) {
+  const trimmed = String(rawPath || "").trim();
+  if (!trimmed || /[\x00\r\n]/.test(trimmed)) return "";
+  const slash = trimmed.replaceAll("\\", "/");
+  const lower = slash.toLowerCase();
+  if (isAbsPolicyPath(slash)) {
+    return cleanPolicyPath(slash).replace(/\/+$/, "").toLowerCase();
+  }
+  let rest = "";
+  if (lower.startsWith("~/")) rest = slash.slice(2);
+  else if (lower.startsWith("$home/")) rest = slash.slice("$home/".length);
+  else if (lower.startsWith("${home}/")) rest = slash.slice("${home}/".length);
+  else return "";
+  const lowerRest = rest.toLowerCase();
+  const userHome = configuredUserHomeSlash();
+  if (lowerRest === ".hoxi" || lowerRest.startsWith(".hoxi/")) {
+    const base = userHome ? `${userHome}/.hoxi` : configuredHoxiHomeSlash();
+    if (!base) return "";
+    return cleanPolicyPath(`${base}${rest.slice(".hoxi".length)}`).replace(/\/+$/, "").toLowerCase();
+  }
+  if (!userHome) return "";
+  return cleanPolicyPath(`${userHome}/${rest}`).replace(/\/+$/, "").toLowerCase();
+}
+
+function workWorkspaceRootAndScope(worktree) {
+  const root = expandWorkWorkspacePathLexical(worktree);
+  if (!root) return null;
+  if (root.endsWith("/workspaces")) {
+    const rest = matchGlobalHoxiHomePrefix(root + "/");
+    return rest?.startsWith("workspaces/") ? { root, scope: "workspaces" } : null;
+  }
+  if (!root.includes("/workspaces/")) return null;
+  const scope = matchGlobalHoxiHomePrefix(root);
+  if (!scope?.startsWith("workspaces/")) return null;
+  return { root, scope: scope.replace(/\/+$/, "") };
+}
+
+export function isAppOnlyWorkWorkspace(worktree) {
+  const ws = workWorkspaceRootAndScope(worktree);
+  return Boolean(ws && ws.scope.split("/").length === 3);
+}
+
+function outsideResolvedWorkWorkspaceTarget(worktree, target, explicitSubdir) {
+  const ws = workWorkspaceRootAndScope(worktree);
+  if (!ws || ws.scope.split("/").length < 3) return true;
+  if (hasDotDotSegment(target)) return true;
+  const expanded = expandWorkWorkspacePathLexical(target);
+  if (!expanded) return true;
+  if (expanded === ws.root) return false;
+  if (!expanded.startsWith(ws.root + "/")) return true;
+  if (ws.scope.split("/").length === 3) {
+    const rel = expanded.slice(ws.root.length + 1);
+    return rel.includes("/") || (explicitSubdir && rel !== "");
+  }
+  return false;
+}
+
 // UI mirror only. Go also checks the actual session root and follows symlinks.
 export function outsideWorkWorkspace(worktree, target) {
-  const root = String(worktree || "").trim().replaceAll("\\", "/").replace(/\/+$/, "");
-  const path = String(target || "").trim().replaceAll("\\", "/");
-  if (!path.toLowerCase().includes("/workspaces/")) {
-    return root.includes("/workspaces/") && path.split("/").includes("..");
+  let raw = String(target || "").trim();
+  if (!raw) return false;
+  if (raw.toLowerCase().startsWith("file://")) {
+    raw = raw.slice("file://".length).replace(/^localhost(?=\/)/i, "");
+    if (!raw) return false;
   }
-  if (!matchGlobalHoxiHomePrefix(path.toLowerCase())?.startsWith("workspaces/")) return false;
-  const scope = matchGlobalHoxiHomePrefix(root.toLowerCase());
-  if (!scope?.startsWith("workspaces/") || scope.split("/").length < 3) return true;
-  if (path === root) return false;
-  if (!path.startsWith(root + "/") || path.split("/").includes("..")) return true;
-  return scope.split("/").length === 3 && path.slice(root.length + 1).includes("/");
+  const slashTarget = raw.replaceAll("\\", "/");
+  const lowerTarget = slashTarget.toLowerCase();
+  const explicitSubdir = slashTarget.endsWith("/");
+  const isHomePrefixed = lowerTarget.startsWith("~/") || lowerTarget.startsWith("$home/") || lowerTarget.startsWith("${home}/");
+
+  if (!isAbsPolicyPath(slashTarget) && !isHomePrefixed) {
+    if (isNonFileURL(slashTarget)) return false;
+    const tail = extractRelativeHoxiWorkspacesTail(slashTarget);
+    if (tail !== null) {
+      if (hasDotDotSegment(slashTarget)) return true;
+      let checked = false;
+      const hoxiHome = configuredHoxiHomeSlash();
+      if (hoxiHome) {
+        checked = true;
+        if (outsideResolvedWorkWorkspaceTarget(worktree, `${hoxiHome}/${tail}`, explicitSubdir)) return true;
+      }
+      if (outsideResolvedWorkWorkspaceTarget(worktree, `~/.hoxi/${tail}`, explicitSubdir)) return true;
+      return !checked;
+    }
+    const ws = workWorkspaceRootAndScope(worktree);
+    if (!ws) {
+      const lowerWT = String(worktree || "").trim().replaceAll("\\", "/").toLowerCase();
+      return (lowerWT.includes("/workspaces/") || lowerWT.endsWith("/workspaces")) && hasDotDotSegment(slashTarget);
+    }
+    if (hasDotDotSegment(slashTarget)) return true;
+    if (ws.scope.split("/").length < 3) {
+      return slashTarget.includes("/") || explicitSubdir;
+    }
+    const joined = cleanPolicyPath(joinPolicyPath(ws.root, slashTarget)).replace(/\/+$/, "").toLowerCase();
+    if (joined === ws.root) return false;
+    if (!joined.startsWith(ws.root + "/")) return true;
+    if (ws.scope.split("/").length === 3) {
+      const rel = joined.slice(ws.root.length + 1);
+      return rel.includes("/") || (explicitSubdir && rel !== "");
+    }
+    return false;
+  }
+
+  let matchInput = lowerTarget.replace(/\/+$/, "");
+  if (matchInput.endsWith("/workspaces")) matchInput += "/";
+  else if (!matchInput.includes("/workspaces/")) return false;
+  const rest = matchGlobalHoxiHomePrefix(matchInput);
+  if (!rest?.startsWith("workspaces/")) return false;
+  return outsideResolvedWorkWorkspaceTarget(worktree, raw, explicitSubdir);
 }
