@@ -29,10 +29,13 @@ export function ToolMediaAttachmentsStrip(props: {
   attachments: ToolMediaAttachmentItem[];
   fallbackAlt: string;
 }) {
+  const liveAttachments = createMemo(() =>
+    props.attachments.filter((att) => Boolean(att.url))
+  );
   return (
-    <Show when={props.attachments.length > 0}>
+    <Show when={liveAttachments().length > 0}>
       <div class="flex flex-wrap gap-2">
-        <For each={props.attachments}>
+        <For each={liveAttachments()}>
           {(att) =>
             att.mime.startsWith("video/") || att.mime.startsWith("audio/") ? (
               <MediaAttachmentPlayer
@@ -73,6 +76,8 @@ export function ToolMediaAttachmentsStrip(props: {
                 <img
                   src={att.url}
                   alt={att.filename || props.fallbackAlt}
+                  loading="lazy"
+                  decoding="async"
                   class="max-h-56 w-auto object-contain block"
                 />
               </button>

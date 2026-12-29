@@ -40,7 +40,7 @@ func TestWorkflowApprovalWaitExcludedFromTimeoutAndPartialLogsReturned(t *testin
 				"id":      rpc.ID,
 				"result": map[string]any{
 					"tools": []map[string]any{
-						{"name": "store_changeset_save", "description": "Save changeset draft"},
+						{"name": "store_media_update", "description": "Update live media asset"},
 					},
 				},
 			})
@@ -125,7 +125,7 @@ func TestWorkflowApprovalWaitExcludedFromTimeoutAndPartialLogsReturned(t *testin
 				"timeoutSeconds": 2,
 				"script": strings.Join([]string{
 					`log("starting save")`,
-					`res = call_tool("store_changeset_save", summary="hero")`,
+					`res = call_tool("store_media_update", summary="hero")`,
 					`log("saved " + res["changesetKey"])`,
 					`result = res`,
 				}, "\n"),

@@ -563,7 +563,15 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		extra, err = sc.performInDir(opctx, callerDir, action)
+		extra, err = runWithTransientNavRetry(
+			opctx,
+			action.Action,
+			func() bool { return !sc.controlPending() && !sc.manual },
+			sc.waitBriefNavigationSettle,
+			func() (map[string]any, error) {
+				return sc.performInDir(opctx, callerDir, action)
+			},
+		)
 		if err != nil && canColdStart && isNoBrowserOpenCDPError(err) {
 			sc.resetBrowser()
 			if agent && sc.window && sc.stream == nil && !sc.manual {

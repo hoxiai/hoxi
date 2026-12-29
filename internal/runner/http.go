@@ -114,6 +114,7 @@ type Service struct {
 	sessionDiffState
 	prewarmState
 	turnLedgerState
+	sessionMCPGC sessionMCPGCState
 }
 
 // SetScheduledTurnChecker injects a callback reporting whether a session is
@@ -262,6 +263,9 @@ func NewService(rootDir string, worktrees *worktree.Manager, status *statusbar.T
 	svc.worktrees.SetApplyGuard(svc.guardWorktreeApply)
 	svc.worktrees.SetPruneHooks(svc.IsSessionBusy, svc.syncPrunedSandboxes)
 	svc.worktrees.SetCommitLedger(svc)
+	if strings.TrimSpace(customStorePath) == "" {
+		svc.startSessionMCPGC()
+	}
 	return svc
 }
 
@@ -287,6 +291,7 @@ func (s *Service) CloseAll() {
 		defer s.store.Flush()
 	}
 	s.stopBackgroundOpenCodeMigration()
+	s.stopSessionMCPGC()
 	if s.bgProcs != nil {
 		// Prevent any new background jobs or promotions while active turns tear down.
 		s.bgProcs.markClosing()

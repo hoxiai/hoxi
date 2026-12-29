@@ -27,9 +27,11 @@ interface PendingSessionFrame {
   infos: Map<string, MessageInfo>;
   parts: Map<string, MessagePart>;
   deltas: Map<string, StreamFrameBatch["deltas"][number]>;
+  deltaChars: number;
 }
 
 const BACKGROUND_FLUSH_MS = 180;
+const MAX_PENDING_SSE_DELTA_CHARS = 512 * 1024;
 // The gateway sends `server.heartbeat` every 10s. EventSource never notices a
 // half-dead socket on its own, so silence this long forces a fresh connection.
 const HEARTBEAT_TIMEOUT_MS = 30_000;
@@ -122,7 +124,7 @@ export function connectEventStream(handlers: SSEHandlers, directory?: string, ws
   const pendingFrame = (sessionID: string): PendingSessionFrame => {
     const pending = foreground.get(sessionID);
     if (pending) return pending;
-    const frame = background.get(sessionID) ?? { infos: new Map(), parts: new Map(), deltas: new Map() };
+    const frame = background.get(sessionID) ?? { infos: new Map(), parts: new Map(), deltas: new Map(), deltaChars: 0 };
     if (handlers.isFocusedSession?.(sessionID) ?? true) {
       if (background.delete(sessionID) && background.size === 0) cancelBackground();
       foreground.set(sessionID, frame);
@@ -201,13 +203,18 @@ export function connectEventStream(handlers: SSEHandlers, directory?: string, ws
 
       if (evt.type === "message.part.delta") {
         const { sessionID, messageID, partID, field, delta } = evt.properties;
-        const deltaMap = pendingFrame(sessionID).deltas;
+        const frame = pendingFrame(sessionID);
+        const deltaMap = frame.deltas;
         const key = `${messageID}:${partID}:${field}`;
         const existing = deltaMap.get(key);
         if (existing) {
           existing.delta += delta;
         } else {
           deltaMap.set(key, { sessionID, messageID, partID, field, delta });
+        }
+        frame.deltaChars += delta.length;
+        if (frame.deltaChars >= MAX_PENDING_SSE_DELTA_CHARS) {
+          flushFrame({ sessionID });
         }
         return;
       }

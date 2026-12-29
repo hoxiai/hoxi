@@ -37,6 +37,7 @@ type hookCredential struct {
 	syntheticChild    bool // subagent origin known before its session exists
 	sideChatDenyAll   bool // strictly read-only side-chat subprocess; deny every non-passthrough tool
 	messageID         string
+	waitLimit         time.Duration // optional caller-specific cap on approval wait duration
 	// Shared by hook calls using this turn's token. Protected by approvalGate.mu.
 	discoveryReadHints map[[sha256.Size]byte]string
 }

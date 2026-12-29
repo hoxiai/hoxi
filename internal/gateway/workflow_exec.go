@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -32,100 +33,11 @@ const (
 	workflowMaxTimeoutSec     = 300
 )
 
-const workflowPythonHarness = `
-import json, os, sys, time, traceback, urllib.request, urllib.error
-
-_WF_ARGS = json.loads(os.environ.pop("HOXI_WF_ARGS", "{}") or "{}")
-_WF_WORKSPACES = json.loads(os.environ.pop("HOXI_WF_WORKSPACES", "[]") or "[]")
-_WF_SCRIPT = sys.stdin.read()
-
-class ToolError(Exception):
-    def __init__(self, tool, message, denied=False):
-        super().__init__(f"{tool}: {message}")
-        self.tool = tool
-        self.message = message
-        self.denied = bool(denied)
-
-_WF_LOGS = []
-
-def log(*values):
-    line = " ".join(str(v) for v in values)
-    _WF_LOGS.append(line)
-    sys.stderr.write(line + "\n")
-    sys.stderr.flush()
-
-def _make_call_tool(_wf_url, _wf_token):
-    def call_tool(_tool_name, /, *pos_args, **kwargs):
-        if pos_args:
-            if len(pos_args) == 1 and isinstance(pos_args[0], dict) and not kwargs:
-                call_args = dict(pos_args[0])
-            else:
-                raise TypeError("call_tool expects call_tool(_tool_name, /, **kwargs) or call_tool(_tool_name, /, dict_args)")
-        else:
-            call_args = dict(kwargs)
-        payload = json.dumps({"tool": str(_tool_name), "arguments": call_args}).encode("utf-8")
-        req = urllib.request.Request(
-            _wf_url,
-            data=payload,
-            method="POST",
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": "Bearer " + _wf_token,
-            },
-        )
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        try:
-            with opener.open(req) as resp:
-                body = resp.read().decode("utf-8", errors="replace")
-        except urllib.error.HTTPError as e:
-            body = e.read().decode("utf-8", errors="replace")
-            try:
-                err_doc = json.loads(body)
-                raise ToolError(_tool_name, err_doc.get("error", body), denied=err_doc.get("denied", False))
-            except ToolError:
-                raise
-            except Exception:
-                raise ToolError(_tool_name, f"HTTP {e.code}: {body}", denied=(e.code == 403))
-        except Exception as e:
-            raise ToolError(_tool_name, str(e), denied=False)
-        doc = json.loads(body)
-        if not doc.get("ok"):
-            raise ToolError(_tool_name, doc.get("error", "tool call failed"), denied=doc.get("denied", False))
-        return doc.get("result")
-    return call_tool
-
-_call_tool = _make_call_tool(os.environ.pop("HOXI_WF_URL"), os.environ.pop("HOXI_WF_TOKEN"))
-
-_ns = {
-    "__name__": "__main__",
-    "call_tool": _call_tool,
-    "ToolError": ToolError,
-    "log": log,
-    "args": _WF_ARGS,
-    "WORKSPACES": _WF_WORKSPACES,
-    "json": json,
-    "time": time,
-}
-
-_out = {"ok": True, "result": None, "logs": _WF_LOGS, "error": ""}
-try:
-    exec(compile(_WF_SCRIPT, "<hoxi_workflow>", "exec"), _ns, _ns)
-    if "result" in _ns:
-        _out["result"] = _ns["result"]
-except ToolError as te:
-    _out["ok"] = False
-    _out["error"] = f"ToolError({te.tool}, denied={te.denied}): {te.message}"
-    _out["denied"] = te.denied
-except Exception:
-    _out["ok"] = False
-    _out["error"] = traceback.format_exc()
-
-def _json_default(v):
-    return str(v)
-
-sys.stdout.write("\n__HOXI_WF_JSON__\n" + json.dumps(_out, default=_json_default) + "\n")
-sys.stdout.flush()
-`
+var (
+	workflowExternalCLIApprovalWaitCap = runner.ExternalCLIWorkflowApprovalMaxWait
+	workflowExternalCLIWallBudget      = 270 * time.Second
+	workflowProgressHeartbeatInterval  = 10 * time.Second
+)
 
 type workflowCallAudit struct {
 	Tool       string `json:"tool"`
@@ -213,6 +125,7 @@ func (g *Gateway) executeWorkflowMCPTool(
 	grant *workflowMCPGrant,
 	key [sha256.Size]byte,
 	rawArgs json.RawMessage,
+	progress *workflowProgressReporter,
 ) (any, *hostMCPError) {
 	if _, active := g.lookupWorkflowMCPGrant(key); !active {
 		return workflowMCPTextResult(map[string]any{"ok": false, "error": "workflow MCP session is no longer active"}, true), nil
@@ -305,18 +218,33 @@ func (g *Gateway) executeWorkflowMCPTool(
 
 	runCtx, cancelRun := context.WithCancel(r.Context())
 	defer cancelRun()
+	runStartedAt := time.Now()
+	isExternalCLI := !strings.EqualFold(strings.TrimSpace(grant.runtime), string(runner.RuntimeNative))
 	execBudget := newWorkflowExecBudget(time.Duration(timeoutSec)*time.Second, cancelRun)
 	defer execBudget.Stop()
 
 	var (
-		auditMu       sync.Mutex
-		audits        []workflowCallAudit
-		callCount     int
-		sessionCache  sync.Map
-		approvedInRun = make(map[string]bool)
-		approvalLocks = make(map[string]*sync.Mutex)
-		catalogMu     sync.Mutex
+		auditMu               sync.Mutex
+		audits                []workflowCallAudit
+		callCount             int
+		sessionCache          sync.Map
+		approvedInRun         = make(map[string]bool)
+		approvalLocks         = make(map[string]*sync.Mutex)
+		catalogMu             sync.Mutex
+		approvalTimedOut      bool
+		approvalTimeoutReason string
 	)
+	if progress != nil {
+		progress.SetCallCounter(func() int {
+			auditMu.Lock()
+			defer auditMu.Unlock()
+			return len(audits)
+		})
+		progress.SetStage("running workflow script")
+		progress.Emit("hoxi_run_workflow: starting execution")
+		progress.StartHeartbeat(workflowProgressHeartbeatInterval)
+		defer progress.Stop()
+	}
 	getApprovalLock := func(rk string) *sync.Mutex {
 		auditMu.Lock()
 		mu := approvalLocks[rk]
@@ -415,8 +343,25 @@ func (g *Gateway) executeWorkflowMCPTool(
 				// Re-check policy in case a prior serialized caller acquired an "always" grant.
 				recheck := g.runner.EvaluateWorkflowToolCall(grant.sessionID, grant.mode, entry.Meta, callReq.Arguments)
 				if !recheck.Allowed {
+					var approvalWaitCap time.Duration
+					if isExternalCLI {
+						approvalWaitCap = workflowExternalCLIApprovalWaitCap
+						if workflowExternalCLIWallBudget > 0 {
+							rem := workflowExternalCLIWallBudget - time.Since(runStartedAt)
+							if rem <= 0 {
+								rem = 50 * time.Millisecond
+							}
+							if approvalWaitCap <= 0 || rem < approvalWaitCap {
+								approvalWaitCap = rem
+							}
+						}
+					}
+					if progress != nil {
+						progress.SetStage("waiting for Hoxi approval on " + toolName)
+						progress.Emit("hoxi_run_workflow: waiting for Hoxi approval on " + toolName)
+					}
 					execBudget.Pause()
-					ok, _, reason := g.runner.RequestWorkflowToolApproval(
+					outcome := g.runner.RequestWorkflowToolApprovalWithTimeout(
 						cbReq.Context(),
 						grant.sessionID,
 						grant.runtime,
@@ -424,15 +369,20 @@ func (g *Gateway) executeWorkflowMCPTool(
 						grant.messageID,
 						entry.Meta,
 						callReq.Arguments,
+						approvalWaitCap,
 					)
 					execBudget.Resume()
-					if ok {
+					if progress != nil {
+						progress.SetStage("running workflow script")
+					}
+					if outcome.Approved {
 						auditMu.Lock()
 						approvedInRun[runKey] = true
 						auditMu.Unlock()
 					} else {
 						rkMu.Unlock()
-						if strings.TrimSpace(reason) == "" {
+						reason := strings.TrimSpace(outcome.Reason)
+						if reason == "" {
 							reason = recheck.Reason
 						}
 						auditMu.Lock()
@@ -444,7 +394,21 @@ func (g *Gateway) executeWorkflowMCPTool(
 							Error:      reason,
 							DurationMs: time.Since(start).Milliseconds(),
 						})
+						if outcome.TimedOut {
+							approvalTimedOut = true
+							approvalTimeoutReason = reason
+						}
 						auditMu.Unlock()
+						if outcome.TimedOut {
+							w.WriteHeader(http.StatusRequestTimeout)
+							_ = json.NewEncoder(w).Encode(map[string]any{
+								"ok":     false,
+								"denied": true,
+								"status": "approval_timed_out",
+								"error":  reason,
+							})
+							return
+						}
 						w.WriteHeader(http.StatusForbidden)
 						_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "denied": true, "error": reason})
 						return
@@ -502,6 +466,10 @@ func (g *Gateway) executeWorkflowMCPTool(
 		return workflowMCPTextResult(map[string]any{"ok": false, "error": "failed to allocate workflow scratch directory"}, true), nil
 	}
 	defer os.RemoveAll(scratchDir)
+	if realScratch, rErr := filepath.EvalSymlinks(scratchDir); rErr == nil && realScratch != "" {
+		scratchDir = realScratch
+	}
+	resultPath := filepath.Join(scratchDir, "result.json")
 
 	var cmd *exec.Cmd
 	if sandbox.CanApply() {
@@ -534,50 +502,84 @@ func (g *Gateway) executeWorkflowMCPTool(
 		"HOXI_WF_TOKEN=" + runToken,
 		"HOXI_WF_ARGS=" + string(argsJSON),
 		"HOXI_WF_WORKSPACES=" + string(wsJSON),
+		"HOXI_WF_RESULT_PATH=" + resultPath,
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &boundedBuffer{buf: &stdout, limit: workflowMaxOutputBytes}
 	cmd.Stderr = &boundedBuffer{buf: &stderr, limit: workflowMaxOutputBytes}
 
+	var procMu sync.Mutex
+	procReaped := false
+	procDone := make(chan struct{})
+	configureWorkflowCommandProcessGroup(cmd, func() bool {
+		procMu.Lock()
+		defer procMu.Unlock()
+		return procReaped
+	}, procDone)
+
 	execBudget.Start()
 	runErr := cmd.Run()
 	execBudget.Stop()
+	procMu.Lock()
+	procReaped = true
+	procMu.Unlock()
+	close(procDone)
 
 	auditMu.Lock()
 	auditCopy := append([]workflowCallAudit(nil), audits...)
+	didApprovalTimeout := approvalTimedOut
+	approvalTimeoutMsg := approvalTimeoutReason
 	auditMu.Unlock()
 
 	rawOut := stdout.String()
+	stderrText := strings.TrimSpace(stderr.String())
+	if pyOut, ok, _ := readWorkflowResultFile(grant.sessionID, resultPath, runErr); ok {
+		if execBudget.TimedOut() {
+			pyOut["ok"] = false
+			pyOut["error"] = fmt.Sprintf("workflow execution timed out after %ds (excluding approval wait)", timeoutSec)
+		}
+		if didApprovalTimeout {
+			if okVal, _ := pyOut["ok"].(bool); !okVal {
+				if st, _ := pyOut["status"].(string); strings.TrimSpace(st) == "" {
+					pyOut["status"] = "approval_timed_out"
+				}
+			}
+		}
+		shaped := shapeWorkflowMCPPayload(grant.sessionID, pyOut, auditCopy, strings.TrimSpace(rawOut), stderrText)
+		okVal, _ := shaped["ok"].(bool)
+		return workflowMCPTextResult(shaped, !okVal), nil
+	}
+
 	const marker = "\n__HOXI_WF_JSON__\n"
 	if idx := strings.LastIndex(rawOut, marker); idx >= 0 {
 		var pyOut map[string]any
 		if json.Unmarshal([]byte(strings.TrimSpace(rawOut[idx+len(marker):])), &pyOut) == nil && pyOut != nil {
-			pyOut["toolCalls"] = auditCopy
-			if extra := strings.TrimSpace(rawOut[:idx]); extra != "" {
-				pyOut["stdout"] = extra
+			if execBudget.TimedOut() {
+				pyOut["ok"] = false
+				pyOut["error"] = fmt.Sprintf("workflow execution timed out after %ds (excluding approval wait)", timeoutSec)
 			}
-			okVal, _ := pyOut["ok"].(bool)
-			return workflowMCPTextResult(pyOut, !okVal), nil
+			shaped := shapeWorkflowMCPPayload(grant.sessionID, pyOut, auditCopy, strings.TrimSpace(rawOut[:idx]), stderrText)
+			okVal, _ := shaped["ok"].(bool)
+			return workflowMCPTextResult(shaped, !okVal), nil
 		}
 	}
 
-	stderrText := strings.TrimSpace(stderr.String())
-	var partialLogs []string
-	if stderrText != "" {
-		for _, line := range strings.Split(stderrText, "\n") {
-			if trimmed := strings.TrimSpace(line); trimmed != "" {
-				partialLogs = append(partialLogs, trimmed)
-			}
-		}
-	}
+	partialLogs := splitNonEmptyLines(stderrText)
 	errMsg := ""
-	if execBudget.TimedOut() {
+	statusField := ""
+	switch {
+	case didApprovalTimeout:
+		statusField = "approval_timed_out"
+		errMsg = approvalTimeoutMsg
+		if strings.TrimSpace(errMsg) == "" {
+			errMsg = "workflow tool approval timed out in Hoxi"
+		}
+	case execBudget.TimedOut():
 		errMsg = fmt.Sprintf("workflow execution timed out after %ds (excluding approval wait)", timeoutSec)
-	} else if stderrText != "" {
-		errMsg = stderrText
-	} else if runErr != nil {
-		errMsg = runErr.Error()
-	} else {
+	case runErr != nil:
+		errMsg = formatWorkflowRunFailure(runErr, stderrText)
+	default:
+		// Never treat normal log() output on stderr as an error when runErr == nil.
 		errMsg = "workflow exited without structured output"
 	}
 	payload := map[string]any{
@@ -586,10 +588,14 @@ func (g *Gateway) executeWorkflowMCPTool(
 		"stdout":    strings.TrimSpace(rawOut),
 		"toolCalls": auditCopy,
 	}
+	if statusField != "" {
+		payload["status"] = statusField
+	}
 	if len(partialLogs) > 0 {
 		payload["logs"] = partialLogs
 	}
-	return workflowMCPTextResult(payload, true), nil
+	shaped := shapeWorkflowMCPPayload(grant.sessionID, payload, auditCopy, strings.TrimSpace(rawOut), stderrText)
+	return workflowMCPTextResult(shaped, true), nil
 }
 
 func workflowMCPTextResult(payload map[string]any, failed bool) map[string]any {

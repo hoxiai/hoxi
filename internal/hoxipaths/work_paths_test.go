@@ -179,3 +179,68 @@ func TestSensitiveWorkStateFilesRemainProtected(t *testing.T) {
 		}
 	}
 }
+
+func TestIsDeniedDocOrSpreadsheetPathAllowsWorkWorkspacesAndBlocksSensitivePaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HOXI_HOME", "")
+
+	hoxiDir := filepath.Join(home, ".hoxi")
+	storeWS := filepath.Join(hoxiDir, "workspaces", "default", "storeapp", "10")
+
+	allowed := []string{
+		filepath.Join(storeWS, "images", "hero.png"),
+		filepath.Join(storeWS, "catalog.xlsx"),
+		filepath.Join(storeWS, "brief.docx"),
+		filepath.Join(storeWS, ".hoxi", "attachments", "upload.png"),
+		filepath.Join(hoxiDir, "workspaces", "default", "storeapp", "~3130", "assets", "cover.webp"),
+		filepath.Join(hoxiDir, "workspaces", "default", "notes", "plan.md"),
+		filepath.Join(hoxiDir, "workspaces", "tenant-a", "storeapp", "10", "report.pdf"),
+		"/Users/alice/.hoxi/workspaces/default/storeapp/10/banner.png",
+		"~/.hoxi/workspaces/default/storeapp/10/export.xlsx",
+		`C:\Users\alice\.hoxi\workspaces\default\storeapp\10\banner.png`,
+	}
+	for _, p := range allowed {
+		if IsDeniedDocOrSpreadsheetPath(p) {
+			t.Errorf("expected Work workspace path %q to be allowed, but got denied", p)
+		}
+	}
+
+	denied := []string{
+		// Workspace-internal sensitive paths
+		filepath.Join(storeWS, ".hoxi", "config.json"),
+		filepath.Join(storeWS, ".hoxi", "workspaces", "default", "storeapp", "10", "nested.png"),
+		filepath.Join(storeWS, ".git", "config"),
+		filepath.Join(storeWS, ".env"),
+		filepath.Join(storeWS, ".env.production"),
+		filepath.Join(storeWS, ".envrc"),
+		filepath.Join(storeWS, "server.pem"),
+		filepath.Join(storeWS, "private.key"),
+		filepath.Join(storeWS, ".vscode", "settings.json"),
+		filepath.Join(storeWS, ".claude", "settings.json"),
+		// Parent traversal inside or out of workspace
+		storeWS + "/../11/other.png",
+		storeWS + "/../../../../auth.json",
+		"/Users/alice/.hoxi/workspaces/default/storeapp/10/sub/../file.png",
+		// Host ~/.hoxi protected state
+		filepath.Join(hoxiDir, "auth.json"),
+		filepath.Join(hoxiDir, "hoxi.db"),
+		filepath.Join(hoxiDir, "work-apps.json"),
+		filepath.Join(hoxiDir, "work", "stores", "storeapp.json"),
+		filepath.Join(hoxiDir, "work", "credentials.json"),
+		filepath.Join(hoxiDir, "work", "credentials.key"),
+		filepath.Join(hoxiDir, "credentials.json"),
+		filepath.Join(hoxiDir, "workspaces"),
+		filepath.Join(hoxiDir, "workspaces", "default", "auth.json"),
+		// Root-owned or non-global project .hoxi/workspaces must NOT be exempted
+		"/root/.hoxi/workspaces/default/storeapp/10/file.png",
+		"/var/root/.hoxi/workspaces/default/storeapp/10/file.png",
+		"/Users/alice/projects/demo/.hoxi/workspaces/default/storeapp/10/file.png",
+	}
+	for _, p := range denied {
+		if !IsDeniedDocOrSpreadsheetPath(p) {
+			t.Errorf("expected sensitive/escape path %q to be DENIED, but got allowed", p)
+		}
+	}
+}

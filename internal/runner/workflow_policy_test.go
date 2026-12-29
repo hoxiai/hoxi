@@ -158,3 +158,109 @@ func TestEvaluateWorkflowToolCallDoesNotAutoAllowByNamePrefixWithoutReadOnlyHint
 		t.Fatalf("expected mcp_call_tool hoxi-workflow to be excluded, got %q", srv)
 	}
 }
+
+func TestEvaluateWorkflowToolCallDraftProposalAndPrivateBuildSuffixes(t *testing.T) {
+	hoxiHome := t.TempDir()
+	t.Setenv("HOXI_HOME", hoxiHome)
+	wsDir := t.TempDir()
+
+	svc := NewService(wsDir, worktree.NewManager(wsDir), statusbar.NewTracker(), filepath.Join(hoxiHome, "sessions"))
+	t.Cleanup(svc.CloseAll)
+	info, _, err := svc.CreateSession(CreateSessionRequest{
+		Title:     "Workflow Safe Draft Suffixes",
+		Directory: wsDir,
+		Runtime:   string(RuntimeAntigravity),
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	safeDraftTools := []string{
+		"storeapp_changeset_save",
+		"storeapp_translation_propose",
+		"storeapp_catalog_propose_batch",
+		"storeapp_theme_private_build",
+		"storeapp_theme_private_verify",
+		"storeapp_theme_private_preview",
+	}
+
+	// Allowed in interactive build+auto mode when DestructiveHint is false.
+	for _, name := range safeDraftTools {
+		d := svc.EvaluateWorkflowToolCall(info.ID, "build", WorkflowToolMetadata{
+			Server:          "store-mcp",
+			Name:            name,
+			DestructiveHint: false,
+		}, nil)
+		if !d.Allowed || d.Classification != "draft-authorized" {
+			t.Fatalf("expected draft-authorized for %s in build/auto, got %+v", name, d)
+		}
+		// Must fail closed when DestructiveHint is true.
+		dd := svc.EvaluateWorkflowToolCall(info.ID, "build", WorkflowToolMetadata{
+			Server:          "store-mcp",
+			Name:            name,
+			DestructiveHint: true,
+		}, nil)
+		if dd.Allowed || dd.RequiresApproval {
+			t.Fatalf("expected hard deny for %s with DestructiveHint=true, got %+v", name, dd)
+		}
+		// Must deny in plan and ask modes.
+		for _, roMode := range []string{"plan", "ask"} {
+			dr := svc.EvaluateWorkflowToolCall(info.ID, roMode, WorkflowToolMetadata{
+				Server: "store-mcp",
+				Name:   name,
+			}, nil)
+			if dr.Allowed || dr.RequiresApproval {
+				t.Fatalf("expected hard deny for %s in %s mode, got %+v", name, roMode, dr)
+			}
+		}
+	}
+
+	// Hard-denied verbs combined with a safe suffix must remain hard-denied.
+	for _, tricky := range []string{
+		"storeapp_publish_changeset_save",
+		"storeapp_delete_propose_batch",
+		"storeapp_secret_private_build",
+	} {
+		hd := svc.EvaluateWorkflowToolCall(info.ID, "build", WorkflowToolMetadata{
+			Server: "store-mcp",
+			Name:   tricky,
+		}, nil)
+		if hd.Allowed || hd.RequiresApproval {
+			t.Fatalf("expected hard deny for %s, got %+v", tricky, hd)
+		}
+	}
+
+	// Must be denied in unattended mode and require approval in manual mode.
+	if _, err := svc.UpdateApprovalPolicy(ApprovalPolicy{Mode: ApprovalModeUnattended}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range safeDraftTools {
+		du := svc.EvaluateWorkflowToolCall(info.ID, "build", WorkflowToolMetadata{Server: "store-mcp", Name: name}, nil)
+		if du.Allowed || du.RequiresApproval {
+			t.Fatalf("expected hard deny for %s in unattended mode, got %+v", name, du)
+		}
+	}
+	if _, err := svc.UpdateApprovalPolicy(ApprovalPolicy{Mode: ApprovalModeManual}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range safeDraftTools {
+		dm := svc.EvaluateWorkflowToolCall(info.ID, "build", WorkflowToolMetadata{Server: "store-mcp", Name: name}, nil)
+		if dm.Allowed || !dm.RequiresApproval {
+			t.Fatalf("expected approval-required for %s in manual mode, got %+v", name, dm)
+		}
+	}
+	if _, err := svc.UpdateApprovalPolicy(ApprovalPolicy{Mode: ApprovalModeAuto}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Live publishing / approval / live-mutation tools must NOT be downgraded.
+	if dp := svc.EvaluateWorkflowToolCall(info.ID, "build", WorkflowToolMetadata{Server: "store-mcp", Name: "storeapp_changeset_publish"}, nil); dp.Allowed || dp.RequiresApproval {
+		t.Fatalf("expected hard deny for *_publish, got %+v", dp)
+	}
+	for _, gated := range []string{"storeapp_changeset_approve", "storeapp_product_update_live", "storeapp_media_update"} {
+		dg := svc.EvaluateWorkflowToolCall(info.ID, "build", WorkflowToolMetadata{Server: "store-mcp", Name: gated}, nil)
+		if dg.Allowed || !dg.RequiresApproval {
+			t.Fatalf("expected approval-required for %s, got %+v", gated, dg)
+		}
+	}
+}

@@ -568,3 +568,50 @@ func TestMediaVideoInlineInputDataURLsAndValidation(t *testing.T) {
 		t.Fatalf("expected missingCapability=video when unconfigured, got %+v", out)
 	}
 }
+
+func TestResolveSafeWorkspaceMediaPathInDefaultWorkStoreWorkspace(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HOXI_HOME", "")
+
+	storeWS := filepath.Join(home, ".hoxi", "workspaces", "default", "storeapp", "10")
+	if err := os.MkdirAll(filepath.Join(storeWS, "images"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := resolveSafeWorkspaceMediaPath(storeWS, "images/hero.png", true)
+	if err != nil {
+		t.Fatalf("expected media path inside default Work store workspace to succeed, got err=%v", err)
+	}
+	if filepath.Base(got) != "hero.png" {
+		t.Fatalf("unexpected resolved path %q", got)
+	}
+	if _, err := resolveSafeWorkspaceMediaPath(storeWS, ".hoxi/attachments/out.png", true); err != nil {
+		t.Fatalf("expected attachment subdir inside store workspace to succeed, got err=%v", err)
+	}
+
+	for _, bad := range []string{
+		".hoxi/secret.json",
+		".git/config",
+		".env",
+		".env.local",
+		"certs/site.key",
+		"certs/site.pem",
+		"../11/other.png",
+		"../../../../auth.json",
+	} {
+		if _, err := resolveSafeWorkspaceMediaPath(storeWS, bad, true); err == nil {
+			t.Fatalf("expected sensitive path %q inside store workspace to be blocked", bad)
+		}
+	}
+
+	// Host work/stores directory must remain refused even if somehow supplied as workspace root.
+	storesDir := filepath.Join(home, ".hoxi", "work", "stores")
+	if err := os.MkdirAll(storesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveSafeWorkspaceMediaPath(storesDir, "token.png", false); err == nil {
+		t.Fatal("expected ~/.hoxi/work/stores path to be blocked")
+	}
+}

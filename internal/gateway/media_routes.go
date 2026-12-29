@@ -145,7 +145,10 @@ func checkWorkspaceRelMediaRules(slashRel, target string, allowAttachmentSubdir 
 	if allowAttachmentSubdir && strings.HasPrefix(slashRel, ".hoxi/attachments/") {
 		return nil
 	}
-	if hoxipaths.IsDeniedDocOrSpreadsheetPath(target) {
+	if hoxipaths.IsProtectedWorkStatePath(target) {
+		return errors.New("refusing to access protected or credential path")
+	}
+	if hoxipaths.IsDeniedDocOrSpreadsheetPath(slashRel) {
 		return errors.New("refusing to access protected or credential path")
 	}
 	lowerRel := strings.ToLower(slashRel)

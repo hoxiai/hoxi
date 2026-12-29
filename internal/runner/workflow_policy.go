@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -279,6 +280,22 @@ func (s *Service) hasWorkflowSessionGrant(sessionID string, meta WorkflowToolMet
 	return false
 }
 
+// ExternalCLIWorkflowApprovalMaxWait bounds a single interactive workflow tool
+// approval wait for external CLI runtimes (e.g. Antigravity's 5m MCP timeout)
+// so Hoxi cleanly cancels the pending dialog and returns structured progress
+// before the external client aborts the RPC.
+const ExternalCLIWorkflowApprovalMaxWait = 240 * time.Second
+
+// WorkflowApprovalOutcome captures the verdict of an interactive workflow tool
+// approval prompt, including whether the prompt ended because the wait limit
+// expired before the user replied.
+type WorkflowApprovalOutcome struct {
+	Approved       bool
+	SessionGranted bool
+	TimedOut       bool
+	Reason         string
+}
+
 // RequestWorkflowToolApproval routes a non-destructive, approval-required
 // workflow tool call through Hoxi's unified interactive approval dialog.
 // High-risk/publish/delete/billing/exec tools are never eligible and fail
@@ -289,12 +306,27 @@ func (s *Service) RequestWorkflowToolApproval(
 	meta WorkflowToolMetadata,
 	args map[string]any,
 ) (approved bool, sessionGranted bool, reason string) {
+	out := s.RequestWorkflowToolApprovalWithTimeout(ctx, sessionID, runtimeName, mode, messageID, meta, args, 0)
+	return out.Approved, out.SessionGranted, out.Reason
+}
+
+// RequestWorkflowToolApprovalWithTimeout behaves like RequestWorkflowToolApproval
+// while optionally capping how long Hoxi waits for the user's reply (when
+// maxWait > 0). If the wait cap expires, Hoxi cancels the pending approval
+// cleanly and reports TimedOut=true.
+func (s *Service) RequestWorkflowToolApprovalWithTimeout(
+	ctx context.Context,
+	sessionID, runtimeName, mode, messageID string,
+	meta WorkflowToolMetadata,
+	args map[string]any,
+	maxWait time.Duration,
+) WorkflowApprovalOutcome {
 	decision := s.EvaluateWorkflowToolCall(sessionID, mode, meta, args)
 	if decision.Allowed {
-		return true, false, ""
+		return WorkflowApprovalOutcome{Approved: true}
 	}
 	if !decision.RequiresApproval {
-		return false, false, decision.Reason
+		return WorkflowApprovalOutcome{Reason: decision.Reason}
 	}
 	sid := strings.TrimSpace(sessionID)
 	rec, ok := s.effectiveSessionRecord(sid)
@@ -302,11 +334,11 @@ func (s *Service) RequestWorkflowToolApproval(
 		rec, ok = s.store.Meta(sid)
 	}
 	if !ok {
-		return false, false, "Hoxi session no longer exists"
+		return WorkflowApprovalOutcome{Reason: "Hoxi session no longer exists"}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1/api/hoxi/workflow/mcp", nil)
 	if err != nil {
-		return false, false, err.Error()
+		return WorkflowApprovalOutcome{Reason: err.Error()}
 	}
 	toolName := strings.TrimSpace(meta.Name)
 	serverName := strings.TrimSpace(meta.Server)
@@ -314,6 +346,7 @@ func (s *Service) RequestWorkflowToolApproval(
 		runtime:   firstNonEmptyStr(strings.TrimSpace(runtimeName), strings.TrimSpace(rec.Runtime)),
 		sessionID: sid,
 		messageID: strings.TrimSpace(messageID),
+		waitLimit: maxWait,
 	}
 	id := runnerPermissionID + randomHex(12)
 	pretty, _ := json.MarshalIndent(args, "", "  ")
@@ -355,15 +388,22 @@ func (s *Service) RequestWorkflowToolApproval(
 			pattern = "workflow (" + serverName + "): " + toolName
 		}
 		s.gate.addToolAlways(sid, grantKey, toolName, redactApprovalText(pattern, 200), answer.Source)
-		return true, true, ""
+		return WorkflowApprovalOutcome{Approved: true, SessionGranted: true}
 	case "once":
-		return true, false, ""
+		return WorkflowApprovalOutcome{Approved: true}
 	default:
+		if answer.Source == approvalSourceTimeout {
+			msg := "approval timed out waiting for user decision on workflow tool " + toolName
+			if extra := strings.TrimSpace(answer.Message); extra != "" {
+				msg += " (" + extra + ")"
+			}
+			return WorkflowApprovalOutcome{TimedOut: true, Reason: msg}
+		}
 		msg := "The user rejected workflow tool " + toolName + " in Hoxi"
 		if extra := strings.TrimSpace(answer.Message); extra != "" {
 			msg += ": " + extra
 		}
-		return false, false, msg
+		return WorkflowApprovalOutcome{Reason: msg}
 	}
 }
 
@@ -460,6 +500,12 @@ func isWorkflowSafeDraftToolName(lowerName string) bool {
 		strings.Contains(lowerName, "_draft_save") ||
 		strings.Contains(lowerName, "_draft_create") ||
 		strings.Contains(lowerName, "_draft_upsert") ||
+		strings.HasSuffix(lowerName, "_changeset_save") ||
+		strings.HasSuffix(lowerName, "_translation_propose") ||
+		strings.HasSuffix(lowerName, "_propose_batch") ||
+		strings.HasSuffix(lowerName, "_private_build") ||
+		strings.HasSuffix(lowerName, "_private_verify") ||
+		strings.HasSuffix(lowerName, "_private_preview") ||
 		strings.HasSuffix(lowerName, "_local_media_upload") ||
 		strings.HasSuffix(lowerName, "_local_media_map")
 }

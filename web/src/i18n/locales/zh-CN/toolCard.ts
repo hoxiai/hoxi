@@ -133,4 +133,6 @@ export const toolCard: ToolCardI18n = {
   moreFilesBadge: "+{count} 文件",
   richViewTab: "卡片",
   jsonViewTab: "JSON",
+  showMoreOutput: "展开全部输出（共 {chars} 字符）",
+  showLessOutput: "收起输出",
 };

@@ -2,6 +2,22 @@ import { createSignal } from "solid-js";
 import { $RAW } from "solid-js/store";
 import type { MessageInfo, MessagePart } from "../services/sse-types";
 import type { MessageTurn } from "./workspace-state";
+import {
+  compactToolPartOutputInPlace,
+  estimateSessionFullToolOutputBytes,
+  forgetSessionToolOutputs,
+  getFullToolOutput,
+  MAX_FULL_TOOL_OUTPUT_BYTES,
+  TOOL_EDIT_PAYLOAD_KEYS,
+} from "./tool-memory";
+
+export {
+  compactToolPartOutputInPlace,
+  estimateSessionFullToolOutputBytes,
+  forgetSessionToolOutputs,
+  getFullToolOutput,
+  MAX_FULL_TOOL_OUTPUT_BYTES,
+};
 
 interface IndexCache {
   length: number;
@@ -371,27 +387,6 @@ function preserveTextPartSkillMeta(target: MessagePart, source?: MessagePart): v
   }
 }
 
-const TOOL_EDIT_PAYLOAD_KEYS = [
-  "Target",
-  "Replacement",
-  "Content",
-  "content",
-  "TargetContent",
-  "targetContent",
-  "ReplacementContent",
-  "replacementContent",
-  "ReplacementChunks",
-  "CodeContent",
-  "codeContent",
-  "oldString",
-  "newString",
-  "old_string",
-  "new_string",
-  "patch",
-  "diff",
-  "patchText",
-] as const;
-
 function hasToolEditPayload(input?: Record<string, unknown>): boolean {
   if (!input || typeof input !== "object") return false;
   for (const key of TOOL_EDIT_PAYLOAD_KEYS) {
@@ -416,33 +411,6 @@ function preserveToolPartEditInput(target: MessagePart, source?: MessagePart): v
       target.tool = source.tool;
     }
   }
-}
-
-const MAX_REACTIVE_TOOL_OUTPUT_CHARS = 32 * 1024;
-const MAX_FULL_TOOL_OUTPUT_LRU = 64;
-export const MAX_FULL_TOOL_OUTPUT_BYTES = 4 * 1024 * 1024;
-
-interface CachedToolOutput {
-  text: string;
-  sessionID?: string;
-  bytes: number;
-}
-
-const fullToolOutputCache = new Map<string, CachedToolOutput>();
-let fullToolOutputCacheBytes = 0;
-
-function detachSlicedString(text: string): string {
-  if (typeof structuredClone === "function") {
-    return structuredClone(text);
-  }
-  return JSON.parse(JSON.stringify(text)) as string;
-}
-
-function deleteCachedToolOutput(partID: string): void {
-  const existing = fullToolOutputCache.get(partID);
-  if (!existing) return;
-  fullToolOutputCache.delete(partID);
-  fullToolOutputCacheBytes = Math.max(0, fullToolOutputCacheBytes - existing.bytes);
 }
 
 export function normalizeMessagePartInPlace(part: MessagePart, previous?: MessagePart): void {
@@ -536,78 +504,6 @@ export function forgetSubagentLinks(sessionIDs: string[]): void {
     if (subagentChildrenByParent.delete(id)) changed = true;
   }
   if (changed) setSubagentLinkVersion((v) => v + 1);
-}
-
-function cacheFullToolOutput(partID: string, fullText: string, sessionID?: string) {
-  if (!partID || !fullText) return;
-  deleteCachedToolOutput(partID);
-  if (fullText.length * 2 > MAX_FULL_TOOL_OUTPUT_BYTES) {
-    const maxChars = Math.floor(MAX_FULL_TOOL_OUTPUT_BYTES / 2);
-    fullText = detachSlicedString(fullText.slice(0, maxChars));
-  }
-  const entryBytes = fullText.length * 2;
-  while (
-    fullToolOutputCache.size >= MAX_FULL_TOOL_OUTPUT_LRU ||
-    (fullToolOutputCache.size > 0 && fullToolOutputCacheBytes + entryBytes > MAX_FULL_TOOL_OUTPUT_BYTES)
-  ) {
-    const oldest = fullToolOutputCache.keys().next().value;
-    if (oldest === undefined) break;
-    deleteCachedToolOutput(oldest);
-  }
-  fullToolOutputCache.set(partID, { text: fullText, sessionID, bytes: entryBytes });
-  fullToolOutputCacheBytes += entryBytes;
-}
-
-export function getFullToolOutput(partID: string): string | undefined {
-  if (!partID) return undefined;
-  const entry = fullToolOutputCache.get(partID);
-  if (!entry) return undefined;
-  fullToolOutputCache.delete(partID);
-  fullToolOutputCache.set(partID, entry);
-  return entry.text;
-}
-
-export function estimateSessionFullToolOutputBytes(sessionID: string): number {
-  if (!sessionID) return 0;
-  let total = 0;
-  for (const entry of fullToolOutputCache.values()) {
-    if (entry.sessionID === sessionID) total += entry.bytes;
-  }
-  return total;
-}
-
-export function forgetSessionToolOutputs(sessionIDs: Iterable<string>): void {
-  const ids = new Set(sessionIDs);
-  if (ids.size === 0) return;
-  for (const [partID, entry] of fullToolOutputCache) {
-    if (entry.sessionID && ids.has(entry.sessionID)) {
-      deleteCachedToolOutput(partID);
-    }
-  }
-}
-
-export function compactToolPartOutputInPlace(part: MessagePart): void {
-  if (part.type !== "tool" || part.state.status !== "completed") return;
-  const out = part.state.output;
-  if (typeof out === "string" && out.length > MAX_REACTIVE_TOOL_OUTPUT_CHARS) {
-    cacheFullToolOutput(part.id, out, part.sessionID);
-    part.state.output = detachSlicedString(out.slice(0, MAX_REACTIVE_TOOL_OUTPUT_CHARS));
-    part.state.metadata = {
-      ...(part.state.metadata || {}),
-      truncatedChars: out.length - MAX_REACTIVE_TOOL_OUTPUT_CHARS,
-      fullOutputLength: out.length,
-    };
-  }
-  const metaOut = part.state.metadata?.output;
-  if (typeof metaOut === "string" && metaOut.length > MAX_REACTIVE_TOOL_OUTPUT_CHARS) {
-    cacheFullToolOutput(part.id, metaOut, part.sessionID);
-    part.state.metadata = {
-      ...part.state.metadata,
-      output: detachSlicedString(metaOut.slice(0, MAX_REACTIVE_TOOL_OUTPUT_CHARS)),
-      truncatedChars: metaOut.length - MAX_REACTIVE_TOOL_OUTPUT_CHARS,
-      fullOutputLength: metaOut.length,
-    };
-  }
 }
 
 const toolStatusRank: Record<string, number> = {

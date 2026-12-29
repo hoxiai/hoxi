@@ -132,4 +132,6 @@ export const toolCard = {
   moreFilesBadge: "+{count} files",
   richViewTab: "Card",
   jsonViewTab: "JSON",
+  showMoreOutput: "Show all ({chars} chars)",
+  showLessOutput: "Collapse output",
 };

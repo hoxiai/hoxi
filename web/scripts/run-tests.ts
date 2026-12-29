@@ -99,6 +99,7 @@ import "../src/__tests__/side-chat.test";
 import "../src/__tests__/turn-undo.test";
 import "../src/__tests__/turn-window.test";
 import "../src/__tests__/session-transcripts.test";
+import "../src/__tests__/tool-memory.test";
 import "../src/__tests__/internal-llm-model.test";
 import "../src/__tests__/subagent-config.test";
 import "../src/__tests__/model-limits.test";

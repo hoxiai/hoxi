@@ -15,8 +15,8 @@ import { forgetSessionTaskHistory } from "./task-history";
 import { forgetSessionTaskOverview } from "./task-overview";
 import { forgetSessionMarkdownImages } from "./markdown-images";
 
-export const MAX_RESIDENT_TRANSCRIPTS = 12;
-export const MAX_RESIDENT_TRANSCRIPT_BYTES = 32 * 1024 * 1024;
+export const MAX_RESIDENT_TRANSCRIPTS = 8;
+export const MAX_RESIDENT_TRANSCRIPT_BYTES = 16 * 1024 * 1024;
 export const COLD_TRANSCRIPT_IDLE_MS = 24 * 60 * 60 * 1000;
 export const hydratedSessionIDs = new Set<string>();
 const lastUsed = new Map<string, number>();

@@ -284,7 +284,11 @@ func (sc *scope) performWait(ctx context.Context, a Action) (map[string]any, err
 	for {
 		matched, err := checkOnce()
 		if err != nil {
-			return nil, err
+			if isTransientNavigationCDPError(err) && time.Now().Before(deadline) {
+				matched = false
+			} else {
+				return nil, err
+			}
 		}
 		if matched {
 			return map[string]any{"matched": true, "waitedMs": int(time.Since(start).Milliseconds())}, nil

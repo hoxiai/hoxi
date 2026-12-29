@@ -20,7 +20,38 @@ import { isAgentReportTool, isShellTool } from "./tool-taxonomy";
 type ToolPart = Extract<MessagePart, { type: "tool" }>;
 
 const MAX_LINKIFY_CHARS = 32 * 1024;
+const FOLD_OUTPUT_CHARS = 8 * 1024;
+const FOLD_OUTPUT_LINES = 120;
 const TOOL_ERROR_PREFIX_RE = /^(?:tool call denied by pre-tool hook|pre-tool hook denied|error|failed)\s*:\s*/i;
+
+function foldLargeOutputText(text: string): { text: string; folded: boolean } {
+  if (text.length <= FOLD_OUTPUT_CHARS) {
+    let lines = 0;
+    let cutIdx = -1;
+    for (let i = 0; i < text.length; i++) {
+      if (text.charCodeAt(i) === 10) {
+        lines++;
+        if (lines >= FOLD_OUTPUT_LINES) {
+          cutIdx = i;
+          break;
+        }
+      }
+    }
+    if (cutIdx < 0) return { text, folded: false };
+    return { text: text.slice(0, cutIdx) + "\n…", folded: true };
+  }
+  const head = text.slice(0, FOLD_OUTPUT_CHARS);
+  let lines = 0;
+  for (let i = 0; i < head.length; i++) {
+    if (head.charCodeAt(i) === 10) {
+      lines++;
+      if (lines >= FOLD_OUTPUT_LINES) {
+        return { text: head.slice(0, i) + "\n…", folded: true };
+      }
+    }
+  }
+  return { text: head + "\n…", folded: true };
+}
 
 export function extractToolErrorText(part: ToolPart): string {
   if (part.state.status !== "error") return "";
@@ -115,49 +146,73 @@ export default function ToolOutputView(props: {
   richView?: StructuredRichViewSpec | null;
 }) {
   const [viewMode, setViewMode] = createSignal<"rich" | "raw">("rich");
-  const parsedJson = createMemo(() => tryParseStructuredJson(props.text));
+  const [showFullOutput, setShowFullOutput] = createSignal(false);
+  const foldedInfo = createMemo(() => foldLargeOutputText(props.text));
+  const displayedText = createMemo(() =>
+    showFullOutput() ? props.text : foldedInfo().text
+  );
+  const parsedJson = createMemo(() => {
+    if (foldedInfo().folded && !showFullOutput()) return null;
+    return tryParseStructuredJson(props.text);
+  });
   const shouldLinkify = createMemo(() => {
     if (parsedJson() || isTesterPortalMode()) return false;
-    const txt = props.text;
+    const txt = displayedText();
     return txt.length > 0 && txt.length <= MAX_LINKIFY_CHARS && txt.includes(":") && txt.includes(".");
   });
   const runs = createMemo(() =>
-    shouldLinkify() ? parseShellOutputRuns(props.text, { semanticColors: false }) : []
+    shouldLinkify() ? parseShellOutputRuns(displayedText(), { semanticColors: false }) : []
   );
   const hasAnyFileLink = createMemo(() => runs().some((r) => Boolean(r.fileRef)));
 
   const renderRawOutput = () => (
-    <Show
-      when={parsedJson()}
-      fallback={
-        <pre class="text-[12px] font-mono bg-[var(--bg-code)] border border-[var(--border-subtle)] p-2.5 rounded-lg overflow-x-auto max-h-56 text-[var(--text-secondary)] whitespace-pre-wrap break-all selectable-text">
-          <Show when={hasAnyFileLink()} fallback={props.text}>
-            <For each={runs()}>
-              {(run) => (
-                <Show when={run.fileRef} fallback={run.text}>
-                  <button
-                    type="button"
-                    onClick={(ev) => {
-                      ev.stopPropagation();
-                      openFileInInspector(run.fileRef!.path, run.fileRef!.line);
-                    }}
-                    title={t("toolCard.openFileLineTooltip", {
-                      file: run.fileRef!.path,
-                      line: run.fileRef!.line,
-                    })}
-                    class="inline font-mono text-[var(--accent-primary)] underline decoration-[var(--accent-border)] underline-offset-2 hover:opacity-85 cursor-pointer"
-                  >
-                    {run.text}
-                  </button>
-                </Show>
-              )}
-            </For>
-          </Show>
-        </pre>
-      }
-    >
-      {(data) => <JsonTreeView data={data()} rawText={props.text} />}
-    </Show>
+    <div class="space-y-1.5">
+      <Show
+        when={parsedJson()}
+        fallback={
+          <pre class="text-[12px] font-mono bg-[var(--bg-code)] border border-[var(--border-subtle)] p-2.5 rounded-lg overflow-x-auto max-h-56 text-[var(--text-secondary)] whitespace-pre-wrap break-all selectable-text">
+            <Show when={hasAnyFileLink()} fallback={displayedText()}>
+              <For each={runs()}>
+                {(run) => (
+                  <Show when={run.fileRef} fallback={run.text}>
+                    <button
+                      type="button"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        openFileInInspector(run.fileRef!.path, run.fileRef!.line);
+                      }}
+                      title={t("toolCard.openFileLineTooltip", {
+                        file: run.fileRef!.path,
+                        line: run.fileRef!.line,
+                      })}
+                      class="inline font-mono text-[var(--accent-primary)] underline decoration-[var(--accent-border)] underline-offset-2 hover:opacity-85 cursor-pointer"
+                    >
+                      {run.text}
+                    </button>
+                  </Show>
+                )}
+              </For>
+            </Show>
+          </pre>
+        }
+      >
+        {(data) => <JsonTreeView data={data()} rawText={props.text} />}
+      </Show>
+      <Show when={foldedInfo().folded}>
+        <button
+          type="button"
+          onClick={(ev) => {
+            ev.stopPropagation();
+            setShowFullOutput((prev) => !prev);
+          }}
+          class="text-[11px] font-medium text-[var(--accent-primary)] hover:underline cursor-pointer"
+        >
+          {showFullOutput()
+            ? t("toolCard.showLessOutput")
+            : t("toolCard.showMoreOutput", { chars: props.text.length.toLocaleString() })}
+        </button>
+      </Show>
+    </div>
   );
 
   return (

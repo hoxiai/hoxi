@@ -27,12 +27,8 @@ import {
   sortSessionsByActivity,
 } from "./session-title";
 import {
-  beginSessionTranscriptRead,
-  hydratedSessionIDs,
-  isReadingSessionTranscript,
-  persistCachedSessionTurns,
-  readCachedSessionTurns,
-  touchSessionTranscript,
+  beginSessionTranscriptRead, hydratedSessionIDs, isReadingSessionTranscript,
+  persistCachedSessionTurns, readCachedSessionTurns, touchSessionTranscript, trimSessionTranscripts,
 } from "./session-transcripts";
 import {
   isSessionArchived,
@@ -612,6 +608,7 @@ export async function selectSession(sessionID: string): Promise<void> {
     setWorkspace("activeSessionID", sessionID);
     setWorkspace("unreadCompletedBySession", sessionID, false);
   });
+  trimSessionTranscripts();
   if (isSessionTaskActive(sessionID)) {
     requestTimelineFollow(sessionID);
   }

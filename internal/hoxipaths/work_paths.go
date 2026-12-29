@@ -3,6 +3,7 @@ package hoxipaths
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -244,4 +245,272 @@ func sameOrSubpath(base, target string) bool {
 	}
 	slashRel := filepath.ToSlash(rel)
 	return slashRel == "." || (slashRel != ".." && !strings.HasPrefix(slashRel, "../") && !filepath.IsAbs(rel))
+}
+
+// IsDeniedDocOrSpreadsheetPath reports whether p points to a credential file,
+// secret key, environment file, or protected internal directory (.git, .ssh,
+// .aws, .gnupg, .kube, .claude, .opencode, .agents, or .hoxi outside of
+// .hoxi/attachments/*, .hoxi/worktrees/<id>/*, and global Work workspaces
+// ~/.hoxi/workspaces/<scope>/...). Used as the single source of truth across
+// CLI document commands and Gateway spreadsheet/file writes.
+func IsDeniedDocOrSpreadsheetPath(p string) bool {
+	if strings.ContainsAny(p, "\x00\r\n") {
+		return true
+	}
+	if IsProtectedWorkStatePath(p) {
+		return true
+	}
+
+	inspectPath := p
+	if rel, ok := stripGlobalWorkWorkspacePrefix(p); ok {
+		inspectPath = rel
+	} else if isDirectHoxiHomeProtectedPath(p) {
+		return true
+	}
+
+	slash := filepath.ToSlash(filepath.Clean(inspectPath))
+	lowerSlash := strings.ToLower(slash)
+	base := strings.ToLower(filepath.Base(slash))
+
+	if base == ".env" || strings.HasPrefix(base, ".env.") || base == ".envrc" {
+		return true
+	}
+	if lowerSlash == ".vscode/settings.json" || strings.HasSuffix(lowerSlash, "/.vscode/settings.json") {
+		return true
+	}
+	for _, suffix := range []string{".pem", ".key", ".p12", ".pfx", ".keystore", ".tfstate", ".tfvars", ".tfvars.json"} {
+		if strings.HasSuffix(base, suffix) {
+			return true
+		}
+	}
+
+	segs := strings.Split(slash, "/")
+	for i := 0; i < len(segs); i++ {
+		seg := strings.ToLower(strings.TrimSpace(segs[i]))
+		if seg == "" {
+			continue
+		}
+		switch seg {
+		case ".git", ".ssh", ".aws", ".gnupg", ".kube", ".claude", ".opencode", ".agents":
+			return true
+		case ".hoxi":
+			// Allow .hoxi/attachments/* and .hoxi/worktrees/<id>/*
+			if i+1 < len(segs) {
+				next := strings.ToLower(strings.TrimSpace(segs[i+1]))
+				if next == "attachments" && i+2 < len(segs) {
+					continue
+				}
+				if next == "worktrees" && i+2 < len(segs) && strings.TrimSpace(segs[i+2]) != "" {
+					continue
+				}
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func isValidWorkWorkspaceScope(seg string) bool {
+	if seg == "" || len(seg) > 64 {
+		return false
+	}
+	for i := 0; i < len(seg); i++ {
+		c := seg[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if i == 0 && !isAlphaNum {
+			return false
+		}
+		if !isAlphaNum && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidWorkWorkspaceStoreSeg(seg string) bool {
+	if seg == "" || seg == "." || seg == ".." || len(seg) > 257 || strings.Contains(seg, "..") {
+		return false
+	}
+	if strings.HasPrefix(seg, "~") {
+		hexPart := seg[1:]
+		if len(hexPart) < 2 || len(hexPart)%2 != 0 {
+			return false
+		}
+		for i := 0; i < len(hexPart); i++ {
+			c := hexPart[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+				return false
+			}
+		}
+		return true
+	}
+	for i := 0; i < len(seg); i++ {
+		c := seg[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if i == 0 && !isAlphaNum {
+			return false
+		}
+		if !isAlphaNum && c != '-' && c != '_' && c != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+func hasRawParentTraversal(raw string) bool {
+	for _, seg := range strings.FieldsFunc(raw, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func globalHoxiHomeRoots() []string {
+	var roots []string
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		s := strings.TrimRight(strings.ToLower(filepath.ToSlash(filepath.Clean(p))), "/")
+		if s == "" || s == "/" {
+			return
+		}
+		// Never treat system or root-owned homes as user Hoxi workspace roots.
+		for _, blocked := range []string{"/etc/", "/root/", "/var/root/", "/proc/", "/sys/"} {
+			if strings.HasPrefix(s+"/", blocked) {
+				return
+			}
+		}
+		for _, existing := range roots {
+			if existing == s {
+				return
+			}
+		}
+		roots = append(roots, s)
+	}
+	if h := Home(); h != "" {
+		add(h)
+		if resolved, err := filepath.EvalSymlinks(h); err == nil {
+			add(resolved)
+		}
+	}
+	if userHome, err := os.UserHomeDir(); err == nil && strings.TrimSpace(userHome) != "" {
+		hoxiDir := filepath.Join(filepath.Clean(userHome), ".hoxi")
+		add(hoxiDir)
+		if resolved, err := filepath.EvalSymlinks(hoxiDir); err == nil {
+			add(resolved)
+		}
+	}
+	return roots
+}
+
+func matchGlobalHoxiHomeRemainder(rawSlash string) (rest string, ok bool) {
+	lower := strings.ToLower(rawSlash)
+	for _, prefix := range []string{"~/.hoxi/", "$home/.hoxi/", "${home}/.hoxi/"} {
+		if strings.HasPrefix(lower, prefix) {
+			return rawSlash[len(prefix):], true
+		}
+	}
+	for _, root := range globalHoxiHomeRoots() {
+		if strings.HasPrefix(lower, root+"/") {
+			return rawSlash[len(root)+1:], true
+		}
+	}
+	isSafeUserSeg := func(u string) bool {
+		return u != "" && u != "." && u != ".." && !strings.ContainsAny(u, "*?[]{}$`\\")
+	}
+	rawParts := strings.Split(strings.TrimLeft(rawSlash, "/"), "/")
+	lowerParts := strings.Split(strings.TrimLeft(lower, "/"), "/")
+	if strings.HasPrefix(rawSlash, "/") {
+		if len(lowerParts) >= 4 && (lowerParts[0] == "users" || lowerParts[0] == "home") && isSafeUserSeg(lowerParts[1]) && lowerParts[2] == ".hoxi" {
+			return strings.Join(rawParts[3:], "/"), true
+		}
+		if len(lowerParts) >= 5 && lowerParts[0] == "private" && (lowerParts[1] == "users" || lowerParts[1] == "home") && isSafeUserSeg(lowerParts[2]) && lowerParts[3] == ".hoxi" {
+			return strings.Join(rawParts[4:], "/"), true
+		}
+	} else if len(lowerParts) >= 5 && len(lowerParts[0]) == 2 && lowerParts[0][1] == ':' && lowerParts[1] == "users" && isSafeUserSeg(lowerParts[2]) && lowerParts[3] == ".hoxi" {
+		return strings.Join(rawParts[4:], "/"), true
+	}
+	return "", false
+}
+
+// stripGlobalWorkWorkspacePrefix recognizes a valid global Work workspace path
+// (~/.hoxi/workspaces/<scope>/... with zero ".." segments) and returns the
+// inner path relative to the workspace so all workspace-internal security rules
+// (.hoxi, .git, .env, *.key, etc.) still apply strictly.
+func stripGlobalWorkWorkspacePrefix(rawPath string) (string, bool) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" || hasRawParentTraversal(trimmed) {
+		return "", false
+	}
+	rawSlash := strings.TrimRight(strings.ReplaceAll(trimmed, `\`, "/"), "/")
+	rest, matched := matchGlobalHoxiHomeRemainder(rawSlash)
+	if !matched || rest == "" {
+		return "", false
+	}
+	parts := strings.Split(rest, "/")
+	if len(parts) < 3 || !strings.EqualFold(parts[0], "workspaces") {
+		return "", false
+	}
+	scope := strings.ToLower(parts[1])
+	if !isValidWorkWorkspaceScope(scope) {
+		return "", false
+	}
+	if scope == "default" {
+		// Default workspace allows ~/.hoxi/workspaces/default/<rel...> as well as
+		// Work app/store paths ~/.hoxi/workspaces/default/<appId>/<storeId>/<rel...>.
+		// Reject bare protected state filenames placed directly at the root.
+		if len(parts) == 3 && IsProtectedStateFile(parts[2]) {
+			return "", false
+		}
+		return strings.Join(parts[2:], "/"), true
+	}
+	// Non-default scopes must conform to <scope>/<appId>/<storeId>(/<rel...>).
+	if len(parts) < 4 {
+		return "", false
+	}
+	if _, err := ValidateWorkAppID(parts[2]); err != nil {
+		return "", false
+	}
+	if !isValidWorkWorkspaceStoreSeg(strings.ToLower(parts[3])) {
+		return "", false
+	}
+	if len(parts) == 4 {
+		if IsProtectedStateFile(parts[3]) {
+			return "", false
+		}
+		return parts[3], true
+	}
+	return strings.Join(parts[4:], "/"), true
+}
+
+func isDirectHoxiHomeProtectedPath(p string) bool {
+	cleaned := filepath.Clean(strings.TrimSpace(p))
+	if cleaned == "" {
+		return false
+	}
+	lowerSlash := strings.ToLower(filepath.ToSlash(cleaned))
+	for _, root := range globalHoxiHomeRoots() {
+		if !strings.HasPrefix(lowerSlash, root+"/") {
+			continue
+		}
+		rel := strings.TrimPrefix(lowerSlash, root+"/")
+		if rel == "" {
+			return true
+		}
+		firstSeg := strings.SplitN(rel, "/", 2)[0]
+		if firstSeg == "workspaces" || firstSeg == "attachments" || firstSeg == "worktrees" {
+			return false
+		}
+		if IsProtectedStateFile(rel) || IsProtectedStateFile(firstSeg) ||
+			strings.HasPrefix(firstSeg, "hoxi.db") ||
+			strings.HasPrefix(firstSeg, "credentials") ||
+			strings.HasPrefix(rel, "work/stores") ||
+			strings.HasPrefix(rel, "work/credentials") {
+			return true
+		}
+	}
+	return false
 }

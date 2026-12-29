@@ -1,11 +1,13 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime"
 	"net"
@@ -389,9 +391,13 @@ func (g *Gateway) handleWorkflowMCP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
+	var progress *workflowProgressReporter
 	if req.Method == "tools/call" {
 		var toolParams struct {
 			Name string `json:"name"`
+			Meta struct {
+				ProgressToken json.RawMessage `json:"progressToken"`
+			} `json:"_meta"`
 		}
 		_ = json.Unmarshal(req.Params, &toolParams)
 		toolName := strings.TrimSpace(toolParams.Name)
@@ -406,9 +412,19 @@ func (g *Gateway) handleWorkflowMCP(w http.ResponseWriter, r *http.Request) {
 		}
 		defer done()
 		r = r.WithContext(ctx)
+		if toolName == runner.BuiltInWorkflowMCPToolName &&
+			validWorkflowProgressToken(toolParams.Meta.ProgressToken) &&
+			acceptsEventStream(r.Header.Get("Accept")) {
+			progress = newWorkflowProgressReporter(w, toolParams.Meta.ProgressToken)
+			defer progress.Stop()
+		}
 	}
-	result, rpcErr := g.dispatchWorkflowMCP(r, grant, key, req)
-	writeJSON(w, http.StatusOK, mcpResponse(req.ID, result, rpcErr))
+	result, rpcErr := g.dispatchWorkflowMCP(r, grant, key, req, progress)
+	resp := mcpResponse(req.ID, result, rpcErr)
+	if progress != nil && progress.WriteFinal(resp) {
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (g *Gateway) dispatchWorkflowMCP(
@@ -416,6 +432,7 @@ func (g *Gateway) dispatchWorkflowMCP(
 	grant *workflowMCPGrant,
 	key [sha256.Size]byte,
 	req hostMCPRequest,
+	progress *workflowProgressReporter,
 ) (any, *hostMCPError) {
 	switch req.Method {
 	case "initialize":
@@ -452,7 +469,7 @@ func (g *Gateway) dispatchWorkflowMCP(
 		}
 		switch params.Name {
 		case runner.BuiltInWorkflowMCPToolName:
-			return g.executeWorkflowMCPTool(r, grant, key, params.Arguments)
+			return g.executeWorkflowMCPTool(r, grant, key, params.Arguments, progress)
 		case runner.BuiltInQuestionMCPToolName:
 			return g.executeQuestionMCPTool(r, grant, key, params.Arguments)
 		default:
@@ -500,6 +517,7 @@ func workflowMCPToolDefinition(allowed, approvalGated []runner.WorkflowToolMetad
 		"description": "Execute a deterministic Python 3 workflow script with policy-gated `call_tool(_tool_name, /, **kwargs)` for batch loops, rate-limited uploads, and draft orchestration. " +
 			"Pre-injected Python globals: `call_tool(_tool_name, /, **kwargs)` or `call_tool(_tool_name, dict_args)` (returns parsed dict/list/text; raises `ToolError` with `.tool`, `.message`, `.denied` on error/denial), `ToolError`, `log(*args)`, `args` (input dict), `WORKSPACES` (authorized workspace paths). Set global `result` to return structured output. " +
 			"Enforces Hoxi's unified permission & approval policy on every call: high-risk publish/delete/billing/exec tools immediately raise `ToolError(..., denied=True)` without bypassing approval. " +
+			"For large batch jobs, keep each synchronous script under ~3 minutes (180s) and checkpoint chunked progress to disk so you can safely resume without hitting external CLI 5-minute MCP timeouts. " +
 			"Currently allowed `call_tool` targets in this session: " + allowSummary + "." + gatedSummary,
 		"inputSchema": map[string]any{
 			"type":     "object",
@@ -517,9 +535,172 @@ func workflowMCPToolDefinition(allowed, approvalGated []runner.WorkflowToolMetad
 					"type":        "integer",
 					"minimum":     5,
 					"maximum":     300,
-					"description": "Execution timeout in seconds (default 120, max 300)",
+					"description": "Execution timeout in seconds (default 120, max 300; keep synchronous batches <= 180s with disk checkpoints)",
 				},
 			},
 		},
 	}
+}
+
+func validWorkflowProgressToken(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return false
+	}
+	var s string
+	if json.Unmarshal(trimmed, &s) == nil {
+		return strings.TrimSpace(s) != ""
+	}
+	var n float64
+	return json.Unmarshal(trimmed, &n) == nil
+}
+
+func acceptsEventStream(acceptHeader string) bool {
+	return strings.Contains(strings.ToLower(acceptHeader), "text/event-stream")
+}
+
+type workflowProgressReporter struct {
+	mu          sync.Mutex
+	w           http.ResponseWriter
+	flusher     http.Flusher
+	token       json.RawMessage
+	started     bool
+	closed      bool
+	seq         int64
+	stage       string
+	callCounter func() int
+	stopOnce    sync.Once
+	stopCh      chan struct{}
+	wg          sync.WaitGroup
+}
+
+func newWorkflowProgressReporter(w http.ResponseWriter, token json.RawMessage) *workflowProgressReporter {
+	flusher, _ := w.(http.Flusher)
+	return &workflowProgressReporter{
+		w:       w,
+		flusher: flusher,
+		token:   append(json.RawMessage(nil), bytes.TrimSpace(token)...),
+		stage:   "running",
+		stopCh:  make(chan struct{}),
+	}
+}
+
+func (p *workflowProgressReporter) SetStage(stage string) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.stage = stage
+	p.mu.Unlock()
+}
+
+func (p *workflowProgressReporter) SetCallCounter(fn func() int) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.callCounter = fn
+	p.mu.Unlock()
+}
+
+func (p *workflowProgressReporter) StartHeartbeat(interval time.Duration) {
+	if p == nil || interval <= 0 {
+		return
+	}
+	p.wg.Add(1)
+	go func() {
+		defer p.wg.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-p.stopCh:
+				return
+			case <-ticker.C:
+				p.mu.Lock()
+				stage := p.stage
+				counter := p.callCounter
+				p.mu.Unlock()
+				calls := 0
+				if counter != nil {
+					calls = counter()
+				}
+				p.Emit(fmt.Sprintf("hoxi_run_workflow: %s (toolCalls=%d)", stage, calls))
+			}
+		}
+	}()
+}
+
+func (p *workflowProgressReporter) Stop() {
+	if p == nil {
+		return
+	}
+	p.stopOnce.Do(func() {
+		close(p.stopCh)
+	})
+	p.wg.Wait()
+}
+
+func (p *workflowProgressReporter) Emit(message string) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return
+	}
+	p.ensureHeadersLocked()
+	p.seq++
+	note := map[string]any{
+		"jsonrpc": "2.0",
+		"method":  "notifications/progress",
+		"params": map[string]any{
+			"progressToken": p.token,
+			"progress":      p.seq,
+			"message":       message,
+		},
+	}
+	data, err := json.Marshal(note)
+	if err != nil {
+		return
+	}
+	_, _ = fmt.Fprintf(p.w, "event: message\ndata: %s\n\n", data)
+	if p.flusher != nil {
+		p.flusher.Flush()
+	}
+}
+
+func (p *workflowProgressReporter) WriteFinal(resp any) bool {
+	if p == nil {
+		return false
+	}
+	p.Stop()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return true
+	}
+	if !p.started {
+		p.closed = true
+		return false
+	}
+	data, err := json.Marshal(resp)
+	if err == nil {
+		_, _ = fmt.Fprintf(p.w, "event: message\ndata: %s\n\n", data)
+		if p.flusher != nil {
+			p.flusher.Flush()
+		}
+	}
+	p.closed = true
+	return true
+}
+
+func (p *workflowProgressReporter) ensureHeadersLocked() {
+	if p.started {
+		return
+	}
+	p.w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	p.w.WriteHeader(http.StatusOK)
+	p.started = true
 }
