@@ -52,6 +52,13 @@ type App struct {
 	Path     string `json:"path"`
 	Started  string `json:"started"`
 	Blocked  bool   `json:"blocked"`
+	Badge    string `json:"badge,omitempty"`
+}
+
+// BadgeBackend optionally returns a live read-only OS unread badge label (such
+// as macOS Dock AXStatusLabel) for an allowed running application.
+type BadgeBackend interface {
+	AppBadge(ctx context.Context, app App) string
 }
 type Rect struct {
 	X      float64 `json:"x"`
@@ -260,6 +267,18 @@ func (s *Service) Permissions(ctx context.Context, prompt string) (Permissions, 
 	s.mu.Unlock()
 	return permissions, err
 }
+func sanitizeAppBadge(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	runes := []rune(trimmed)
+	if len(runes) > 32 {
+		return string(runes[:32])
+	}
+	return trimmed
+}
+
 func (s *Service) Apps(ctx context.Context) ([]App, error) {
 	apps, err := s.backend.Apps(ctx)
 	if len(apps) > 256 {
@@ -267,6 +286,11 @@ func (s *Service) Apps(ctx context.Context) ([]App, error) {
 	}
 	for i := range apps {
 		apps[i].Blocked = BlockedApp(apps[i])
+		if apps[i].Blocked {
+			apps[i].Badge = ""
+		} else {
+			apps[i].Badge = sanitizeAppBadge(apps[i].Badge)
+		}
 	}
 	return apps, err
 }
@@ -279,6 +303,25 @@ func (s *Service) Current(scope Scope) *Grant {
 		return &copy
 	}
 	return nil
+}
+
+// CurrentWithBadge returns Current(scope) enriched with the live OS unread
+// badge (e.g. macOS Dock AXStatusLabel) when supported, without taking a
+// screenshot or leaking metadata for blocked/virtual apps.
+func (s *Service) CurrentWithBadge(ctx context.Context, scope Scope) *Grant {
+	cur := s.Current(scope)
+	if cur == nil || cur.VirtualDesktop || BlockedApp(cur.App) {
+		return cur
+	}
+	bb, ok := s.backend.(BadgeBackend)
+	if !ok {
+		cur.App.Badge = sanitizeAppBadge(cur.App.Badge)
+		return cur
+	}
+	badgeCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	cur.App.Badge = sanitizeAppBadge(bb.AppBadge(badgeCtx, cur.App))
+	return cur
 }
 
 func (s *Service) AuthorizationVersion() uint64 {

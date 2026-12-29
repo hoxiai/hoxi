@@ -41,5 +41,11 @@ NSArray *hoxiAllAttachedSheetsForWindow(AXUIElementRef axWindow, pid_t ownerPID)
 NSArray *hoxiAttachedSheetsForWindow(AXUIElementRef axWindow, pid_t ownerPID);
 BOOL hoxiPointInAttachedPanel(CGPoint point, pid_t candidatePID, pid_t ownerPID, NSString *windowID);
 void hoxiReleaseCaptureCache(CGWindowID windowID);
+NSString *hoxiNormalizeAppBundlePath(id raw);
+NSString *hoxiSanitizeBadgeText(id raw);
+NSDictionary<NSString *, NSString *> *hoxiDockBadges(void);
+NSString *hoxiLookupDockBadge(NSDictionary<NSString *, NSString *> *badges, NSString *bundlePath, NSString *execPath, NSString *name);
+NSDictionary *hoxiAppBadge(NSDictionary *payload);
+BOOL hoxiEnableEnhancedAX(AXUIElementRef root);
 
 #endif

@@ -450,3 +450,79 @@ func TestDesktopWaitClearAndCancelPaths(t *testing.T) {
 		t.Fatal("Stop did not wake up Wait promptly")
 	}
 }
+
+type badgeFakeDesktop struct {
+	*fakeDesktop
+	extraApps []App
+	liveBadge string
+}
+
+func (b *badgeFakeDesktop) Apps(ctx context.Context) ([]App, error) {
+	base, err := b.fakeDesktop.Apps(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return append(base, b.extraApps...), nil
+}
+
+func (b *badgeFakeDesktop) AppBadge(_ context.Context, _ App) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.liveBadge
+}
+
+func TestDesktopAppBadgesRespectBlockedAppsAndLiveStatus(t *testing.T) {
+	fake := &fakeDesktop{
+		app: App{
+			ID: "chat:1", PID: 42, Name: "WeChat", BundleID: "com.tencent.xinWeChat",
+			Path: "/Applications/WeChat.app/Contents/MacOS/WeChat", Started: "1", Badge: "  3  ",
+		},
+	}
+	backend := &badgeFakeDesktop{
+		fakeDesktop: fake,
+		extraApps: []App{
+			{
+				ID: "term:2", PID: 43, Name: "Terminal", BundleID: "com.apple.Terminal",
+				Path: "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal", Started: "1", Badge: "9",
+			},
+			{
+				ID: "long:3", PID: 44, Name: "Notes", BundleID: "com.apple.Notes",
+				Path: "/System/Applications/Notes.app/Contents/MacOS/Notes", Started: "1", Badge: strings.Repeat("x", 40),
+			},
+		},
+		liveBadge: "5",
+	}
+	s := newService(backend)
+	apps, err := s.Apps(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(apps) != 3 {
+		t.Fatalf("expected 3 apps, got %d", len(apps))
+	}
+	if apps[0].Blocked || apps[0].Badge != "3" {
+		t.Fatalf("expected trimmed badge '3' on allowed app, got %+v", apps[0])
+	}
+	if !apps[1].Blocked || apps[1].Badge != "" {
+		t.Fatalf("blocked app must strip badge, got %+v", apps[1])
+	}
+	if len([]rune(apps[2].Badge)) != 32 {
+		t.Fatalf("expected badge capped to 32 runes, got len=%d (%q)", len([]rune(apps[2].Badge)), apps[2].Badge)
+	}
+
+	scope := Scope{SessionID: "ses_badge", Directory: "/repo"}
+	if _, err := s.Authorize(context.Background(), scope, "chat:1"); err != nil {
+		t.Fatal(err)
+	}
+	cur := s.CurrentWithBadge(context.Background(), scope)
+	if cur == nil || cur.App.Badge != "5" {
+		t.Fatalf("expected live badge '5' from CurrentWithBadge, got %+v", cur)
+	}
+	backend.mu.Lock()
+	backend.liveBadge = "  "
+	backend.mu.Unlock()
+	cur2 := s.CurrentWithBadge(context.Background(), scope)
+	if cur2 == nil || cur2.App.Badge != "" {
+		t.Fatalf("expected cleared badge '', got %+v", cur2)
+	}
+}

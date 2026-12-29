@@ -43,6 +43,21 @@ func TestSheetsPanelAllowlist(t *testing.T) {
 	}
 }
 
+func TestDockBadgeLookupAndSanitization(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	bin := filepath.Join(t.TempDir(), "dock-badge-test")
+	build := subproc.CommandContext(ctx, "clang", "-fobjc-arc", "-I.",
+		"-framework", "Cocoa", "-framework", "ApplicationServices",
+		"testdata/dock_badge_darwin_test.m", "-o", bin)
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("compile dock badge fixture: %v: %s", err, out)
+	}
+	if out, err := subproc.CommandContext(ctx, bin).CombinedOutput(); err != nil {
+		t.Fatalf("dock badge regression: %v: %s", err, out)
+	}
+}
+
 // Probe the actual native bridge without requesting system permissions or
 // reading any window contents. GUI input tests need an explicitly granted app.
 func TestNativeComputerBridgeProbe(t *testing.T) {
@@ -63,6 +78,9 @@ func TestNativeComputerBridgeProbe(t *testing.T) {
 	for _, app := range apps {
 		if app.PID < 1 || app.ID == "" || app.Started == "" || app.Path == "" {
 			t.Fatal("native app identity is incomplete")
+		}
+		if app.Badge != "" {
+			t.Logf("detected Dock badge: %s (%s) badge=%q", app.Name, app.BundleID, app.Badge)
 		}
 	}
 }

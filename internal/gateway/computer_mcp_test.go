@@ -29,7 +29,7 @@ func newComputerMCPTestGateway(t *testing.T) (*Gateway, *grantDesktop, runner.Se
 	}
 	g := New(0, "", ws, nil, nil)
 	t.Cleanup(g.CloseBrowser)
-	app := computer.App{ID: "1:1", PID: 1, Name: "Fixture", BundleID: "test.fixture", Path: "/fixture", Started: "1"}
+	app := computer.App{ID: "1:1", PID: 1, Name: "Fixture", BundleID: "test.fixture", Path: "/fixture", Started: "1", Badge: "3"}
 	backend := &grantDesktop{app: app}
 	g.computer = computer.NewWithBackend(backend)
 	g.SetWSBaseURL("ws://127.0.0.1:5400")
@@ -199,7 +199,9 @@ func TestComputerMCPProtocolLifecycleAndDesktopFlow(t *testing.T) {
 	if err := json.Unmarshal(appsRec.Body.Bytes(), &appsOut); err != nil {
 		t.Fatal(err)
 	}
-	if appsOut.Result.IsError || len(appsOut.Result.Content) != 1 || !strings.Contains(appsOut.Result.Content[0].Text, `"Fixture"`) {
+	if appsOut.Result.IsError || len(appsOut.Result.Content) != 1 ||
+		!strings.Contains(appsOut.Result.Content[0].Text, `"Fixture"`) ||
+		!strings.Contains(appsOut.Result.Content[0].Text, `"badge":"3"`) {
 		t.Fatalf("unexpected apps result: %+v", appsOut.Result)
 	}
 

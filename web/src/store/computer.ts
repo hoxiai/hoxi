@@ -82,6 +82,7 @@ function areComputerGrantsEqual(a: ComputerGrant[], b: ComputerGrant[]): boolean
       x.sessionTitle !== y.sessionTitle ||
       x.app.id !== y.app.id ||
       x.app.name !== y.app.name ||
+      x.app.badge !== y.app.badge ||
       x.paused !== y.paused ||
       x.active !== y.active ||
       x.virtualDesktop !== y.virtualDesktop ||

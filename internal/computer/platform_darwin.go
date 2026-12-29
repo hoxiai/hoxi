@@ -161,3 +161,13 @@ func (nativeBackend) ListMenus(ctx context.Context, app App) ([]MenuItem, error)
 func (nativeBackend) TriggerMenu(ctx context.Context, app App, path []string) error {
 	return nativeCall(ctx, "menu_trigger", map[string]any{"pid": app.PID, "path": path}, nil)
 }
+
+func (nativeBackend) AppBadge(ctx context.Context, app App) string {
+	var res struct {
+		Badge string `json:"badge"`
+	}
+	if err := nativeCall(ctx, "app_badge", map[string]any{"path": app.Path, "name": app.Name}, &res); err != nil {
+		return ""
+	}
+	return res.Badge
+}

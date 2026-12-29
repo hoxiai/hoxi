@@ -51,7 +51,7 @@ export interface ComputerVirtualDesktopStartOptions {
   allowNetwork?: boolean;
   autoApprove?: boolean;
 }
-export interface ComputerApp { id: string; pid: number; name: string; bundleID: string; path: string; started: string; blocked: boolean }
+export interface ComputerApp { id: string; pid: number; name: string; bundleID: string; path: string; started: string; blocked: boolean; badge?: string }
 export interface ComputerGrant {
   app: ComputerApp;
   scope: ComputerScope;

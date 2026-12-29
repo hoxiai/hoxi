@@ -293,7 +293,7 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, 405, "GET_required")
 			return
 		}
-		writeJSON(w, 200, map[string]any{"grant": g.computerGrantForUI(g.computer.Current(scope))})
+		writeJSON(w, 200, map[string]any{"grant": g.computerGrantForUI(g.computer.CurrentWithBadge(ctx, scope))})
 		return
 	}
 	if r.Method != "POST" {
@@ -528,7 +528,7 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if req.Action == "status" {
-			writeJSON(w, 200, map[string]any{"grant": g.computer.Current(scope)})
+			writeJSON(w, 200, map[string]any{"grant": g.computer.CurrentWithBadge(ctx, scope)})
 			return
 		}
 		if req.Action == "apps" {

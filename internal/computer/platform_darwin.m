@@ -671,6 +671,22 @@ static NSDictionary *input(NSDictionary *payload) {
  }
  return @{};
 }
+static void collectWindowAndSheets(id axWindow, pid_t pid, HoxiAXCollector *collector) {
+ AXUIElementRef winRef = (__bridge AXUIElementRef)axWindow;
+ CGRect winRect = axRect(winRef);
+ collector->windowRect = winRect;
+ collectAX(winRef, collector, 0);
+ for (id sheet in hoxiAttachedSheetsForWindow(winRef, pid)) {
+  if (collector->visited >= collector->maxVisited || CFAbsoluteTimeGetCurrent() >= collector->deadline) break;
+  AXUIElementRef sheetRef = (__bridge AXUIElementRef)sheet;
+  CGRect sheetRect = axRect(sheetRef);
+  if (!CGRectIsEmpty(sheetRect)) {
+   collector->windowRect = CGRectIsEmpty(winRect) ? sheetRect : CGRectUnion(winRect, sheetRect);
+  }
+  collectAX(sheetRef, collector, 1);
+  collector->windowRect = winRect;
+ }
+}
 static NSDictionary *inspect(NSDictionary *request) {
  pid_t pid = [request[@"pid"] intValue];
  NSArray *windows = appWindows(pid);
@@ -700,19 +716,23 @@ static NSDictionary *inspect(NSDictionary *request) {
  };
  id axWindow = selectedAXWindow(root, windows, selected);
  if (axWindow) {
-  AXUIElementRef winRef = (__bridge AXUIElementRef)axWindow;
-  CGRect winRect = axRect(winRef);
-  collector.windowRect = winRect;
-  collectAX(winRef, &collector, 0);
-  for (id sheet in hoxiAttachedSheetsForWindow(winRef, pid)) {
-   if (collector.visited >= collector.maxVisited || CFAbsoluteTimeGetCurrent() >= collector.deadline) break;
-   AXUIElementRef sheetRef = (__bridge AXUIElementRef)sheet;
-   CGRect sheetRect = axRect(sheetRef);
-   if (!CGRectIsEmpty(sheetRect)) {
-    collector.windowRect = CGRectIsEmpty(winRect) ? sheetRect : CGRectUnion(winRect, sheetRect);
+  collectWindowAndSheets(axWindow, pid, &collector);
+  if (visibleInteractive.count < 4 && CFAbsoluteTimeGetCurrent() < collector.deadline - 0.15 && hoxiEnableEnhancedAX(root)) {
+   id retryWindow = selectedAXWindow(root, windows, selected) ?: axWindow;
+   NSMutableArray *retryInteractive = [NSMutableArray array];
+   NSMutableArray *retryContent = [NSMutableArray array];
+   HoxiAXCollector retry = {
+    .visibleInteractive = retryInteractive, .visibleContent = retryContent,
+    .windowRect = CGRectZero, .visited = 0, .maxVisited = 4000,
+    .deadline = collector.deadline, .complete = YES
+   };
+   collectWindowAndSheets(retryWindow, pid, &retry);
+   if (retryInteractive.count > visibleInteractive.count ||
+       (retryInteractive.count == visibleInteractive.count && retryContent.count > visibleContent.count)) {
+    visibleInteractive = retryInteractive;
+    visibleContent = retryContent;
+    collector = retry;
    }
-   collectAX(sheetRef, &collector, 1);
-   collector.windowRect = winRect;
   }
  }
  CFRelease(root);
@@ -745,12 +765,17 @@ char *hoxi_computer_call(const char *operation, const char *payload) { @autorele
   hoxiReleaseCaptureCache((CGWindowID)[wid longLongValue]);
   result = @{};
  }
+ else if ([op isEqualToString:@"app_badge"]) result = hoxiAppBadge(request);
  else if ([op isEqualToString:@"apps"]) {
+  NSDictionary<NSString *, NSString *> *badges = hoxiDockBadges();
   NSMutableArray *apps = [NSMutableArray array];
   for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
    if (app.activationPolicy != NSApplicationActivationPolicyRegular || app.terminated || !app.launchDate || !app.executableURL || app.processIdentifier == getpid()) continue;
    NSString *started = [NSString stringWithFormat:@"%.6f", app.launchDate.timeIntervalSince1970];
-   [apps addObject:@{ @"id":[NSString stringWithFormat:@"%d:%@", app.processIdentifier, started], @"pid":@(app.processIdentifier), @"name":app.localizedName ?: @"", @"bundleID":app.bundleIdentifier ?: @"", @"path":app.executableURL.path ?: @"", @"started":started }];
+   NSMutableDictionary *row = [@{ @"id":[NSString stringWithFormat:@"%d:%@", app.processIdentifier, started], @"pid":@(app.processIdentifier), @"name":app.localizedName ?: @"", @"bundleID":app.bundleIdentifier ?: @"", @"path":app.executableURL.path ?: @"", @"started":started } mutableCopy];
+   NSString *badge = hoxiLookupDockBadge(badges, app.bundleURL.path, app.executableURL.path, app.localizedName);
+   if (badge.length) row[@"badge"] = badge;
+   [apps addObject:row];
   }
   result = @{ @"apps":apps };
  }

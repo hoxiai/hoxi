@@ -155,6 +155,7 @@ export default function ComputerInspector() {
             {(app) => (
               <option value={app.id} disabled={app.blocked} selected={app.id === control.selected()}>
                 {app.name} (PID {app.pid})
+                {app.badge && !app.blocked ? ` [${app.badge}]` : ""}
                 {app.blocked ? ` · ${t("computer.protectedApp")}` : ""}
               </option>
             )}
