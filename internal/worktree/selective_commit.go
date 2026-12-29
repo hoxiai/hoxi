@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -51,6 +52,9 @@ func (m *worktreeManager) CommitAndPushWorktreeFiles(
 	commitHash, branch, err := commitSelectedFilesIsolatedIndex(repoRoot, msg, normalized)
 	if commitHash != "" {
 		globalRepoDiffCache.invalidate(repoRoot)
+		if filepath.Clean(workDir) != filepath.Clean(repoRoot) {
+			globalRepoDiffCache.invalidate(workDir)
+		}
 	}
 	if err != nil {
 		if commitHash != "" {
@@ -92,35 +96,70 @@ func (m *worktreeManager) CommitAndPushWorktreeFiles(
 }
 
 func resolveSelectiveCommitTarget(workDir string, files []string) (string, []string, error) {
-	if repoRoot, err := resolveCanonicalGitRoot(workDir); err == nil {
-		return repoRoot, files, nil
-	}
-	repos := discoverGitRepos(workDir)
-	for _, repo := range repos {
-		prefix := strings.Trim(filepath.ToSlash(strings.TrimSpace(repo.RelPrefix)), "/")
-		if prefix == "" {
-			continue
+	baseDir := filepath.Clean(strings.TrimSpace(workDir))
+	var chosenRoot string
+	var chosenIsNested bool
+	resolvedFiles := make([]string, 0, len(files))
+
+	for _, raw := range files {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || strings.ContainsAny(trimmed, "\x00\r\n") {
+			return "", nil, fmt.Errorf("invalid selected file %q", raw)
 		}
-		wantPrefix := prefix + "/"
-		stripped := make([]string, 0, len(files))
-		allMatch := true
-		for _, raw := range files {
-			norm := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"), "./")
-			if !strings.HasPrefix(norm, wantPrefix) || len(norm) == len(wantPrefix) {
-				allMatch = false
-				break
+		if runtime.GOOS != "windows" && strings.Contains(trimmed, "\\") {
+			return "", nil, fmt.Errorf("invalid selected file %q", raw)
+		}
+		slash := filepath.ToSlash(trimmed)
+		if filepath.IsAbs(trimmed) || strings.HasPrefix(slash, "/") || strings.HasPrefix(trimmed, `\`) ||
+			(len(slash) >= 2 && slash[1] == ':' && ((slash[0] >= 'a' && slash[0] <= 'z') || (slash[0] >= 'A' && slash[0] <= 'Z'))) {
+			return "", nil, fmt.Errorf("invalid selected file %q", raw)
+		}
+		for _, part := range strings.Split(slash, "/") {
+			if part == ".." || strings.EqualFold(part, ".git") {
+				return "", nil, fmt.Errorf("invalid selected file %q", raw)
 			}
-			stripped = append(stripped, strings.TrimPrefix(norm, wantPrefix))
 		}
-		if allMatch && len(stripped) > 0 {
-			repoRoot, err := resolveCanonicalGitRoot(repo.Dir)
+		cleaned := filepath.Clean(strings.TrimPrefix(slash, "./"))
+		if cleaned == "" || cleaned == "." || strings.HasPrefix(cleaned, "..") {
+			return "", nil, fmt.Errorf("invalid selected file %q", raw)
+		}
+
+		repoDir, subRel := resolveRepoForRelPath(baseDir, filepath.FromSlash(cleaned))
+		isNested := filepath.Clean(repoDir) != baseDir
+		if isNested {
+			if !regularFileStaysWithinRepo(baseDir, repoDir) {
+				return "", nil, fmt.Errorf("invalid selected file %q: escapes repository", raw)
+			}
+			repoRoot, err := resolveCanonicalGitRoot(repoDir)
 			if err != nil {
 				return "", nil, err
 			}
-			return repoRoot, stripped, nil
+			if chosenRoot == "" {
+				chosenRoot = repoRoot
+				chosenIsNested = true
+			} else if chosenRoot != repoRoot {
+				return "", nil, errors.New("selected files span multiple git repositories; commit each repository separately")
+			}
+			resolvedFiles = append(resolvedFiles, filepath.ToSlash(subRel))
+			continue
 		}
+
+		repoRoot, err := resolveCanonicalGitRoot(baseDir)
+		if err != nil {
+			return "", nil, fmt.Errorf("not a git repository: %s", workDir)
+		}
+		if chosenRoot == "" {
+			chosenRoot = repoRoot
+		} else if chosenRoot != repoRoot || chosenIsNested {
+			return "", nil, errors.New("selected files span multiple git repositories; commit each repository separately")
+		}
+		resolvedFiles = append(resolvedFiles, trimmed)
 	}
-	return "", nil, fmt.Errorf("not a git repository: %s", workDir)
+
+	if chosenRoot == "" {
+		return "", nil, errors.New("at least one file must be selected for selective commit")
+	}
+	return chosenRoot, resolvedFiles, nil
 }
 
 func resolveCanonicalGitRoot(workDir string) (string, error) {

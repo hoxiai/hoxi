@@ -25,6 +25,7 @@ import {
   cancelScheduledSessionDiff,
   cancelScheduledWorktreeStatus,
   refreshWorktreeStatus,
+  resolveWorktreeFileRequestTarget,
   scheduleRefreshSessionDiff,
   scheduleRefreshWorktreeStatus,
 } from "../store/session-diffs";
@@ -361,6 +362,113 @@ describe("worktree refresh lifecycle", () => {
       assertEqual(getMemoryBankDraft(targetA.key), undefined);
     } finally {
       resetMemoryBankDrafts();
+    }
+  });
+
+  it("keeps nested Git repo single-file diff and revert requests on the session-bound root directory", () => {
+    const saved = structuredClone(unwrap(workspace));
+    const sid = "ses_nested_repo_diff";
+    try {
+      setWorkspace({
+        rootDir: "/Users/dev/monorepo",
+        activeSessionID: sid,
+        sessions: [{ id: sid, title: "Nested", directory: "/Users/dev/monorepo", time: { created: 1, updated: 1 } }],
+        worktreeBySession: {
+          [sid]: {
+            sessionID: sid,
+            directory: "/Users/dev/monorepo",
+            isolated: false,
+            dirty: true,
+            branch: "main",
+            createdAt: "2026-12-29T00:00:00Z",
+          },
+        },
+        savedWorkspaces: [],
+      });
+
+      const nested = resolveWorktreeFileRequestTarget(
+        {
+          file: "admin/src/views/InquiryDetailDrawer.vue",
+          repo: "admin",
+          repoDir: "/Users/dev/monorepo/admin",
+        },
+        sid
+      );
+      assertEqual(nested.sessionID, sid);
+      assertEqual(nested.directory, "/Users/dev/monorepo");
+      assertEqual(nested.file, "admin/src/views/InquiryDetailDrawer.vue");
+      assertEqual(nested.extraDirs, undefined);
+      assertEqual(nested.revertSessionID, sid);
+      assertEqual(nested.revertDirectory, "/Users/dev/monorepo");
+      assertEqual(nested.revertFile, "admin/src/views/InquiryDetailDrawer.vue");
+
+      // Symlinked nested repo fallback when no secondary workspace folders exist.
+      const symlinked = resolveWorktreeFileRequestTarget(
+        {
+          file: "admin/src/views/InquiryDetailDrawer.vue",
+          repo: "admin",
+          repoDir: "/private/Users/dev/monorepo/admin",
+        },
+        sid
+      );
+      assertEqual(symlinked.sessionID, sid);
+      assertEqual(symlinked.directory, "/Users/dev/monorepo");
+      assertEqual(symlinked.file, "admin/src/views/InquiryDetailDrawer.vue");
+
+      // Secondary workspace folder outside the primary root passes extraDirs and keeps bound root.
+      setWorkspace("savedWorkspaces", [
+        {
+          id: "ws_multi",
+          name: "Multi",
+          color: "#5EA0F7",
+          folders: [
+            { id: "f1", path: "/Users/dev/monorepo", isPrimary: true, position: 0 },
+            { id: "f2", path: "/Users/dev/hoxi-agent", isPrimary: false, position: 1 },
+          ],
+          createdAt: "2026-12-29T00:00:00Z",
+          updatedAt: "2026-12-29T00:00:00Z",
+        },
+      ]);
+      const secondary = resolveWorktreeFileRequestTarget(
+        {
+          file: "hoxi-agent/agent/engine.go",
+          repo: "hoxi-agent",
+          repoDir: "/Users/dev/hoxi-agent",
+        },
+        sid
+      );
+      assertEqual(secondary.sessionID, sid);
+      assertEqual(secondary.directory, "/Users/dev/monorepo");
+      assertEqual(secondary.file, "hoxi-agent/agent/engine.go");
+      assertEqual(secondary.extraDirs?.length, 1);
+      assertEqual(secondary.extraDirs?.[0], "/Users/dev/hoxi-agent");
+      assertEqual(secondary.revertSessionID, "__root__");
+      assertEqual(secondary.revertDirectory, "/Users/dev/hoxi-agent");
+      assertEqual(secondary.revertFile, "agent/engine.go");
+
+      // Isolated worktree never attaches external extraDirs.
+      setWorkspace("worktreeBySession", sid, {
+        sessionID: sid,
+        directory: "/Users/dev/monorepo/.hoxi/worktrees/" + sid,
+        isolated: true,
+        dirty: true,
+        branch: "hoxi/" + sid,
+        createdAt: "2026-12-29T00:00:00Z",
+      });
+      const isoNested = resolveWorktreeFileRequestTarget(
+        {
+          file: "admin/src/app.ts",
+          repo: "admin",
+          repoDir: `/Users/dev/monorepo/.hoxi/worktrees/${sid}/admin`,
+        },
+        sid
+      );
+      assertEqual(isoNested.sessionID, sid);
+      assertEqual(isoNested.directory, `/Users/dev/monorepo/.hoxi/worktrees/${sid}`);
+      assertEqual(isoNested.file, "admin/src/app.ts");
+      assertEqual(isoNested.extraDirs, undefined);
+    } finally {
+      setWorkspace(reconcile(saved));
     }
   });
 });

@@ -6,8 +6,8 @@ import { hoxiAPI, isRunnerSessionID, type WorktreeMeta, type WorktreeRepoStatus 
 import type { SnapshotFileDiff } from "../services/sse-types";
 import { hasOlderSessionHistory } from "./session-history";
 import { notifySessionDirectoryConfirmed } from "./session-index";
-import { isSessionDeleted, sessionDirectory } from "./session-query";
-import { normalizeFolderPath, secondaryWorkspaceDirs } from "./workspace-folders";
+import { activeDirectory, isSessionDeleted, sessionDirectory } from "./session-query";
+import { normalizeFolderPath, secondaryWorkspaceDirs, stripRootPrefix } from "./workspace-folders";
 import { type MessageTurn, setWorkspace, workspace } from "./workspace-state";
 
 const SESSION_DIFF_COALESCE_MS = 1000;
@@ -553,6 +553,113 @@ export function collectSessionTouchedPaths(
 
   scanSession(sessionID);
   return Array.from(touched);
+}
+
+export interface WorktreeFileRequestTarget {
+  sessionID: string;
+  file: string;
+  directory?: string;
+  extraDirs?: string[];
+  revertSessionID: string;
+  revertFile: string;
+  revertDirectory?: string;
+}
+
+function stripDiffRepoPrefix(file: string, repo?: string): string {
+  const clean = file.replace(/^\/+/, "");
+  const prefix = (repo || "").replace(/^\/+|\/+$/g, "");
+  if (prefix && clean.startsWith(`${prefix}/`)) {
+    return clean.slice(prefix.length + 1);
+  }
+  return clean;
+}
+
+/**
+ * Resolves the directory, file path, and optional extraDirs for single-file
+ * worktree diff / revert requests without breaking the backend's strict
+ * session-directory binding for nested Git repositories or secondary workspace
+ * folders.
+ */
+export function resolveWorktreeFileRequestTarget(
+  diff: Pick<SnapshotFileDiff, "file" | "repo" | "repoDir">,
+  activeSessionID?: string | null
+): WorktreeFileRequestTarget {
+  const sessionID = activeSessionID || "__root__";
+  const wtMeta = workspace.worktreeBySession[sessionID];
+  const baseDir =
+    wtMeta?.directory ||
+    (sessionID === "__root__" ? workspace.rootDir : sessionDirectory(sessionID)) ||
+    activeDirectory() ||
+    workspace.rootDir ||
+    undefined;
+  const repoDir = diff.repoDir?.trim() || undefined;
+  const extraDirs = wtMeta?.isolated ? [] : secondaryWorkspaceDirs(baseDir);
+
+  if (!repoDir) {
+    return {
+      sessionID,
+      file: diff.file,
+      directory: baseDir,
+      revertSessionID: sessionID,
+      revertFile: diff.file,
+      revertDirectory: baseDir,
+    };
+  }
+
+  // Nested Git repository inside the session/workspace root: stay on the
+  // session's bound directory and keep the prefixed relative path so backend
+  // session-directory binding checks pass and resolveRepoForRelPath resolves it.
+  if (baseDir && stripRootPrefix(repoDir, baseDir) !== null) {
+    return {
+      sessionID,
+      file: diff.file,
+      directory: baseDir,
+      revertSessionID: sessionID,
+      revertFile: diff.file,
+      revertDirectory: baseDir,
+    };
+  }
+
+  // Secondary workspace folder outside the primary root: keep the session's
+  // bound directory and pass extraDirs for single-file diff so both local and
+  // remote tunnel directory guards stay satisfied.
+  if (extraDirs.length > 0 && extraDirs.some((dir) => stripRootPrefix(repoDir, dir) !== null)) {
+    const stripped = stripDiffRepoPrefix(diff.file, diff.repo);
+    return {
+      sessionID,
+      file: diff.file,
+      directory: baseDir,
+      extraDirs,
+      revertSessionID: "__root__",
+      revertFile: stripped,
+      revertDirectory: repoDir,
+    };
+  }
+
+  // When no secondary workspace folders are configured, a repoDir paired with
+  // a matching repo prefix can still be a symlinked nested repo under baseDir.
+  const prefix = (diff.repo || "").replace(/^\/+|\/+$/g, "");
+  if (baseDir && extraDirs.length === 0 && prefix && diff.file.startsWith(`${prefix}/`)) {
+    return {
+      sessionID,
+      file: diff.file,
+      directory: baseDir,
+      revertSessionID: sessionID,
+      revertFile: diff.file,
+      revertDirectory: baseDir,
+    };
+  }
+
+  // Standalone external repo fallback (desktop __root__ scope).
+  const stripped = stripDiffRepoPrefix(diff.file, diff.repo);
+  return {
+    sessionID: "__root__",
+    file: stripped,
+    directory: repoDir,
+    revertSessionID: "__root__",
+    revertFile: stripped,
+    revertDirectory: repoDir,
+  };
 }
 
 export function filterLocalSessionDiffsByTurns(

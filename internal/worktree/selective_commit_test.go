@@ -306,3 +306,125 @@ func TestSelectiveCommitSupportsUmbrellaNestedRepo(t *testing.T) {
 		t.Fatalf("expected umbrella selective commit to succeed, res=%+v err=%v", res, err)
 	}
 }
+
+func TestSelectiveCommitNestedRepoInsideParentGitRepoWithBoundSession(t *testing.T) {
+	t.Parallel()
+	root := initTempGitRepo(t)
+	parentHeadBefore := HeadCommit(root)
+
+	// Modify a tracked file in the parent repository; it must stay untouched.
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("parent dirty change\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a nested Git repository inside the parent Git repository.
+	adminDir := filepath.Join(root, "admin")
+	initNestedGitRepo(t, adminDir)
+	fileA := filepath.Join(adminDir, "src", "a.vue")
+	fileB := filepath.Join(adminDir, "src", "b.vue")
+	if err := os.MkdirAll(filepath.Dir(fileA), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fileA, []byte("a v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fileB, []byte("b v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(adminDir, "add", "-A"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(adminDir, "commit", "-m", "init admin"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fileA, []byte("a v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fileB, []byte("b v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Add an outside repo linked via symlink inside root to test escape rejection.
+	outsideRepo := initTempGitRepo(t)
+	outsideHeadBefore := HeadCommit(outsideRepo)
+	if err := os.WriteFile(filepath.Join(outsideRepo, "README.md"), []byte("outside change\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideRepo, filepath.Join(root, "escape-repo")); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(root)
+	if err := mgr.UseLocalDirectory("ses_nested_commit"); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mgr.RegisterRoutes(mux)
+
+	postCommit := func(payload map[string]any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(payload)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/hoxi/worktree/commit", bytes.NewReader(raw)))
+		return rec
+	}
+
+	// 1. Session-scoped selective commit of a nested repo file via the parent bound directory succeeds.
+	rec := postCommit(map[string]any{
+		"sessionID": "ses_nested_commit",
+		"directory": root,
+		"message":   "feat(admin): update drawer a",
+		"files":     []string{"admin/src/a.vue"},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("nested repo selective commit returned HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	committedInAdmin, err := runGit(adminDir, "show", "--name-only", "--pretty=format:", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(committedInAdmin, "src/a.vue") || strings.Contains(committedInAdmin, "src/b.vue") {
+		t.Fatalf("unexpected files committed in nested admin repo:\n%s", committedInAdmin)
+	}
+	if HeadCommit(root) != parentHeadBefore {
+		t.Fatalf("parent repository HEAD changed unexpectedly")
+	}
+
+	// 2. Rejection path: files spanning both parent and nested repos must be refused.
+	rec = postCommit(map[string]any{
+		"sessionID": "ses_nested_commit",
+		"directory": root,
+		"message":   "mixed repos",
+		"files":     []string{"README.md", "admin/src/b.vue"},
+	})
+	if rec.Code == http.StatusOK || !strings.Contains(rec.Body.String(), "multiple git repositories") {
+		t.Fatalf("mixed-repo selective commit should fail, got HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Rejection path: symlink escaping to an outside repo must be refused.
+	rec = postCommit(map[string]any{
+		"sessionID": "ses_nested_commit",
+		"directory": root,
+		"message":   "escape symlink",
+		"files":     []string{"escape-repo/README.md"},
+	})
+	if rec.Code == http.StatusOK || HeadCommit(outsideRepo) != outsideHeadBefore {
+		t.Fatalf("escaping symlink commit should fail, got HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Worktree-scoped repo card commit (__root__ on nested repo directory) commits remaining change.
+	rec = postCommit(map[string]any{
+		"sessionID": "__root__",
+		"directory": adminDir,
+		"message":   "feat(admin): commit remaining",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("worktree-scoped nested repo commit returned HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	committedInAdmin2, err := runGit(adminDir, "show", "--name-only", "--pretty=format:", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(committedInAdmin2, "src/b.vue") {
+		t.Fatalf("expected src/b.vue in second admin commit, got:\n%s", committedInAdmin2)
+	}
+}

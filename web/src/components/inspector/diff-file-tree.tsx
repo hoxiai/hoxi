@@ -14,6 +14,7 @@ import {
 import type { SnapshotFileDiff } from "../../services/sse-types";
 import {
   openFileInInspector,
+  resolveWorktreeFileRequestTarget,
   revertWorktreeFileChanges,
   workspace,
 } from "../../store/workspace";
@@ -338,9 +339,8 @@ export default function DiffFileTree(props: {
     if (revertingFile()) return;
     setRevertingFile(diff.file);
     try {
-      const targetFile = diff.repoDir ? stripRepoPrefixFromFile(diff.file, diff.repo) : diff.file;
-      const sessionKey = diff.repoDir ? "__root__" : (workspace.activeSessionID || "__root__");
-      await revertWorktreeFileChanges(sessionKey, targetFile, diff.repoDir);
+      const req = resolveWorktreeFileRequestTarget(diff, workspace.activeSessionID);
+      await revertWorktreeFileChanges(req.revertSessionID, req.revertFile, req.revertDirectory);
     } catch (err) {
       console.error("revertWorktreeFile failed:", err);
     } finally {

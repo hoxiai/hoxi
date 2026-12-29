@@ -209,6 +209,8 @@ export const inspector = {
     generatedTooltip: "Generated file or lockfile",
     largeDiffHint: "Large or generated diff deferred.",
     loadFullDiffBtn: "Load full diff",
+    loadingFullDiff: "Loading…",
+    loadFullDiffFailed: "Failed to load full diff",
     restorableTitle: "Sandbox directory missing (branch preserved)",
     restorableDesc: "The worktree directory was removed on disk, but branch {branch} still exists and can be restored.",
     restoreWorktreeBtn: "Restore Sandbox Directory",

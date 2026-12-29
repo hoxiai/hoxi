@@ -188,6 +188,119 @@ export async function runBrowserTest(): Promise<string[]> {
         `PierreDiffViewer should list modified file task.ts, got ${JSON.stringify(viewerHost.textContent)}`,
       );
       results.push("PierreDiffViewer mounts cleanly inside PaneErrorBoundary without TDZ errors");
+
+      // Deferred file inside a nested Git repository must load using the session-bound root directory.
+      const nestedPatch = [
+        "diff --git a/admin/src/InquiryDetailDrawer.vue b/admin/src/InquiryDetailDrawer.vue",
+        "--- a/admin/src/InquiryDetailDrawer.vue",
+        "+++ b/admin/src/InquiryDetailDrawer.vue",
+        "@@ -1,1 +1,2 @@",
+        " <template>old</template>",
+        "+<template>loaded-nested-drawer</template>",
+      ].join("\n");
+      const diffRequests: string[] = [];
+      let failNext = false;
+      window.fetch = async (input) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes("/api/hoxi/worktree/diff") && url.includes("file=")) {
+          diffRequests.push(url);
+          if (failNext) {
+            return new Response(JSON.stringify({ error: "mock diff load error" }), {
+              status: 500,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              file: "admin/src/InquiryDetailDrawer.vue",
+              patch: nestedPatch,
+              additions: 1,
+              deletions: 0,
+              status: "modified",
+              repo: "admin",
+              repoDir: "/tmp/hoxi-diff-smoke/admin",
+              branch: "main",
+              large: false,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("{}", { headers: { "Content-Type": "application/json" } });
+      };
+
+      setWorkspace({
+        worktreeDiffsBySession: {
+          [sid]: [
+            {
+              file: "admin/src/InquiryDetailDrawer.vue",
+              additions: 331,
+              deletions: 306,
+              status: "modified",
+              repo: "admin",
+              repoDir: "/tmp/hoxi-diff-smoke/admin",
+              branch: "main",
+              large: true,
+            },
+          ],
+        },
+        inspectedDiffFile: "admin/src/InquiryDetailDrawer.vue",
+      });
+
+      const loadedNested = await waitForDiff(viewerHost);
+      check(
+        diffRequests.length >= 1,
+        `expected deferred nested repo file to trigger single-file diff fetch, got ${diffRequests.length}`,
+      );
+      const parsedReq = new URL(diffRequests[0], "http://127.0.0.1");
+      check(
+        parsedReq.searchParams.get("sessionID") === sid,
+        `nested diff request sessionID=${parsedReq.searchParams.get("sessionID")}, want ${sid}`,
+      );
+      check(
+        parsedReq.searchParams.get("directory") === "/tmp/hoxi-diff-smoke",
+        `nested diff request directory=${parsedReq.searchParams.get("directory")}, want /tmp/hoxi-diff-smoke`,
+      );
+      check(
+        parsedReq.searchParams.get("file") === "admin/src/InquiryDetailDrawer.vue",
+        `nested diff request file=${parsedReq.searchParams.get("file")}, want admin/src/InquiryDetailDrawer.vue`,
+      );
+      check(
+        (loadedNested.host.shadowRoot?.textContent ?? "").includes("loaded-nested-drawer"),
+        "loaded nested repo diff content did not render in shadow DOM",
+      );
+      results.push("deferred nested-repo diff auto-loads via session root directory and renders");
+
+      // Error feedback: failed single-file load renders an inline alert rather than failing silently.
+      failNext = true;
+      setWorkspace({
+        worktreeDiffsBySession: {
+          [sid]: [
+            {
+              file: "admin/src/FailedDrawer.vue",
+              additions: 10,
+              deletions: 5,
+              status: "modified",
+              repo: "admin",
+              repoDir: "/tmp/hoxi-diff-smoke/admin",
+              branch: "main",
+              large: true,
+            },
+          ],
+        },
+        inspectedDiffFile: "admin/src/FailedDrawer.vue",
+      });
+      const errDeadline = performance.now() + 3_000;
+      let errAlert: Element | null = null;
+      do {
+        errAlert = viewerHost.querySelector('[role="alert"]');
+        if (errAlert?.textContent?.includes("mock diff load error")) break;
+        await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      } while (performance.now() < errDeadline);
+      check(
+        Boolean(errAlert?.textContent?.includes("mock diff load error")),
+        `expected inline diff error alert, got ${JSON.stringify(errAlert?.textContent ?? null)}`,
+      );
+      results.push("deferred diff fetch failure surfaces inline error alert");
     } finally {
       disposeViewer();
       viewerHost.remove();

@@ -328,6 +328,9 @@ func (m *worktreeManager) RevertFile(sessionID, relPath string) error {
 	}
 
 	repoDir, repoRelPath := resolveRepoForRelPath(workDir, cleaned)
+	if !regularFileStaysWithinRepo(workDir, repoDir) {
+		return errors.New("invalid relative file path")
+	}
 	if repoDir != filepath.Clean(workDir) {
 		base = "HEAD"
 	}

@@ -293,10 +293,20 @@ export function uncommittedSessionFiles(sessionID?: string | null): SnapshotFile
 
 function worktreeTarget(directory?: string): { sessionID: string | null; key: string; directory?: string } {
   const sessionID = workspace.activeSessionID;
+  const boundDir = sessionID
+    ? workspace.worktreeBySession[sessionID]?.directory || sessionDirectory(sessionID) || activeDirectory()
+    : undefined;
+  const resolvedDir = directory || activeDirectory() || workspace.rootDir || undefined;
+  const targetsDifferentRepo = Boolean(
+    sessionID &&
+    directory &&
+    boundDir &&
+    normalizeFolderPath(directory) !== normalizeFolderPath(boundDir)
+  );
   return {
     sessionID,
-    key: sessionID || "__root__",
-    directory: directory || activeDirectory() || workspace.rootDir || undefined,
+    key: targetsDifferentRepo ? "__root__" : (sessionID || "__root__"),
+    directory: resolvedDir,
   };
 }
 
@@ -444,7 +454,7 @@ export function buildDefaultPullRequestBody(input?: {
   sessionID?: string | null;
 }): string {
   const target = worktreeTarget(input?.directory);
-  const key = input?.sessionID || target.key;
+  const key = input?.sessionID || target.sessionID || "__root__";
   const wt = workspace.worktreeBySession[key];
   const diffs =
     (input?.sessionID ? workspace.diffsBySession[input.sessionID] : undefined) ??
@@ -473,7 +483,7 @@ export async function createBranchPullRequest(input?: {
 }): Promise<CreateForgePullRequestResponse> {
   const target = worktreeTarget(input?.directory);
   const directory = (input?.directory || target.directory || "").trim();
-  const wt = workspace.worktreeBySession[input?.sessionID || target.key];
+  const wt = workspace.worktreeBySession[input?.sessionID || target.sessionID || "__root__"];
   const head = (input?.head || wt?.branch || "").trim();
   const base = (input?.base || wt?.baseBranch || "").trim();
   const title = (input?.title || wt?.headSubject || "").trim();

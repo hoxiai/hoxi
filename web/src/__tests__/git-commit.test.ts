@@ -2,7 +2,9 @@ import { reconcile, unwrap } from "solid-js/store";
 import { hoxiAPI } from "../services/api";
 import type { SnapshotFileDiff } from "../services/sse-types";
 import {
+  commitWorktreeChanges,
   generateSmartCommitMessage,
+  pushWorktreeChanges,
   resolveEffectiveCommitModel,
   uncommittedSessionFiles,
 } from "../store/git-commit";
@@ -128,6 +130,110 @@ describe("git commit helpers", () => {
       assertDeepEqual(uncommittedSessionFiles(""), []);
       assertDeepEqual(uncommittedSessionFiles("ses_absent"), []);
     } finally {
+      setWorkspace(reconcile(saved));
+    }
+  });
+
+  it("routes worktree-scope nested-repo commit and push via __root__ while keeping session commits bound", async () => {
+    const saved = structuredClone(unwrap(workspace));
+    const originalAPI = { ...hoxiAPI };
+    const sid = `ses_nested_commit_push_${++nextID}`;
+    const rootDir = "/Users/dev/project";
+    const nestedDir = "/Users/dev/project/admin";
+    const commitCalls: Array<{ sessionID: string; directory?: string; files?: string[] }> = [];
+    const pushCalls: Array<{ sessionID: string; directory?: string }> = [];
+    try {
+      setWorkspace({
+        rootDir,
+        activeSessionID: sid,
+        diffScope: "worktree",
+        sessions: [{ id: sid, title: "Nested Commit", directory: rootDir, time: { created: 1, updated: 1 } }],
+        worktreeBySession: {
+          [sid]: {
+            sessionID: sid,
+            directory: rootDir,
+            isolated: false,
+            dirty: true,
+            branch: "main",
+            createdAt: "2026-12-29T00:00:00Z",
+          },
+        },
+        diffsBySession: {
+          [sid]: [{
+            file: "admin/src/a.vue",
+            repo: "admin",
+            repoDir: nestedDir,
+            status: "modified",
+            additions: 1,
+            deletions: 0,
+          }],
+        },
+      });
+      hoxiAPI.commitWorktree = async (sessionID, _message, opts) => {
+        commitCalls.push({ sessionID, directory: opts?.directory, files: opts?.files });
+        return { ok: true, commit: "abc1234" };
+      };
+      hoxiAPI.pushWorktree = async (sessionID, directory) => {
+        pushCalls.push({ sessionID, directory });
+        return { ok: true, pushed: true };
+      };
+      hoxiAPI.getWorktreeStatus = async () => ({
+        sessionID: sid,
+        directory: rootDir,
+        isolated: false,
+        dirty: false,
+        changedFiles: 0,
+        uncommittedLines: 0,
+        additions: 0,
+        deletions: 0,
+      });
+      hoxiAPI.getSessionDiff = async () => [];
+      hoxiAPI.getMessages = async () => [];
+
+      // 1. Worktree-scope nested repo card commit uses __root__ so it does not collide with session binding.
+      await commitWorktreeChanges("feat(admin): worktree commit", { directory: nestedDir });
+      assertDeepEqual(commitCalls[0], {
+        sessionID: "__root__",
+        directory: nestedDir,
+        files: undefined,
+      });
+
+      // 2. Nested repo card push uses __root__ on the nested directory.
+      await pushWorktreeChanges(nestedDir);
+      assertDeepEqual(pushCalls[0], {
+        sessionID: "__root__",
+        directory: nestedDir,
+      });
+
+      // 3. Session-scope nested repo commit stays bound to the active session and parent root directory.
+      setWorkspace("worktreeBySession", sid, {
+        sessionID: sid,
+        directory: rootDir,
+        isolated: false,
+        dirty: true,
+        branch: "main",
+        createdAt: "2026-12-29T00:00:00Z",
+      });
+      setWorkspace("diffsBySession", sid, [{
+        file: "admin/src/a.vue",
+        repo: "admin",
+        repoDir: nestedDir,
+        status: "modified",
+        additions: 1,
+        deletions: 0,
+      }]);
+      setWorkspace("diffScope", "session");
+      await commitWorktreeChanges("feat(admin): session commit", {
+        directory: rootDir,
+        files: ["admin/src/a.vue"],
+      });
+      assertDeepEqual(commitCalls[1], {
+        sessionID: sid,
+        directory: rootDir,
+        files: ["admin/src/a.vue"],
+      });
+    } finally {
+      Object.assign(hoxiAPI, originalAPI);
       setWorkspace(reconcile(saved));
     }
   });

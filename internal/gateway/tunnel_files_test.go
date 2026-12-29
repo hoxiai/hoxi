@@ -217,3 +217,76 @@ func TestFileReadInWorktreeDoesNotFallBackToMainRepo(t *testing.T) {
 		t.Fatalf("session file read returned main workspace content: HTTP %d %s", got.Code, got.Body.String())
 	}
 }
+
+func TestTunnelSingleFileDiffNestedAndExtraRepo(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("HOXI_HOME", filepath.Join(home, ".hoxi"))
+	root := initGatewayGitRepo(t)
+	nested := filepath.Join(root, "admin")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(nested, "view.vue"), "<template>v1</template>\n")
+	convoyTestGit(t, nested, "init", "-q", "-b", "main")
+	convoyTestGit(t, nested, "add", ".")
+	convoyTestGit(t, nested, "commit", "-q", "-m", "init nested")
+	writeTestFile(t, filepath.Join(nested, "view.vue"), "<template>v2</template>\n")
+
+	registeredExtra := initGatewayGitRepo(t)
+	writeTestFile(t, filepath.Join(registeredExtra, "base.txt"), "EXTRA_REGISTERED_UPDATE\n")
+	unregisteredOutside := initGatewayGitRepo(t)
+	writeTestFile(t, filepath.Join(unregisteredOutside, "base.txt"), "UNREGISTERED_SECRET\n")
+
+	g := New(0, "test", root, nil, nil)
+	defer g.CloseBrowser()
+	if _, err := g.workspaces.EnsureProjectForDirectory(registeredExtra); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.worktrees.ForDirectory(root).UseLocalDirectory("ses_tunnel_nested"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Nested repo single-file diff via session's bound root succeeds over tunnel.
+	qNested := url.Values{
+		"sessionID": {"ses_tunnel_nested"},
+		"directory": {root},
+		"file":      {"admin/view.vue"},
+	}
+	got := tunnelGet(g, "/api/hoxi/worktree/diff?"+qNested.Encode())
+	if got.Code != http.StatusOK || !strings.Contains(got.Body.String(), "v2") {
+		t.Fatalf("tunnel nested diff failed: HTTP %d %s", got.Code, got.Body.String())
+	}
+
+	// 2. Registered secondary workspace single-file diff succeeds over tunnel.
+	qExtra := url.Values{
+		"sessionID": {"ses_tunnel_nested"},
+		"directory": {root},
+		"extraDir":  {registeredExtra},
+		"file":      {filepath.Base(registeredExtra) + "/base.txt"},
+	}
+	gotExtra := tunnelGet(g, "/api/hoxi/worktree/diff?"+qExtra.Encode())
+	if gotExtra.Code != http.StatusOK || !strings.Contains(gotExtra.Body.String(), "EXTRA_REGISTERED_UPDATE") {
+		t.Fatalf("tunnel registered extraDir diff failed: HTTP %d %s", gotExtra.Code, gotExtra.Body.String())
+	}
+
+	// 3. Rejection paths: unregistered extraDir and direct nested child directory override stay forbidden.
+	for _, denied := range []url.Values{
+		{
+			"sessionID": {"ses_tunnel_nested"},
+			"directory": {root},
+			"extraDir":  {unregisteredOutside},
+			"file":      {filepath.Base(unregisteredOutside) + "/base.txt"},
+		},
+		{
+			"sessionID": {"ses_tunnel_nested"},
+			"directory": {nested},
+			"file":      {"view.vue"},
+		},
+	} {
+		rec := tunnelGet(g, "/api/hoxi/worktree/diff?"+denied.Encode())
+		if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "UNREGISTERED_SECRET") {
+			t.Fatalf("denied tunnel diff %v was admitted: HTTP %d %s", denied, rec.Code, rec.Body.String())
+		}
+	}
+}

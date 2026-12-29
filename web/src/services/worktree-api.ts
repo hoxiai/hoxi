@@ -371,8 +371,9 @@ export const worktreeAndWorkspaceAPI = {
     const q = `sessionID=${encodeURIComponent(sessionID)}${directory ? `&directory=${encodeURIComponent(directory)}` : ""}${extra}`;
     return requestJSON(`/api/hoxi/worktree/diff?${q}`);
   },
-  getWorktreeFileDiff(sessionID: string, file: string, directory?: string): Promise<SnapshotFileDiff> {
-    const q = `sessionID=${encodeURIComponent(sessionID)}&file=${encodeURIComponent(file)}${directory ? `&directory=${encodeURIComponent(directory)}` : ""}`;
+  getWorktreeFileDiff(sessionID: string, file: string, directory?: string, extraDirs?: string[]): Promise<SnapshotFileDiff> {
+    const extra = extraDirs?.length ? extraDirs.map((d) => `&extraDir=${encodeURIComponent(d)}`).join("") : "";
+    const q = `sessionID=${encodeURIComponent(sessionID)}&file=${encodeURIComponent(file)}${directory ? `&directory=${encodeURIComponent(directory)}` : ""}${extra}`;
     return requestJSON(`/api/hoxi/worktree/diff?${q}`);
   },
   applyWorktree(sessionID: string, mode: "patch" | "merge" = "patch", message?: string): Promise<{ ok: boolean }> {

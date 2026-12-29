@@ -209,6 +209,8 @@ export const inspector: InspectorI18n = {
     generatedTooltip: "自动生成文件或锁文件",
     largeDiffHint: "大型或生成文件补丁已延迟加载",
     loadFullDiffBtn: "加载完整改动",
+    loadingFullDiff: "加载中…",
+    loadFullDiffFailed: "加载完整改动失败",
     restorableTitle: "沙盒目录已移除（分支仍保留）",
     restorableDesc: "磁盘上的工作树目录已被清理，但分支 {branch} 依然存在，可一键恢复工作树",
     restoreWorktreeBtn: "从分支恢复沙盒目录",

@@ -20,11 +20,12 @@ import {
 import { WorkerPoolManager } from "@pierre/diffs/worker";
 import { hoxiAPI } from "../../services/api";
 import {
-  activeDirectory,
   addReviewComment,
+  errorMessageOf,
   isReducedRendering,
   openExternalURL,
   openFileInInspector,
+  resolveWorktreeFileRequestTarget,
   revertWorktreeFileChanges,
   workspace,
 } from "../../store/workspace";
@@ -329,10 +330,13 @@ export function SelectedDiffDetail(props: {
   const [commentBody, setCommentBody] = createSignal("");
   const [loadedDiff, setLoadedDiff] = createSignal<SnapshotFileDiff | null>(null);
   const [loadingFull, setLoadingFull] = createSignal(false);
+  const [loadError, setLoadError] = createSignal<string | null>(null);
   let commentInputRef: HTMLTextAreaElement | undefined;
   let focusRafId = 0;
+  let fetchSeq = 0;
 
   onCleanup(() => {
+    fetchSeq++;
     if (focusRafId) cancelAnimationFrame(focusRafId);
   });
 
@@ -354,30 +358,33 @@ export function SelectedDiffDetail(props: {
   );
 
   const fetchFullFileDiff = async (targetFile: string, stamp?: string) => {
-    const sessionID = workspace.activeSessionID || "__root__";
-    const cacheKey = `${sessionID}\0${targetFile}\0${stamp || ""}`;
+    const req = resolveWorktreeFileRequestTarget(
+      { file: targetFile, repo: props.diff.repo, repoDir: props.diff.repoDir },
+      workspace.activeSessionID
+    );
+    const cacheKey = `${req.sessionID}\0${req.directory || ""}\0${targetFile}\0${stamp || ""}`;
     const cached = fullDiffDetailCache.get(cacheKey);
     if (cached) {
+      setLoadError(null);
       setLoadedDiff(cached);
       return;
     }
+    const seq = ++fetchSeq;
     setLoadingFull(true);
+    setLoadError(null);
     try {
-      const repoDir = props.diff.repoDir;
-      const queryFile = repoDir
-        ? stripRepoPrefixFromFile(targetFile, props.diff.repo)
-        : targetFile;
       const detail = await hoxiAPI.getWorktreeFileDiff(
-        sessionID,
-        queryFile,
-        repoDir || activeDirectory() || workspace.rootDir || undefined
+        req.sessionID,
+        req.file,
+        req.directory,
+        req.extraDirs
       );
       if (detail) {
         const normalizedDetail: SnapshotFileDiff = {
           ...detail,
           file: targetFile,
           repo: props.diff.repo || detail.repo,
-          repoDir: repoDir || detail.repoDir,
+          repoDir: props.diff.repoDir || detail.repoDir,
         };
         if (!isReducedRendering() && mountedDiffBlocks &&
             (detail.patch?.length ?? 0) + (detail.before?.length ?? 0) +
@@ -389,14 +396,19 @@ export function SelectedDiffDetail(props: {
           if (oldest === undefined) break;
           fullDiffDetailCache.delete(oldest);
         }
-        if (props.diff.file === targetFile) {
+        if (seq === fetchSeq && props.diff.file === targetFile) {
           setLoadedDiff(normalizedDetail);
         }
       }
     } catch (err) {
       console.error("getWorktreeFileDiff failed:", err);
+      if (seq === fetchSeq && props.diff.file === targetFile) {
+        setLoadError(errorMessageOf(err, t("inspector.diffs.loadFullDiffFailed")));
+      }
     } finally {
-      setLoadingFull(false);
+      if (seq === fetchSeq) {
+        setLoadingFull(false);
+      }
     }
   };
 
@@ -414,10 +426,16 @@ export function SelectedDiffDetail(props: {
 
   createEffect(
     on(
-      () => [props.diff.file, props.diff.stamp] as const,
-      ([file, stamp]) => {
-        const sessionID = workspace.activeSessionID || "__root__";
-        const cached = fullDiffDetailCache.get(`${sessionID}\0${file}\0${stamp || ""}`);
+      () => [workspace.activeSessionID, props.diff.file, props.diff.stamp, props.diff.repoDir] as const,
+      ([, file, stamp]) => {
+        fetchSeq++;
+        setLoadingFull(false);
+        setLoadError(null);
+        const req = resolveWorktreeFileRequestTarget(
+          { file, repo: props.diff.repo, repoDir: props.diff.repoDir },
+          workspace.activeSessionID
+        );
+        const cached = fullDiffDetailCache.get(`${req.sessionID}\0${req.directory || ""}\0${file}\0${stamp || ""}`);
         if (cached) {
           setLoadedDiff(cached);
           return;
@@ -484,15 +502,11 @@ export function SelectedDiffDetail(props: {
   };
 
   const onRevertFile = async () => {
-    const sessionID = workspace.activeSessionID || "__root__";
     if (reverting()) return;
     setReverting(true);
     try {
-      const repoDir = props.diff.repoDir;
-      const targetFile = repoDir
-        ? stripRepoPrefixFromFile(props.diff.file, props.diff.repo)
-        : props.diff.file;
-      await revertWorktreeFileChanges(sessionID, targetFile, repoDir);
+      const req = resolveWorktreeFileRequestTarget(props.diff, workspace.activeSessionID);
+      await revertWorktreeFileChanges(req.revertSessionID, req.revertFile, req.revertDirectory);
     } catch (err) {
       console.error("revertWorktreeFile failed:", err);
     } finally {
@@ -726,16 +740,29 @@ export function SelectedDiffDetail(props: {
           typeof effectiveDiff().after === "string"
         }
         fallback={
-          <Show when={effectiveDiff().large}>
+          <Show when={effectiveDiff().large || loadError()}>
             <div class="flex items-center justify-between gap-2 rounded-xl bg-[var(--bg-inset)] px-3 py-2.5 text-[12px] text-[var(--text-muted)]">
-              <span>{t("inspector.diffs.largeDiffHint")}</span>
+              <div class="min-w-0 space-y-0.5">
+                <Show when={effectiveDiff().large}>
+                  <p>{t("inspector.diffs.largeDiffHint")}</p>
+                </Show>
+                <Show when={loadError()}>
+                  {(err) => (
+                    <p role="alert" class="break-words text-[11px] text-[var(--danger-text)]">
+                      {err()}
+                    </p>
+                  )}
+                </Show>
+              </div>
               <button
                 type="button"
                 disabled={loadingFull()}
-                onClick={() => void fetchFullFileDiff(props.diff.file)}
+                onClick={() => void fetchFullFileDiff(props.diff.file, props.diff.stamp)}
                 class="hoxi-press shrink-0 rounded-lg bg-[var(--bg-panel)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer"
               >
-                {t("inspector.diffs.loadFullDiffBtn")}
+                {loadingFull()
+                  ? t("inspector.diffs.loadingFullDiff")
+                  : t("inspector.diffs.loadFullDiffBtn")}
               </button>
             </div>
           </Show>

@@ -90,7 +90,7 @@ func (m *worktreeManager) registerRoutes(mux *http.ServeMux) {
 		}
 		scoped := m.scoped(dir, sessionID)
 		if file := strings.TrimSpace(q.Get("file")); file != "" {
-			diff, err := scoped.DiffFile(sessionID, file)
+			diff, err := scoped.DiffFileWithExtraDirs(sessionID, file, q["extraDir"])
 			if err != nil {
 				writeJSONError(w, http.StatusBadRequest, err.Error())
 				return
