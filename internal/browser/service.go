@@ -263,6 +263,7 @@ func (s *Service) Close() {
 	}
 	s.scopes = make(map[scopeKey]*scope)
 	s.mu.Unlock()
+	s.cancelAllWaitingHandoffs("browser service closed")
 	<-s.reaperDone
 	for _, sc := range all {
 		sc.gate <- struct{}{}
@@ -689,6 +690,8 @@ func (sc *scope) start(ctx context.Context) error {
 			sc.resetBrowser()
 			return err
 		}
+	} else {
+		sc.observeWindowDownloads(browser)
 	}
 	sc.setTabID(string(chromedp.FromContext(browser).Target.TargetID))
 	sc.tabs[sc.tabID] = browser

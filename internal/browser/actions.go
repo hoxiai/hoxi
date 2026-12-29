@@ -704,7 +704,7 @@ func (sc *scope) releaseTab(id string) {
 	delete(sc.viewports, id)
 	delete(sc.pendingViewportReset, id)
 	delete(sc.diagnostics, id)
-	delete(sc.lastSnapshots, id)
+	sc.deleteLastSnapshot(id)
 	sc.clearSnapshotRefs(id)
 	if sc.workflows != nil {
 		sc.workflows.mu.Lock()

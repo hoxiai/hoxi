@@ -27,6 +27,8 @@ describe("session error recovery on single-model turns", () => {
     for (const data of [
       { kind: "policy", message: "blocked" },
       { kind: "server", message: wrapped, statusCode: 502, isRetryable: true },
+      { kind: "server", message: "HTTP 502: content_policy_violation: blocked", statusCode: 502, isRetryable: true },
+      { kind: "server", message: "HTTP 502: content_filter: blocked", statusCode: 502, isRetryable: true },
       { message: "This content was flagged for possible cybersecurity risk.", statusCode: 502 },
     ]) {
       const error = { name: "APIError", data };
@@ -49,6 +51,17 @@ describe("session error recovery on single-model turns", () => {
       assertEqual(view.showHealthBadge, false);
       assertEqual(view.rawDetails, data.message);
       assertDeepEqual(view.actions, [{ id: "diagnostics", primary: false }]);
+    }
+
+    // 401/403 account errors with generic policy words must stay auth (never swallowed as prompt policy).
+    for (const authData of [
+      { kind: "auth", statusCode: 403, message: "Forbidden: account disabled under safety policy" },
+      { kind: "auth", statusCode: 401, message: "Unauthorized: content policy check failed" },
+      { kind: "server", statusCode: 502, message: "HTTP 502: upstream safety policy gateway timeout" },
+    ]) {
+      const decision = decideAutoFailover({ name: "APIError", data: authData }, 100);
+      assertEqual(decision.failover, true, `expected ${authData.kind} error to remain eligible for failover`);
+      assertEqual(decision.reason, authData.kind === "auth" ? "auth" : "server");
     }
   });
 

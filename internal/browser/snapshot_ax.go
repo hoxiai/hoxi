@@ -122,7 +122,7 @@ const probeBackendNodeFn = `function(){
  const ac = (this.getAttribute?.("autocomplete") || "").toLowerCase();
  const attrHint = (this.name || "") + " " + (this.id || "") + " " + (this.getAttribute?.("aria-label") || "") + " " + (this.getAttribute?.("placeholder") || "");
  const sensitive = tp === "password" || ac.includes("password") || ac.includes("one-time-code") || ac.includes("cc-") ||
-  /passw|pwd|secret|token|api[_-]?key|otp|pin|cvv|cvc|ssn|card.?num/i.test(attrHint);
+  /(passw|pwd|secret|token|apikey|api_key|private.?key|access.?key|auth.?token|bearer|otp|totp|cvv|cvc|ssn|\bpin\b|credit.?card|card.?number)/i.test(attrHint);
  return {
   visible: true,
   inViewport: inVP,
@@ -408,4 +408,85 @@ func locateBackendNodeActionable(ctx context.Context, backendID cdp.BackendNodeI
 		return locateElementResult{Status: "not_found"}, nil
 	}
 	return out, nil
+}
+
+func isAXProtectedNode(node rawAXNode) bool {
+	for _, prop := range node.Properties {
+		if prop.Value != nil && strings.EqualFold(strings.TrimSpace(prop.Name), "protected") && axValueBool(prop.Value) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAXEditableOrInputRole(role string, node rawAXNode) bool {
+	switch role {
+	case "textbox", "searchbox", "combobox", "spinbutton", "password":
+		return true
+	}
+	for _, prop := range node.Properties {
+		if prop.Value != nil && strings.EqualFold(strings.TrimSpace(prop.Name), "editable") {
+			if s := strings.ToLower(axValueString(prop.Value)); s != "" && s != "none" && s != "false" {
+				return true
+			}
+			if axValueBool(prop.Value) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// collectAXSensitiveFieldBoxes inspects Chrome's Accessibility Tree so password,
+// OTP, secret, and card inputs inside closed Shadow DOM or pure-ARIA controls
+// are masked and refused by visual grounding.
+func collectAXSensitiveFieldBoxes(ctx context.Context, frameID cdp.FrameID, frameBox *ScreenshotRegion) ([]ScreenshotRegion, error) {
+	_ = accessibility.Enable().Do(ctx)
+	var params any
+	if frameID != "" {
+		params = map[string]any{"frameId": frameID}
+	}
+	var tree rawAXTreeResult
+	if err := cdp.Execute(ctx, accessibility.CommandGetFullAXTree, params, &tree); err != nil {
+		return nil, err
+	}
+	var boxes []ScreenshotRegion
+	seen := make(map[cdp.BackendNodeID]bool)
+	for _, node := range tree.Nodes {
+		if node.Ignored || node.BackendDOMNodeID == 0 || seen[node.BackendDOMNodeID] {
+			continue
+		}
+		role := strings.ToLower(axValueString(node.Role))
+		name := axValueString(node.Name)
+		protected := isAXProtectedNode(node)
+		nameSensitive := axSensitiveNameRe.MatchString(name)
+		if !protected && !isAXEditableOrInputRole(role, node) {
+			continue
+		}
+		seen[node.BackendDOMNodeID] = true
+		probe, ok := probeBackendDOMNode(ctx, node.BackendDOMNodeID)
+		var rawBox ScreenshotRegion
+		if ok {
+			if !probe.Sensitive && !protected && !nameSensitive {
+				continue
+			}
+			rawBox = ScreenshotRegion{X: probe.X, Y: probe.Y, Width: probe.W, Height: probe.H}
+		} else if protected || nameSensitive {
+			bm, err := dom.GetBoxModel().WithBackendNodeID(node.BackendDOMNodeID).Do(ctx)
+			if err != nil || bm == nil || bm.Width < 1 || bm.Height < 1 || len(bm.Border) < 2 {
+				continue
+			}
+			rawBox = ScreenshotRegion{X: bm.Border[0], Y: bm.Border[1], Width: float64(bm.Width), Height: float64(bm.Height)}
+		} else {
+			continue
+		}
+		if frameBox != nil {
+			if clipped, keep := shiftAndClipFrameBox(rawBox, *frameBox); keep {
+				boxes = append(boxes, clipped)
+			}
+		} else if rawBox.Width >= 1 && rawBox.Height >= 1 {
+			boxes = append(boxes, rawBox)
+		}
+	}
+	return boxes, nil
 }

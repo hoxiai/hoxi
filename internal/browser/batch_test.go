@@ -132,6 +132,79 @@ func TestExtensionBatchExecutesAndStopsEarlyOnURLChange(t *testing.T) {
 	}
 }
 
+func TestExtensionBatchStopsBeforeStep1OnActiveDialog(t *testing.T) {
+	s := New()
+	defer s.Close()
+	s.SetAgentToken("secret")
+	s.SetBridgeURL("ws://127.0.0.1:5420")
+	dir := t.TempDir()
+
+	pair := request(t, s, dir, "ext_dlg_batch", "action", `{"action":"pair"}`, false)
+	if pair.Code != 200 {
+		t.Fatalf("pair: %d", pair.Code)
+	}
+	var payload struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(pair.Body.Bytes(), &payload)
+	decoded, _ := base64.RawURLEncoding.DecodeString(payload.Code)
+	token := strings.Split(string(decoded), "#")[1]
+
+	srv := httptest.NewServer(http.HandlerFunc(s.ServeExtension))
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"Origin": {"chrome-extension://" + strings.Repeat("e", 32)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.WriteJSON(map[string]any{"token": token, "features": []string{"navigation"}})
+	var hello map[string]any
+	if err := conn.ReadJSON(&hello); err != nil || hello["connected"] != true {
+		t.Fatalf("hello failed: %v %+v", err, hello)
+	}
+
+	seenActions := make(chan string, 10)
+	go func() {
+		for {
+			var cmd map[string]any
+			if err := conn.ReadJSON(&cmd); err != nil {
+				return
+			}
+			act, _ := cmd["action"].(string)
+			seenActions <- act
+			_ = conn.WriteJSON(map[string]any{
+				"result": map[string]any{
+					"url":          "https://example.com/form",
+					"title":        "Demo",
+					"tabID":        "10",
+					"tabs":         []map[string]any{{"id": "10", "title": "Demo", "url": "https://example.com/form"}},
+					"activeDialog": map[string]any{"type": "confirm", "message": "Continue?"},
+				},
+			})
+		}
+	}()
+
+	w := request(t, s, dir, "ext_dlg_batch", "action", `{"action":"batch","steps":[{"action":"click","selector":"#ok"}]}`, true)
+	if w.Code != 200 {
+		t.Fatalf("ext batch with activeDialog -> HTTP %d: %s", w.Code, w.Body.String())
+	}
+	var resp map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	bMap, _ := resp["batch"].(map[string]any)
+	if bMap["ok"] != true || bMap["stoppedEarly"] != true || bMap["stoppedReason"] != "active_dialog" || int(bMap["completedSteps"].(float64)) != 0 {
+		t.Fatalf("expected early stop before step 1 on active_dialog, got %+v", bMap)
+	}
+	close(seenActions)
+	var seq []string
+	for a := range seenActions {
+		seq = append(seq, a)
+	}
+	if len(seq) != 1 || seq[0] != "state" {
+		t.Fatalf("expected only initial state probe without dispatching step 1, got %v", seq)
+	}
+}
+
 func TestPrecisionNavParamsTextSelectorsAndBatchE2E(t *testing.T) {
 	if os.Getenv("HOXI_BROWSER_TEST") != "1" {
 		t.Skip("set HOXI_BROWSER_TEST=1 for Chrome integration")

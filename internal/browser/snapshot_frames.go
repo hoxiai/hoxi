@@ -448,9 +448,9 @@ func collectChildFrames(ctx context.Context) []frameEvalEntry {
 	return append(inView, outView...)
 }
 
-func frameOwnerViewportOffset(ctx context.Context, owner cdp.BackendNodeID) (float64, float64, bool, bool) {
+func frameOwnerViewportBox(ctx context.Context, owner cdp.BackendNodeID) (ScreenshotRegion, bool, bool) {
 	if owner == 0 {
-		return 0, 0, false, false
+		return ScreenshotRegion{}, false, false
 	}
 	obj, err := dom.ResolveNode().WithBackendNodeID(owner).Do(ctx)
 	if err == nil && obj != nil && obj.ObjectID != "" {
@@ -465,7 +465,16 @@ func frameOwnerViewportOffset(ctx context.Context, owner cdp.BackendNodeID) (flo
 			const inVP = r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
 			const bx = (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.paddingLeft) || 0);
 			const by = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.paddingTop) || 0);
-			return { visible: true, inViewport: inVP, x: r.left + bx, y: r.top + by };
+			const brx = (parseFloat(cs.borderRightWidth) || 0) + (parseFloat(cs.paddingRight) || 0);
+			const bry = (parseFloat(cs.borderBottomWidth) || 0) + (parseFloat(cs.paddingBottom) || 0);
+			return {
+				visible: true,
+				inViewport: inVP,
+				x: r.left + bx,
+				y: r.top + by,
+				width: Math.max(1, r.width - bx - brx),
+				height: Math.max(1, r.height - by - bry),
+			};
 		}`
 		rem, exp, cErr := cdpruntime.CallFunctionOn(rectFn).
 			WithObjectID(obj.ObjectID).
@@ -477,18 +486,25 @@ func frameOwnerViewportOffset(ctx context.Context, owner cdp.BackendNodeID) (flo
 				InViewport bool    `json:"inViewport"`
 				X          float64 `json:"x"`
 				Y          float64 `json:"y"`
+				Width      float64 `json:"width"`
+				Height     float64 `json:"height"`
 			}
 			if json.Unmarshal(rem.Value, &rect) == nil {
-				return rect.X, rect.Y, rect.Visible, rect.InViewport
+				return ScreenshotRegion{X: rect.X, Y: rect.Y, Width: rect.Width, Height: rect.Height}, rect.Visible, rect.InViewport
 			}
 		}
 	}
 	// Fallback to DOM.getBoxModel if the owner lives in an inaccessible context.
 	box, err := dom.GetBoxModel().WithBackendNodeID(owner).Do(ctx)
 	if err != nil || box == nil || box.Width < 1 || box.Height < 1 || len(box.Content) < 2 {
-		return 0, 0, false, false
+		return ScreenshotRegion{}, false, false
 	}
-	return box.Content[0], box.Content[1], true, true
+	return ScreenshotRegion{X: box.Content[0], Y: box.Content[1], Width: float64(box.Width), Height: float64(box.Height)}, true, true
+}
+
+func frameOwnerViewportOffset(ctx context.Context, owner cdp.BackendNodeID) (float64, float64, bool, bool) {
+	box, visible, inVP := frameOwnerViewportBox(ctx, owner)
+	return box.X, box.Y, visible, inVP
 }
 
 func childFrameOffset(ctx context.Context, frameID cdp.FrameID, parentOffX, parentOffY float64) (float64, float64, bool, bool) {

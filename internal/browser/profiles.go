@@ -151,6 +151,7 @@ func (s *Service) ForgetSession(sessionID string) int64 {
 		}
 	}
 	s.mu.Unlock()
+	s.forgetSessionHandoffs(sessionID)
 	for _, done := range draining {
 		<-done
 	}

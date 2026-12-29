@@ -180,6 +180,38 @@ func TestNavigationMainFrameEventUpdatesURL(t *testing.T) {
 	}
 }
 
+func TestWaitDOMContentLoadedReturnsDeadlineExceededWhenStuckOnPrevURL(t *testing.T) {
+	sc := &scope{}
+
+	// 1. Stuck on prevURL with domLoaded=false -> DeadlineExceeded.
+	nStuck := &navigationTracker{
+		generation: 1,
+		state:      Navigation{Status: "loading", URL: "https://old.example/page"},
+	}
+	if err := sc.waitDOMContentLoaded(context.Background(), nStuck, 1, "https://old.example/page", 80*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded when tab never left prevURL, got %v", err)
+	}
+
+	// 2. Tab already left prevURL to a live destination -> returns nil cleanly at deadline.
+	nMoved := &navigationTracker{
+		generation: 2,
+		state:      Navigation{Status: "loading", URL: "https://new.example/app"},
+	}
+	if err := sc.waitDOMContentLoaded(context.Background(), nMoved, 1, "https://old.example/page", 80*time.Millisecond); err != nil {
+		t.Fatalf("expected nil when tab committed new URL before deadline, got %v", err)
+	}
+
+	// 3. DOMContentLoaded already fired -> returns nil immediately.
+	nReady := &navigationTracker{
+		generation: 1,
+		domLoaded:  true,
+		state:      Navigation{Status: "loading", URL: "https://old.example/page"},
+	}
+	if err := sc.waitDOMContentLoaded(context.Background(), nReady, 1, "https://old.example/page", 500*time.Millisecond); err != nil {
+		t.Fatalf("expected nil when domLoaded is true, got %v", err)
+	}
+}
+
 func TestChromeLinkNavigationCapability(t *testing.T) {
 	for _, features := range [][]string{nil, {"navigation"}} {
 		t.Run(strings.Join(features, "-"), func(t *testing.T) {

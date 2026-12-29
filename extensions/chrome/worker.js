@@ -1,8 +1,28 @@
 import { browserClipboard } from "./clipboard.js";
 import { clearDiagnostics, deleteTabDiagnostics, getDiagnostics, observeDiagnostics } from "./diagnostics.js";
 import { resolveKeyChord } from "./keys.js";
-import { allowedURL, decodeConnectionCode, locatePageElement, removePageAnnotations, renderPageAnnotations, snapshot } from "./protocol.js";
-export { resolveKeyChord };
+import {
+  allowedURL,
+  buildLocateElementExpr,
+  buildSelectOptionExpr,
+  buildUploadInputExpr,
+  checkPageText,
+  clampFullPageHeight,
+  clearActiveInput,
+  decodeConnectionCode,
+  FULL_PAGE_HEIGHT_EXPR,
+  isValidSnapshotRef,
+  MOUSE_BUTTONS,
+  parseViewport,
+  removePageAnnotations,
+  renderPageAnnotations,
+  resolveRefTarget,
+  snapshot,
+  storeSnapshotRefs,
+  validatePointerInput,
+  validateZoomInput,
+} from "./protocol.js";
+export { clampFullPageHeight, FULL_PAGE_HEIGHT_EXPR, parseViewport, resolveKeyChord };
 import {
   beginNavigation,
   cachedNavigationState,
@@ -13,6 +33,7 @@ import {
   setNavigationReady,
   setTabMainFrame,
   stopNavigation,
+  waitForNavigationSettle,
 } from "./navigation.js";
 
 let current = null;
@@ -25,36 +46,6 @@ async function send(link, method, params = {}, tabId = link.tabID) {
   const result = await chrome.debugger.sendCommand({ tabId }, method, params);
   requireAttachment(link, tabId);
   return result;
-}
-
-const MAX_VIEWPORT_DIM = 4096;
-const MAX_VIEWPORT_PIXELS = 8388608;
-export const FULL_PAGE_HEIGHT_EXPR = "(()=>{const d=document.documentElement,b=document.body;return Math.max(d?d.scrollHeight:0,b?b.scrollHeight:0,d?d.offsetHeight:0)||0})()";
-
-export function parseViewport(a) {
-  if (!a || typeof a !== "object") return null;
-  const size = value => Number.isInteger(value) && value >= 1 && value <= MAX_VIEWPORT_DIM;
-  const scale = a.deviceScaleFactor === undefined || a.deviceScaleFactor === null ? 1 : a.deviceScaleFactor;
-  const fullPage = a.fullPage === undefined ? false : a.fullPage;
-  if (!size(a.width) || !size(a.height) || typeof scale !== "number" || !Number.isFinite(scale) ||
-    scale < 1 || scale > 2 || typeof fullPage !== "boolean" ||
-    Math.ceil(a.width * scale) * Math.ceil(a.height * scale) > MAX_VIEWPORT_PIXELS) {
-    return null;
-  }
-  return { width: a.width, height: a.height, deviceScaleFactor: scale, fullPage };
-}
-
-export function clampFullPageHeight(measured, width, deviceScaleFactor = 1, fallbackHeight = 1) {
-  const base = Number.isFinite(measured) && measured > 0 ? Math.ceil(measured) : Math.ceil(fallbackHeight || 1);
-  let height = Math.min(MAX_VIEWPORT_DIM, Math.max(1, base));
-  const scale = Number.isFinite(deviceScaleFactor) && deviceScaleFactor >= 1 ? deviceScaleFactor : 1;
-  if (Number.isFinite(width) && width > 0) {
-    const scaledWidth = Math.ceil(width * scale);
-    const maxHeight = Math.floor(MAX_VIEWPORT_PIXELS / (scaledWidth * scale));
-    if (maxHeight >= 1 && height > maxHeight) height = maxHeight;
-    while (height > 1 && scaledWidth * Math.ceil(height * scale) > MAX_VIEWPORT_PIXELS) height -= 1;
-  }
-  return Math.max(1, height);
 }
 
 async function loadSavedEndpoint() {
@@ -119,6 +110,7 @@ function cleanupTabState(link, tabID) {
     link.socket.send(JSON.stringify({ heartbeat: true, detachedTab: String(tabID) }));
   }
   link.tabs.delete(tabID);
+  link.pendingPopups?.delete(tabID);
   link.snapshotRefs?.delete(tabID);
   link.dialogs?.delete(tabID);
   deleteTabDiagnostics(link, tabID);
@@ -262,7 +254,11 @@ async function evaluate(link, expression, awaitPromise = false) {
     returnByValue: true,
     ...(awaitPromise ? { awaitPromise: true } : {}),
   });
-  if (result.exceptionDetails) throw new Error(result.exceptionDetails.text || "Page JavaScript failed");
+  if (result.exceptionDetails) {
+    const desc = result.exceptionDetails.exception?.description;
+    const msg = typeof desc === "string" && desc.trim() ? desc.trim().split("\n")[0] : "";
+    throw new Error(msg || result.exceptionDetails.text || "Page JavaScript failed");
+  }
   return result.result.value;
 }
 
@@ -282,21 +278,12 @@ async function state(link) {
   return activeDialog ? { ...navState, activeDialog } : navState;
 }
 
-function resolveRefTarget(link, raw) {
-  const s = typeof raw === "string" ? raw.trim() : "";
-  if (!s || !s.startsWith("@")) return { selector: s, shadowPath: [], refKey: "" };
-  if (!/^@e([1-9][0-9]{0,2})$/.test(s)) throw new Error(`Invalid snapshot ref ${s}`);
-  const hit = link.snapshotRefs?.get(link.tabID)?.get(s);
-  if (!hit) throw new Error(`Snapshot ref ${s} not found or expired; call snapshot first`);
-  return typeof hit === "string" ? { selector: hit, shadowPath: [], refKey: s } : { ...hit, refKey: s };
-}
-
 async function resolveActionableTarget(link, raw, opts = {}) {
   const target = resolveRefTarget(link, raw);
   const deadline = Date.now() + 3500;
   let last = { status: "not_found" };
   while (true) {
-    const res = await evaluate(link, `(${locatePageElement.toString()})(${JSON.stringify({ ...target, ...opts })})`);
+    const res = await evaluate(link, buildLocateElementExpr({ ...target, ...opts }));
     last = res || { status: "not_found" };
     if (last.status === "ok") return { ...last, target };
     if (last.status === "stale") throw new Error(`Snapshot ref ${raw} is stale (element was removed); call snapshot again`);
@@ -318,12 +305,16 @@ async function navigate(link, a) {
   link.snapshotRefs?.delete(tabID);
   const currentURL = link.tabs.get(tabID)?.url || (link.lastState?.tabID === String(tabID) ? link.lastState.url : "") || "";
   const generation = beginNavigation(link, a.url || currentURL, tabID);
+  let historyMoved = false;
   const command = async () => {
     if (a.action === "navigate") return sendTab("Page.navigate", { url: a.url });
     if (a.action === "reload") return sendTab("Page.reload");
     const history = await sendTab("Page.getNavigationHistory");
     const entry = history.entries[history.currentIndex + (a.action === "back" ? -1 : 1)];
-    if (entry) return sendTab("Page.navigateToHistoryEntry", { entryId: entry.id });
+    if (entry) {
+      historyMoved = true;
+      return sendTab("Page.navigateToHistoryEntry", { entryId: entry.id });
+    }
     setNavigationReady(link, tabID);
   };
   if (a.async) {
@@ -336,29 +327,9 @@ async function navigate(link, a) {
   let navResult;
   try { navResult = await command(); finishNavigationCommand(link, generation, navResult, null, tabID); }
   catch (error) { finishNavigationCommand(link, generation, null, error, tabID); throw error; }
-  // Wait briefly for real Chrome navigation to commit/finish rather than returning stale page state.
-  if (navResult?.frameId || navResult?.loaderId) {
-    const budget = a.timeoutMs > 0 ? Math.min(30000, Math.max(500, Number(a.timeoutMs))) : (a.waitUntil === "domcontentloaded" ? 6000 : 10000);
-    const deadline = Date.now() + budget;
-    while (Date.now() < deadline && cachedNavigationState(link, tabID)?.navigation?.status === "loading") {
-      requireAttachment(link, tabID);
-      if (a.waitUntil === "domcontentloaded") {
-        try {
-          const rs = await evaluate(link, "document.readyState");
-          if (rs === "interactive" || rs === "complete") break;
-        } catch { /* navigating */ }
-      }
-      await new Promise(r => setTimeout(r, 80));
-    }
-  }
-  if (a.waitUntil === "networkidle") {
-    const idleBudget = a.timeoutMs > 0 ? Math.min(30000, Math.max(500, Number(a.timeoutMs))) : 8000;
-    const idleDeadline = Date.now() + idleBudget;
-    while (Date.now() < idleDeadline && !isNetworkIdle(link, 500, tabID)) {
-      requireAttachment(link, tabID);
-      await new Promise(r => setTimeout(r, 100));
-    }
-  }
+  // Wait for navigation/reload/history changes to commit rather than returning stale page state.
+  const shouldWait = Boolean(navResult?.frameId || navResult?.loaderId || a.action === "reload" || historyMoved);
+  await waitForNavigationSettle(link, tabID, a, shouldWait, requireAttachment);
   return state(link);
 }
 
@@ -382,18 +353,37 @@ async function key(link, chord) {
   }
 }
 
-const MOUSE_TYPES = new Set(["mousePressed", "mouseMoved", "mouseReleased"]);
-const MOUSE_BUTTONS = new Set(["none", "left", "middle", "right"]);
-
 // Hoxi tracks held buttons and sends complete CDP mouse events; only forward
 // well-formed ones.
 async function pointer(link, a) {
-  const bounded = (value, max) => Number.isInteger(value) && value >= 0 && value <= max;
-  const coordinate = value => Number.isFinite(value) && value >= 0 && value <= 16384;
-  if (!MOUSE_TYPES.has(a.type) || !MOUSE_BUTTONS.has(a.button) || !coordinate(a.x) || !coordinate(a.y) ||
-    !bounded(a.buttons, 7) || !bounded(a.clickCount, 3) || !bounded(a.modifiers, 15)) throw new Error("Invalid pointer input");
-  await send(link, "Input.dispatchMouseEvent", { type: a.type, x: a.x, y: a.y, button: a.button,
-    buttons: a.buttons, clickCount: a.clickCount, modifiers: a.modifiers });
+  await send(link, "Input.dispatchMouseEvent", validatePointerInput(a));
+}
+
+async function settleChildPopup(link, openerTabID) {
+  const findPending = () => {
+    if (!link.pendingPopups) return null;
+    for (const [popupID, entry] of link.pendingPopups.entries()) {
+      if (entry.openerTabId === openerTabID) return [popupID, entry];
+    }
+    return null;
+  };
+  let hit = findPending();
+  if (!hit && typeof chrome.tabs?.onCreated?.addListener === "function") {
+    for (let i = 0; i < 2 && !hit; i++) {
+      await new Promise(r => setTimeout(r, 25));
+      if (current !== link || link.closed) return;
+      hit = findPending();
+    }
+  }
+  if (!hit) return;
+  const [popupID, entry] = hit;
+  try { await Promise.race([entry.task, new Promise(r => setTimeout(r, 1500))]); }
+  catch { /* ignore failed popup attach */ }
+  if (current === link && !link.closed && link.tabs.has(popupID)) {
+    link.pendingPopups?.delete(popupID);
+    link.tabID = popupID;
+    link.mainFrame = link.tabs.get(popupID)?.mainFrame;
+  }
 }
 
 async function execute(link, a) {
@@ -413,15 +403,15 @@ async function execute(link, a) {
     if (typeof chrome.tabs?.create !== "function") {
       throw new Error("Chrome Link controls only the selected tab; choose another tab in the extension");
     }
-    // Attach before starting a waited navigation so we cannot miss its load
-    // or network events, and never issue the destination request twice.
-    const wait = a.waitUntil && nextURL !== "about:blank";
-    const initialURL = wait ? "about:blank" : nextURL;
+    // Attach before navigating so we never miss load/network events and
+    // match managed Chrome's wait/timeout parity for non-blank URLs.
+    const shouldNavigate = nextURL !== "about:blank";
+    const initialURL = shouldNavigate ? "about:blank" : nextURL;
     const created = await chrome.tabs.create({ url: initialURL, active: true });
     await attachTab(link, created.id, created.title || "", created.url || initialURL);
     link.tabID = created.id;
     link.mainFrame = link.tabs.get(created.id)?.mainFrame;
-    if (wait) return navigate(link, { ...a, action: "navigate", url: nextURL });
+    if (shouldNavigate) return navigate(link, { ...a, action: "navigate", url: nextURL });
     return state(link);
   }
   if (a.action === "tab_close") {
@@ -463,6 +453,7 @@ async function execute(link, a) {
       await send(link, "Page.stopLoading");
       return cachedNavigationState(link, link.tabID);
     case "click": {
+      const openerTabID = link.tabID;
       let point = { x: a.x || 0, y: a.y || 0 };
       if (a.selector) {
         const res = await resolveActionableTarget(link, a.selector, { requireEnabled: true, checkOcclusion: true, scroll: true });
@@ -475,6 +466,7 @@ async function execute(link, a) {
         await send(link, "Input.dispatchMouseEvent", { type: "mousePressed", ...point, button, clickCount: i });
         await send(link, "Input.dispatchMouseEvent", { type: "mouseReleased", ...point, button, clickCount: i });
       }
+      await settleChildPopup(link, openerTabID);
       break;
     }
     case "hover": {
@@ -515,9 +507,15 @@ async function execute(link, a) {
     case "upload": {
       if (!a.selector || !Array.isArray(a.files) || !a.files.length) throw new Error("Upload requires selector and files");
       const target = resolveRefTarget(link, a.selector);
-      const expr = `((opts)=>{let el=null;if(opts.refKey){const reg=globalThis[Symbol.for('hoxi.browser.refs.v1')];if(reg&&reg.has(opts.refKey)){const d=reg.get(opts.refKey).deref();if(!d||!d.isConnected)throw new Error('Snapshot ref '+opts.refKey+' is stale');el=d}}if(!el){let root=document;const sp=Array.isArray(opts.shadowPath)?opts.shadowPath:[];if(sp.length){for(const h of sp){const host=root.querySelector(h);if(!host||!host.shadowRoot)return null;root=host.shadowRoot}el=root.querySelector(opts.selector)}else if(typeof opts.selector==='string'&&opts.selector.includes('>>>')){const parts=opts.selector.split('>>>').map(s=>s.trim()).filter(Boolean);for(let i=0;i<parts.length-1;i++){const host=root.querySelector(parts[i]);if(!host||!host.shadowRoot)return null;root=host.shadowRoot}el=root.querySelector(parts[parts.length-1])}else{const dq=(r,s)=>{try{const hit=r.querySelector(s);if(hit)return hit}catch{return null}const all=r.querySelectorAll?r.querySelectorAll('*'):[];for(let i=0;i<all.length;i++){if(all[i].shadowRoot){const hit=dq(all[i].shadowRoot,s);if(hit)return hit}}return null};el=dq(document,opts.selector)}}if(!el)return null;if(!(el instanceof HTMLInputElement)||(el.type||'').toLowerCase()!=='file')throw new Error('Target element is not an <input type="file">');if(el.disabled)throw new Error('Target file input is disabled');if(opts.fileCount>1&&!el.multiple)throw new Error('Target file input does not accept multiple files');return el})(${JSON.stringify({ ...target, fileCount: a.files.length })})`;
-      const evalRes = await send(link, "Runtime.evaluate", { expression: expr, returnByValue: false });
-      if (evalRes.exceptionDetails) throw new Error(evalRes.exceptionDetails.text || "Upload target lookup failed");
+      const evalRes = await send(link, "Runtime.evaluate", {
+        expression: buildUploadInputExpr({ ...target, fileCount: a.files.length }),
+        returnByValue: false,
+      });
+      if (evalRes.exceptionDetails) {
+        const desc = evalRes.exceptionDetails.exception?.description;
+        const msg = typeof desc === "string" && desc.trim() ? desc.trim().split("\n")[0] : "";
+        throw new Error(msg || evalRes.exceptionDetails.text || "Upload target lookup failed");
+      }
       const objId = evalRes?.result?.objectId;
       if (!objId) throw new Error(`File input not found: ${a.selector}`);
       try {
@@ -550,7 +548,7 @@ async function execute(link, a) {
           await key(link, "Control+a");
           await key(link, "Backspace");
         } else {
-          await evaluate(link, `(()=>{let el=document.activeElement;while(el&&el.shadowRoot&&el.shadowRoot.activeElement)el=el.shadowRoot.activeElement;if(!el)return;if(el instanceof HTMLInputElement){const d=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');if(d&&d.set)d.set.call(el,'');else el.value='';el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))}else if(el instanceof HTMLTextAreaElement){const d=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value');if(d&&d.set)d.set.call(el,'');else el.value='';el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))}else if(el.isContentEditable){el.textContent='';el.dispatchEvent(new Event('input',{bubbles:true}))}})()`);
+          await evaluate(link, `(${clearActiveInput.toString()})()`);
         }
       }
       if (a.text) await send(link, "Input.insertText", { text: a.text });
@@ -559,7 +557,7 @@ async function execute(link, a) {
     }
     case "select": {
       const target = resolveRefTarget(link, a.selector);
-      const selected = await evaluate(link, `((opts)=>{let el=null;if(opts.refKey){const reg=globalThis[Symbol.for('hoxi.browser.refs.v1')];if(reg&&reg.has(opts.refKey)){const d=reg.get(opts.refKey).deref();if(!d||!d.isConnected)throw new Error('Snapshot ref '+opts.refKey+' is stale');el=d}}if(!el){let root=document;const sp=Array.isArray(opts.shadowPath)?opts.shadowPath:[];if(sp.length){for(const h of sp){const host=root.querySelector(h);if(!host||!host.shadowRoot)throw new Error('Element not found');root=host.shadowRoot}el=root.querySelector(opts.selector)}else if(typeof opts.selector==='string'&&opts.selector.includes('>>>')){const parts=opts.selector.split('>>>').map(s=>s.trim()).filter(Boolean);for(let i=0;i<parts.length-1;i++){const host=root.querySelector(parts[i]);if(!host||!host.shadowRoot)throw new Error('Element not found');root=host.shadowRoot}el=root.querySelector(parts[parts.length-1])}else{const dq=(r,s)=>{try{const hit=r.querySelector(s);if(hit)return hit}catch{return null}const all=r.querySelectorAll?r.querySelectorAll('*'):[];for(let i=0;i<all.length;i++){if(all[i].shadowRoot){const hit=dq(all[i].shadowRoot,s);if(hit)return hit}}return null};el=dq(document,opts.selector)}}if(!el)throw new Error('Element not found');if(!(el instanceof HTMLSelectElement))throw new Error('Target element is not a native <select>');const want=String(opts.want||'');const wl=want.trim().toLowerCase();const optsList=Array.from(el.options);const hit=optsList.find(o=>o.value===want)||optsList.find(o=>(o.label||'').trim()===want.trim()||(o.text||'').trim()===want.trim())||optsList.find(o=>o.value.toLowerCase()===wl||(o.label||'').trim().toLowerCase()===wl||(o.text||'').trim().toLowerCase()===wl);if(!hit)throw new Error('Option not found: '+want);el.value=hit.value;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return {selectedValue:hit.value,selectedText:(hit.label||hit.text||'').trim()}})(${JSON.stringify({ ...target, want: a.text || "" })})`);
+      const selected = await evaluate(link, buildSelectOptionExpr({ ...target, want: a.text || "" }));
       return { ...await state(link), ...selected };
     }
     case "wait": {
@@ -574,33 +572,30 @@ async function execute(link, a) {
       }
       let target = null;
       if (a.selector) {
-        try {
-          target = resolveRefTarget(link, a.selector);
-        } catch (err) {
-          if (wantHidden && !a.text && !a.url && !wantIdle) {
-            return { ...await state(link), matched: true, waitedMs: 0 };
-          }
-          if (!wantHidden) throw err;
+        try { target = resolveRefTarget(link, a.selector); }
+        catch (err) {
+          if (wantHidden && isValidSnapshotRef(a.selector)) {
+            if (!a.text && !a.url && !wantIdle) return { ...await state(link), matched: true, waitedMs: 0 };
+          } else throw err;
         }
       }
       const ms = Math.min(30000, Math.max(100, Number(a.timeoutMs) || 5000));
       let matched = false;
       while (true) {
-        let ok = true;
-        if (ok && wantIdle) {
-          ok = isNetworkIdle(link, 500, link.tabID);
-        }
+        let ok = !wantIdle || isNetworkIdle(link, 500, link.tabID);
         if (ok && a.url) {
           const href = await evaluate(link, "location.href");
           ok = typeof href === "string" && href.includes(a.url);
         }
         if (ok && target) {
-          const res = await evaluate(link, `(${locatePageElement.toString()})(${JSON.stringify({ ...target, scroll: false })})`);
-          const vis = res?.status === "ok";
-          ok = wantHidden ? !vis : vis;
+          const res = await evaluate(link, buildLocateElementExpr({ ...target, scroll: false }));
+          if (res?.status === "invalid_selector") {
+            throw new Error(`Invalid selector "${a.selector}" (${res.blocker || "syntax error"}); use valid CSS, :has-text("..."), or @eN`);
+          }
+          ok = wantHidden ? res?.status !== "ok" : res?.status === "ok";
         }
         if (ok && a.text) {
-          const hasText = Boolean(await evaluate(link, `((want)=>{const check=(root)=>{if(!root)return false;const txt=root===document?(document.body?.innerText||''):(root.textContent||'');if(txt.includes(want))return true;const all=root.querySelectorAll?root.querySelectorAll('*'):[];for(let i=0;i<all.length;i++){if(all[i].shadowRoot&&check(all[i].shadowRoot))return true}return false};return check(document)})(${JSON.stringify(a.text)})`));
+          const hasText = Boolean(await evaluate(link, `(${checkPageText.toString()})(${JSON.stringify(a.text)})`));
           ok = wantHidden ? !hasText : hasText;
         }
         matched = ok;
@@ -612,7 +607,7 @@ async function execute(link, a) {
     case "key": await key(link, a.key); break;
     case "pointer": await pointer(link, a); break;
     case "zoom": {
-      if (![a.x, a.y, a.scaleFactor].every(Number.isFinite) || a.x < 0 || a.y < 0 || a.x > 16384 || a.y > 16384 || a.scaleFactor < .25 || a.scaleFactor > 4) throw new Error("Invalid zoom input");
+      validateZoomInput(a);
       await send(link, "Input.synthesizePinchGesture", { x: a.x, y: a.y, scaleFactor: a.scaleFactor, gestureSourceType: "mouse" });
       break;
     }
@@ -630,12 +625,7 @@ async function execute(link, a) {
     }
     case "snapshot": {
       const snap = await evaluate(link, `(${snapshot.toString()})(${JSON.stringify({ viewportOnly: Boolean(a.viewportOnly) })})`);
-      if (!link.snapshotRefs) link.snapshotRefs = new Map();
-      const map = new Map();
-      for (const c of snap?.controls || []) {
-        if (c?.ref && c?.selector) map.set(c.ref, { selector: c.selector, shadowPath: c.shadowPath || [] });
-      }
-      link.snapshotRefs.set(link.tabID, map);
+      storeSnapshotRefs(link, snap);
       return { ...await state(link), snapshot: snap };
     }
     case "evaluate": {
@@ -646,19 +636,9 @@ async function execute(link, a) {
       let annotatedControls;
       if (a.annotate) {
         const snap = await evaluate(link, `(${snapshot.toString()})({viewportOnly:true})`);
-        if (!link.snapshotRefs) link.snapshotRefs = new Map();
-        const map = new Map();
-        const boxes = [];
-        annotatedControls = [];
-        for (const c of snap?.controls || []) {
-          if (c?.ref && c?.selector) map.set(c.ref, { selector: c.selector, shadowPath: c.shadowPath || [] });
-          if (c?.ref && Array.isArray(c.box) && c.box.length === 4) {
-            boxes.push({ ref: c.ref, x: c.box[0], y: c.box[1], w: c.box[2], h: c.box[3] });
-            annotatedControls.push({ ref: c.ref, tag: c.tag, ...(c.role ? { role: c.role } : {}), text: c.text });
-          }
-        }
-        link.snapshotRefs.set(link.tabID, map);
-        if (boxes.length) await evaluate(link, `(${renderPageAnnotations.toString()})(${JSON.stringify(boxes)})`);
+        const ann = storeSnapshotRefs(link, snap);
+        annotatedControls = ann.annotatedControls;
+        if (ann.boxes.length) await evaluate(link, `(${renderPageAnnotations.toString()})(${JSON.stringify(ann.boxes)})`);
       }
       try {
         const { width, height, scale, x, y } = await evaluate(link, "({width:innerWidth,height:innerHeight,scale:devicePixelRatio,x:scrollX,y:scrollY})");
@@ -764,9 +744,12 @@ if (typeof chrome !== "undefined") {
     if (link.tabs.has(tab.id) || link.attachingTabs?.has(tab.id)) return;
     const nextURL = tab.pendingUrl || tab.url || "about:blank";
     if (!allowedURL(nextURL)) return;
-    void attachTab(link, tab.id, tab.title || "", nextURL).then(() => {
+    if (!link.pendingPopups) link.pendingPopups = new Map();
+    const task = attachTab(link, tab.id, tab.title || "", nextURL);
+    link.pendingPopups.set(tab.id, { openerTabId: tab.openerTabId, task });
+    void task.then(() => {
       const switchTab = () => {
-        if (current === link && !link.closed && link.tabs.has(tab.id)) {
+        if (current === link && !link.closed && link.tabs.has(tab.id) && link.pendingPopups?.delete(tab.id)) {
           link.tabID = tab.id;
           link.mainFrame = link.tabs.get(tab.id)?.mainFrame;
         }
@@ -776,7 +759,9 @@ if (typeof chrome !== "undefined") {
       } else {
         switchTab();
       }
-    }).catch(() => { /* ignore restricted or cancelled tab */ });
+    }).catch(() => {
+      link.pendingPopups?.delete(tab.id);
+    });
   });
   chrome.debugger?.onEvent?.addListener((source, method, params) => {
     if (current && !current.closed && current.tabs?.has(source.tabId)) {

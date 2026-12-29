@@ -135,4 +135,5 @@ export const toolCard: ToolCardI18n = {
   jsonViewTab: "JSON",
   showMoreOutput: "展开全部输出（共 {chars} 字符）",
   showLessOutput: "收起输出",
+  outputTruncatedNotice: "输出已截断（为节省内存已省略其余 {chars} 个字符）",
 };

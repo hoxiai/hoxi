@@ -1,5 +1,9 @@
 import { render } from "solid-js/web";
-import { FileDiffBlock } from "../components/inspector/pierre-diff-parts";
+import {
+  FileDiffBlock,
+  getCachedFullDiffDetail,
+  releaseDiffCaches,
+} from "../components/inspector/pierre-diff-parts";
 import PierreDiffViewer from "../components/inspector/PierreDiffViewer";
 import PaneErrorBoundary from "../components/layout/PaneErrorBoundary";
 import { watchRendererMemory } from "../store/renderer-memory";
@@ -310,6 +314,119 @@ export async function runBrowserTest(): Promise<string[]> {
     stop();
     root.remove();
   }
+
+  // Deferred diff caching with zero previously mounted FileDiffBlocks:
+  // SelectedDiffDetail fetches before <FileDiffBlock> mounts, so cache writes
+  // must succeed while the component/request is live and clear once unmounted.
+  releaseDiffCaches();
+  const stopDeferred = watchRendererMemory();
+  const deferredHost = document.createElement("div");
+  deferredHost.style.width = "480px";
+  deferredHost.style.height = "600px";
+  document.body.append(deferredHost);
+  const deferredSid = "ses_deferred_cache";
+  const deferredPatchA = [
+    "--- a/src/deferred-a.ts",
+    "+++ b/src/deferred-a.ts",
+    "@@ -1 +1 @@",
+    "-const a = 1;",
+    "+const a = 'deferred-cached-a';",
+  ].join("\n");
+  const deferredPatchB = [
+    "--- a/src/deferred-b.ts",
+    "+++ b/src/deferred-b.ts",
+    "@@ -1 +1 @@",
+    "-const b = 1;",
+    "+const b = 'deferred-cached-b';",
+  ].join("\n");
+  const fetchCounts: Record<string, number> = {};
+  window.fetch = async (input) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/api/hoxi/worktree/diff") && url.includes("file=")) {
+      const reqUrl = new URL(url, "http://127.0.0.1");
+      const file = reqUrl.searchParams.get("file") || "";
+      fetchCounts[file] = (fetchCounts[file] ?? 0) + 1;
+      const body =
+        file === "src/deferred-a.ts"
+          ? { file, patch: deferredPatchA, additions: 1, deletions: 1, status: "modified", large: false }
+          : { file, patch: deferredPatchB, additions: 1, deletions: 1, status: "modified", large: false };
+      return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response("{}", { headers: { "Content-Type": "application/json" } });
+  };
+  setWorkspace({
+    rootDir: "/tmp/hoxi-diff-cache",
+    activeSessionID: deferredSid,
+    inspectorOpen: true,
+    inspectorTab: "diffs",
+    diffScope: "worktree",
+    inspectedDiffFile: "src/deferred-a.ts",
+    worktreeBySession: {
+      [deferredSid]: {
+        sessionID: deferredSid,
+        directory: "/tmp/hoxi-diff-cache",
+        branch: "main",
+        baseBranch: "main",
+        isolated: false,
+        dirty: true,
+        createdAt: "2026-12-29T00:00:00Z",
+      },
+    },
+    worktreeDiffsBySession: {
+      [deferredSid]: [
+        { file: "src/deferred-a.ts", additions: 1, deletions: 1, status: "modified", stamp: "st-a", large: true },
+        { file: "src/deferred-b.ts", additions: 1, deletions: 1, status: "modified", stamp: "st-b", large: true },
+      ],
+    },
+  });
+  const disposeDeferred = render(() => <PierreDiffViewer />, deferredHost);
+  try {
+    const renderedA = await waitForDiff(deferredHost);
+    check(
+      (renderedA.host.shadowRoot?.textContent ?? "").includes("deferred-cached-a"),
+      "initial deferred file A should render"
+    );
+    check(fetchCounts["src/deferred-a.ts"] === 1, `expected 1 fetch for A, got ${fetchCounts["src/deferred-a.ts"]}`);
+    const cacheKeyA = `${deferredSid}\0/tmp/hoxi-diff-cache\0src/deferred-a.ts\0st-a`;
+    check(
+      Boolean(getCachedFullDiffDetail(cacheKeyA)),
+      "deferred file A must be written to fullDiffDetailCache even when no FileDiffBlock was mounted during fetch"
+    );
+
+    // Switch to deferred file B and back to A: A must hit fullDiffDetailCache without re-fetching.
+    setWorkspace("inspectedDiffFile", "src/deferred-b.ts");
+    const deadlineB = performance.now() + 5_000;
+    while (performance.now() < deadlineB) {
+      const host = deferredHost.querySelector<HTMLElement>("diffs-container");
+      if (host?.shadowRoot?.textContent?.includes("deferred-cached-b")) break;
+      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    }
+    check(fetchCounts["src/deferred-b.ts"] === 1, `expected 1 fetch for B, got ${fetchCounts["src/deferred-b.ts"]}`);
+
+    setWorkspace("inspectedDiffFile", "src/deferred-a.ts");
+    const deadlineA2 = performance.now() + 5_000;
+    while (performance.now() < deadlineA2) {
+      const host = deferredHost.querySelector<HTMLElement>("diffs-container");
+      if (host?.shadowRoot?.textContent?.includes("deferred-cached-a")) break;
+      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    }
+    check(
+      fetchCounts["src/deferred-a.ts"] === 1,
+      `switching back to deferred file A should reuse fullDiffDetailCache (fetches=${fetchCounts["src/deferred-a.ts"]})`
+    );
+    results.push("deferred full diffs populate fullDiffDetailCache before FileDiffBlock mounts and hit cache on revisit");
+  } finally {
+    disposeDeferred();
+    stopDeferred();
+    deferredHost.remove();
+  }
+  // Microtask cleanup after all diff views unmount must release fullDiffDetailCache cleanly.
+  await Promise.resolve();
+  check(
+    !getCachedFullDiffDetail(`${deferredSid}\0/tmp/hoxi-diff-cache\0src/deferred-a.ts\0st-a`),
+    "fullDiffDetailCache must be cleared once all diff views unmount"
+  );
+  results.push("fullDiffDetailCache clears after diff views unmount");
 
   return results;
 }

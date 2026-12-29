@@ -49,7 +49,11 @@ func (s *Service) serveWorkflows(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == "GET" {
-		writeJSON(w, 200, sc.workflows.snapshot(tab))
+		st := sc.workflows.snapshot(tab)
+		if sc.workflows.isObserveOnly() {
+			st.Downloads = []Download{}
+		}
+		writeJSON(w, 200, st)
 		return
 	}
 	var answer struct {

@@ -7,6 +7,7 @@ import { Code2, LayoutGrid } from "lucide-solid";
 import type { MessagePart } from "../../services/sse-types";
 import { t } from "../../i18n";
 import {
+  getFullToolOutput,
   isTesterPortalMode,
   openFileInInspector,
   type StructuredRichViewSpec,
@@ -141,12 +142,36 @@ export function ToolErrorBlock(props: { error?: string }) {
   );
 }
 
+export function resolveTruncatedOutputChars(
+  partID?: string,
+  metadata?: Record<string, unknown>,
+  explicitTruncatedChars?: number
+): number {
+  if (typeof explicitTruncatedChars === "number" && explicitTruncatedChars > 0) {
+    return explicitTruncatedChars;
+  }
+  const metaTrunc = metadata?.truncatedChars;
+  if (typeof metaTrunc === "number" && metaTrunc > 0) {
+    if (partID && getFullToolOutput(partID) !== undefined) {
+      return 0;
+    }
+    return metaTrunc;
+  }
+  return 0;
+}
+
 export default function ToolOutputView(props: {
   text: string;
   richView?: StructuredRichViewSpec | null;
+  partID?: string;
+  metadata?: Record<string, unknown>;
+  truncatedChars?: number;
 }) {
   const [viewMode, setViewMode] = createSignal<"rich" | "raw">("rich");
   const [showFullOutput, setShowFullOutput] = createSignal(false);
+  const omittedChars = createMemo(() =>
+    resolveTruncatedOutputChars(props.partID, props.metadata, props.truncatedChars)
+  );
   const foldedInfo = createMemo(() => foldLargeOutputText(props.text));
   const displayedText = createMemo(() =>
     showFullOutput() ? props.text : foldedInfo().text
@@ -211,6 +236,14 @@ export default function ToolOutputView(props: {
             ? t("toolCard.showLessOutput")
             : t("toolCard.showMoreOutput", { chars: props.text.length.toLocaleString() })}
         </button>
+      </Show>
+      <Show when={omittedChars() > 0}>
+        <div
+          data-tool-output-truncated="true"
+          class="text-[11px] text-[var(--text-faint)]"
+        >
+          {t("toolCard.outputTruncatedNotice", { chars: omittedChars().toLocaleString() })}
+        </div>
       </Show>
     </div>
   );

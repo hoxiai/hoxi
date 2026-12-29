@@ -461,7 +461,7 @@ func (sc *scope) resetBrowser() {
 	clear(sc.pendingViewportReset)
 	clear(sc.diagnostics)
 	clear(sc.snapshotRefs)
-	clear(sc.lastSnapshots)
+	sc.clearLastSnapshots()
 	if sc.pooled {
 		bcID := sc.browserContextID
 		if sc.service != nil && sc.service.headlessPool != nil {
@@ -517,6 +517,7 @@ func (sc *scope) resetBrowser() {
 		sc.workflows.mu.Lock()
 		root := sc.workflows.root
 		sc.workflows.root = ""
+		sc.workflows.observeOnly = false
 		clear(sc.workflows.uploads)
 		clear(sc.workflows.dialogs)
 		clear(sc.workflows.tabs)

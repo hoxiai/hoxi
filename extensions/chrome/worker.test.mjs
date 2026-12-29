@@ -520,3 +520,143 @@ test("worker detaches orphaned tabs without tearing down a replacement link and 
     globalThis.WebSocket = oldSocket;
   }
 });
+
+test("worker parity: reload/back wait, tab_new default load, invalid wait selector, text select, and click popup settle", async () => {
+  const oldChrome = globalThis.chrome, oldSocket = globalThis.WebSocket;
+  let onMessage, onCreated, onEvent;
+  const attached = new Set(), sockets = [], createURLs = [], navCalls = [], evalExprs = [];
+  const tabMeta = new Map([
+    [20, { id: 20, title: "Main", url: "https://example.com/a", frame: "f20" }],
+    [21, { id: 21, title: "Popup", url: "https://example.com/popup", frame: "f21" }],
+    [22, { id: 22, title: "NewTab", url: "https://example.com/new", frame: "f22" }],
+  ]);
+  globalThis.chrome = {
+    runtime: {
+      id: "hoxi-test",
+      getURL: path => `chrome-extension://hoxi-test/${path}`,
+      onMessage: { addListener: fn => { onMessage = fn; } },
+    },
+    debugger: {
+      attach: async target => { attached.add(target.tabId); },
+      detach: async target => { attached.delete(target.tabId); },
+      onDetach: { addListener: () => {} },
+      onEvent: { addListener: fn => { onEvent = fn; } },
+      sendCommand: async (target, method, params) => {
+        if (method === "Page.getFrameTree") return { frameTree: { frame: { id: tabMeta.get(target.tabId)?.frame || "f" } } };
+        if (method === "Page.reload") return {};
+        if (method === "Page.getNavigationHistory") {
+          return { currentIndex: 1, entries: [{ id: 101, url: "https://example.com/prev" }, { id: 102, url: "https://example.com/a" }] };
+        }
+        if (method === "Page.navigateToHistoryEntry") return {};
+        if (method === "Page.navigate") {
+          navCalls.push([target.tabId, params.url]);
+          return { frameId: tabMeta.get(target.tabId)?.frame || "f" };
+        }
+        if (method === "Input.dispatchMouseEvent" && params.type === "mouseReleased" && params.x === 33) {
+          setTimeout(() => {
+            onCreated({ id: 21, openerTabId: 20, active: true, url: "https://example.com/popup", title: "Popup" });
+          }, 5);
+          return {};
+        }
+        if (method === "Runtime.evaluate") {
+          evalExprs.push(params.expression);
+          if (params.expression.includes("locatePageElement") && params.expression.includes("::bad-pseudo(")) {
+            return { result: { value: { status: "invalid_selector", blocker: "SyntaxError" } } };
+          }
+          if (params.expression.includes("selectPageOption")) {
+            assert.ok(params.expression.includes("parseTextSel"), "select expression must include shared text-selector helper");
+            assert.ok(params.expression.includes('select:has-text(\\"Plan\\")') || params.expression.includes('select:has-text("Plan")'));
+            return { result: { value: { selectedValue: "pro", selectedText: "Pro" } } };
+          }
+          const info = tabMeta.get(target.tabId) || { url: "https://example.com", title: "Tab" };
+          return { result: { value: { url: info.url, title: info.title } } };
+        }
+        return {};
+      },
+    },
+    tabs: {
+      get: async id => tabMeta.get(id),
+      create: async ({ url }) => { createURLs.push(url); return { id: 22, title: "NewTab", url }; },
+      update: async () => {},
+      onCreated: { addListener: fn => { onCreated = fn; } },
+    },
+  };
+  class Socket {
+    static OPEN = 1;
+    readyState = 1;
+    sent = [];
+    constructor(url) { this.url = url; sockets.push(this); setTimeout(() => this.onopen(), 0); }
+    send(text) {
+      const data = JSON.parse(text);
+      if (data.token) queueMicrotask(() => this.onmessage({ data: '{"connected":true}' }));
+      else if (!data.heartbeat) this.sent.push(data);
+    }
+    close() { if (this.readyState !== 3) { this.readyState = 3; this.onclose?.(); } }
+  }
+  globalThis.WebSocket = Socket;
+  const sender = { id: "hoxi-test", url: "chrome-extension://hoxi-test/popup.html" };
+  const message = data => new Promise(resolve => onMessage(data, sender, resolve));
+  try {
+    await import(`./worker.js?test=${Date.now() + 3}`);
+    const code = Buffer.from(`http://127.0.0.1:5420/api/hoxi/browser/extension#${"d".repeat(64)}`).toString("base64url");
+    assert.deepEqual(await message({ type: "connect", code, tabID: 20 }), { ok: true });
+    const socket = sockets[0];
+    const sendAction = input => {
+      const count = socket.sent.length;
+      socket.onmessage({ data: JSON.stringify(input) });
+      return async () => {
+        for (let i = 0; i < 200 && socket.sent.length === count; i++) await new Promise(r => setTimeout(r, 5));
+        assert.equal(socket.sent.length, count + 1);
+        return socket.sent.at(-1);
+      };
+    };
+
+    // 1. reload waits for domcontentloaded even though Page.reload returns {}.
+    const waitReload = sendAction({ action: "reload", waitUntil: "domcontentloaded", timeoutMs: 2000 });
+    await new Promise(r => setTimeout(r, 25));
+    assert.equal(socket.sent.length, 0, "reload must wait until DOMContentLoaded fires");
+    onEvent({ tabId: 20 }, "Page.domContentEventFired", {});
+    const reloadRes = await waitReload();
+    assert.equal(reloadRes.error, undefined);
+
+    // 2. back waits for load when history entry exists even though navigateToHistoryEntry returns {}.
+    const prevCount = socket.sent.length;
+    const waitBack = sendAction({ action: "back", waitUntil: "load", timeoutMs: 2000 });
+    await new Promise(r => setTimeout(r, 25));
+    assert.equal(socket.sent.length, prevCount, "back must wait until load completes");
+    onEvent({ tabId: 20 }, "Network.requestWillBeSent", { requestId: "doc-back", frameId: "f20", type: "Document", request: { url: "https://example.com/prev" } });
+    onEvent({ tabId: 20 }, "Network.loadingFinished", { requestId: "doc-back" });
+    onEvent({ tabId: 20 }, "Page.loadEventFired", {});
+    const backRes = await waitBack();
+    assert.equal(backRes.error, undefined);
+
+    // 3. wait(state="hidden") fails fast on invalid_selector instead of returning matched=true.
+    const badWait = await sendAction({ action: "wait", selector: "button::bad-pseudo(", state: "hidden", timeoutMs: 2000 })();
+    assert.match(badWait.error || "", /Invalid selector/i);
+
+    // 4. select uses shared text-selector helper from protocol.js.
+    const selRes = await sendAction({ action: "select", selector: 'select:has-text("Plan")', text: "Pro" })();
+    assert.equal(selRes.result?.selectedValue, "pro");
+
+    // 5. click settles attaching child popup tab before returning state(link) so batch sees popup_opened.
+    const clickRes = await sendAction({ action: "click", x: 33, y: 44 })();
+    assert.equal(clickRes.result?.tabID, "21", "click must return newly opened popup tabID");
+
+    // 6. tab_new with non-about:blank URL routes through navigate() even without explicit waitUntil.
+    const tabNewCount = socket.sent.length;
+    const waitTabNew = sendAction({ action: "tab_new", url: "https://example.com/new" });
+    await new Promise(r => setTimeout(r, 25));
+    assert.deepEqual(createURLs, ["about:blank"]);
+    assert.deepEqual(navCalls, [[22, "https://example.com/new"]]);
+    assert.equal(socket.sent.length, tabNewCount, "tab_new must wait for default load before replying");
+    onEvent({ tabId: 22 }, "Network.requestWillBeSent", { requestId: "doc-22", frameId: "f22", type: "Document", request: { url: "https://example.com/new" } });
+    onEvent({ tabId: 22 }, "Network.loadingFinished", { requestId: "doc-22" });
+    onEvent({ tabId: 22 }, "Page.loadEventFired", {});
+    const tabNewRes = await waitTabNew();
+    assert.equal(tabNewRes.result?.tabID, "22");
+  } finally {
+    await message({ type: "disconnect" });
+    globalThis.chrome = oldChrome;
+    globalThis.WebSocket = oldSocket;
+  }
+});

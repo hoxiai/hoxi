@@ -19,6 +19,7 @@ import {
   setWorkspace,
   stopSessionToolCommand,
 } from "../../store/workspace";
+import { inlineToolMediaRevision } from "../../store/tool-memory";
 import { t } from "../../i18n";
 import { DiffChanges, Icon, Spinner, TextShimmer, ToolStatusTitle } from "../icons";
 import { openTimelineFile, prefersFilePreview } from "../inspector/file-navigation";
@@ -223,7 +224,7 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
   const fileDiagnostics = createMemo(() =>
     bodyPresence.mounted() ? resolveToolFileDiagnostics(props.part, isEdit(), targetFile() || "") : []
   );
-  const mediaAttachments = createMemo(() => resolveToolMediaAttachments(props.part.state));
+  const mediaAttachments = createMemo(() => { inlineToolMediaRevision(); return resolveToolMediaAttachments(props.part.state); });
 
   const toolTiming = createMemo(
     () => {

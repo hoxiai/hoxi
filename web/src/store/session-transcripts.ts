@@ -14,6 +14,7 @@ import { forgetSessionHistory } from "./session-history";
 import { forgetSessionTaskHistory } from "./task-history";
 import { forgetSessionTaskOverview } from "./task-overview";
 import { forgetSessionMarkdownImages } from "./markdown-images";
+import { inlineToolMediaRevision } from "./tool-memory";
 
 export const MAX_RESIDENT_TRANSCRIPTS = 8;
 export const MAX_RESIDENT_TRANSCRIPT_BYTES = 16 * 1024 * 1024;
@@ -87,9 +88,15 @@ function valueBytes(value: unknown, depth = 0): number {
   return 8;
 }
 
-const settledToolStateBytes = new WeakMap<object, number>();
+let settledToolStateBytesRev = -1;
+let settledToolStateBytes = new WeakMap<object, number>();
 
 export function estimateTranscriptBytes(turns: MessageTurn[], sessionID?: string): number {
+  const mediaRev = inlineToolMediaRevision();
+  if (mediaRev !== settledToolStateBytesRev) {
+    settledToolStateBytes = new WeakMap<object, number>();
+    settledToolStateBytesRev = mediaRev;
+  }
   const rawTurns = unwrap(turns);
   let bytes = rawTurns.length * 256;
   const sid = sessionID ?? rawTurns[0]?.info?.sessionID;

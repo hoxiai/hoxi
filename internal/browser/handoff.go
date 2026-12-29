@@ -24,6 +24,8 @@ const (
 	HandoffStatusWaitingHuman = "waiting_human"
 	HandoffStatusResumed      = "resumed"
 	HandoffStatusCancelled    = "cancelled"
+
+	maxHandoffEntries = 128
 )
 
 // HandoffSignal is the passive detection result for a browser page requiring
@@ -229,31 +231,33 @@ func (s *Service) CurrentURL(sessionID, directory string) string {
 	if s == nil || strings.TrimSpace(sessionID) == "" {
 		return ""
 	}
-	sc := s.resolveHostScope(sessionID, directory, "")
+	sid := strings.TrimSpace(sessionID)
+	sc := s.resolveHostScope(sid, directory, "")
 	if sc == nil {
 		return ""
 	}
 	sc.activity.mu.Lock()
-	host := sc.activity.view.Host
+	host := ""
+	if sc.activity.view.SessionID == sid {
+		host = sc.activity.view.Host
+	}
 	sc.activity.mu.Unlock()
 
 	select {
 	case sc.gate <- struct{}{}:
 		defer func() { <-sc.gate }()
-		if sc.tabID != "" && sc.navigations != nil {
-			if n := sc.navigations[sc.tabID]; n != nil {
+		tabID := sc.tabID
+		if callerTab := sc.workflowTab(sid); callerTab != "" {
+			tabID = callerTab
+		}
+		if tabID != "" && sc.navigations != nil {
+			if n := sc.navigations[tabID]; n != nil {
 				if u := strings.TrimSpace(n.snapshot().URL); u != "" {
 					return u
 				}
 			}
 		}
-		for _, n := range sc.navigations {
-			if n != nil {
-				if u := strings.TrimSpace(n.snapshot().URL); u != "" {
-					return u
-				}
-			}
-		}
+		return ""
 	default:
 	}
 	return host
@@ -306,6 +310,7 @@ func (s *Service) TriggerHandoff(req HandoffRequest) (HandoffRecord, <-chan Hand
 		done:   make(chan HandoffRecord, 1),
 	}
 	hm.entries[id] = entry
+	hm.pruneTerminalLocked()
 	cb := hm.onChange
 	hm.mu.Unlock()
 
@@ -383,6 +388,7 @@ func (s *Service) resolveHandoff(handoffID, targetStatus, detail string) (Handof
 	}
 	rec := entry.record
 	done := entry.done
+	hm.pruneTerminalLocked()
 	cb := hm.onChange
 	hm.mu.Unlock()
 
@@ -474,4 +480,123 @@ func (s *Service) ListHandoffs(sessionID string, activeOnly bool) []HandoffRecor
 		return out[i].ID < out[j].ID
 	})
 	return out
+}
+
+func (hm *handoffManager) pruneTerminalLocked() {
+	if len(hm.entries) <= maxHandoffEntries {
+		return
+	}
+	type victim struct {
+		id string
+		ts int64
+	}
+	var terminal []victim
+	for id, e := range hm.entries {
+		if e.record.Status != HandoffStatusWaitingHuman {
+			ts := e.record.ResumedAt
+			if ts == 0 {
+				ts = e.record.CreatedAt
+			}
+			terminal = append(terminal, victim{id: id, ts: ts})
+		}
+	}
+	if len(terminal) == 0 {
+		return
+	}
+	sort.Slice(terminal, func(i, j int) bool {
+		if terminal[i].ts != terminal[j].ts {
+			return terminal[i].ts < terminal[j].ts
+		}
+		return terminal[i].id < terminal[j].id
+	})
+	excess := len(hm.entries) - maxHandoffEntries
+	for i := 0; i < len(terminal) && i < excess; i++ {
+		delete(hm.entries, terminal[i].id)
+	}
+}
+
+func (s *Service) forgetSessionHandoffs(sessionID string) {
+	if s == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	s.mu.Lock()
+	hm := s.handoffs
+	s.mu.Unlock()
+	if hm == nil {
+		return
+	}
+	sid := strings.TrimSpace(sessionID)
+	nowMs := s.now().UnixMilli()
+	type cancelledItem struct {
+		rec  HandoffRecord
+		done chan HandoffRecord
+	}
+	var cancelled []cancelledItem
+	hm.mu.Lock()
+	cb := hm.onChange
+	for id, e := range hm.entries {
+		if e.record.SessionID != sid {
+			continue
+		}
+		if e.record.Status == HandoffStatusWaitingHuman {
+			e.record.Status = HandoffStatusCancelled
+			e.record.ResumedAt = nowMs
+			e.record.Detail = "session deleted"
+			cancelled = append(cancelled, cancelledItem{rec: e.record, done: e.done})
+		}
+		delete(hm.entries, id)
+	}
+	hm.mu.Unlock()
+	for _, item := range cancelled {
+		select {
+		case item.done <- item.rec:
+		default:
+		}
+		close(item.done)
+		if cb != nil {
+			cb(item.rec)
+		}
+	}
+}
+
+func (s *Service) cancelAllWaitingHandoffs(detail string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	hm := s.handoffs
+	s.mu.Unlock()
+	if hm == nil {
+		return
+	}
+	nowMs := s.now().UnixMilli()
+	type cancelledItem struct {
+		rec  HandoffRecord
+		done chan HandoffRecord
+	}
+	var cancelled []cancelledItem
+	hm.mu.Lock()
+	cb := hm.onChange
+	for id, e := range hm.entries {
+		if e.record.Status == HandoffStatusWaitingHuman {
+			e.record.Status = HandoffStatusCancelled
+			e.record.ResumedAt = nowMs
+			if strings.TrimSpace(detail) != "" {
+				e.record.Detail = strings.TrimSpace(detail)
+			}
+			cancelled = append(cancelled, cancelledItem{rec: e.record, done: e.done})
+		}
+		delete(hm.entries, id)
+	}
+	hm.mu.Unlock()
+	for _, item := range cancelled {
+		select {
+		case item.done <- item.rec:
+		default:
+		}
+		close(item.done)
+		if cb != nil {
+			cb(item.rec)
+		}
+	}
 }

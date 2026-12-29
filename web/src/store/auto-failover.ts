@@ -109,10 +109,14 @@ const CONTEXT_RE =
   /context (limit|length|window)|maximum context|too many tokens|prompt is too long|reduce the length|\u4e0a\u4e0b\u6587.*(\u8d85|\u8fc7\u957f)/;
 const POLICY_RE = /content.?(policy|filter|management)|safety (system|policy)|\u5185\u5bb9\u5b89\u5168|\u8fdd\u89c4|\u654f\u611f\u5185\u5bb9/i;
 const CYBER_POLICY_RE = /\bcyber_policy\b|this content was flagged for possible cybersecurity risk/i;
+const HIGH_SPECIFICITY_POLICY_CODE_RE = /\b(?:cyber_policy|content_policy_violation|content_filter)\b/i;
 
 export function isPolicyRejection(kind?: string, message = ""): boolean {
   // Earlier clients saved gateway-wrapped policy rejections as retryable 502s.
-  return kind === "policy" || CYBER_POLICY_RE.test(message) || (!kind && POLICY_RE.test(message));
+  if (kind === "policy" || CYBER_POLICY_RE.test(message)) return true;
+  if (!kind) return POLICY_RE.test(message);
+  if (kind === "server") return HIGH_SPECIFICITY_POLICY_CODE_RE.test(message);
+  return false;
 }
 const MODEL_RE = /model not found|model_not_found|model.*not.*available|is not loaded in the running engine|unknown model/;
 const QUOTA_RE =

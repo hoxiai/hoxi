@@ -23,12 +23,27 @@ func (w *metricResponseWriter) WriteHeader(code int) {
 }
 
 func (w *metricResponseWriter) Write(p []byte) (int, error) {
-	if w.status >= 400 && w.errMsg == "" {
+	if w.errMsg == "" {
 		var body struct {
 			Error string `json:"error"`
+			Batch *struct {
+				OK            *bool  `json:"ok"`
+				FailedError   string `json:"failedError"`
+				StoppedReason string `json:"stoppedReason"`
+			} `json:"batch"`
 		}
-		if json.Unmarshal(p, &body) == nil && body.Error != "" {
-			w.errMsg = body.Error
+		if json.Unmarshal(p, &body) == nil {
+			if w.status >= 400 && body.Error != "" {
+				w.errMsg = body.Error
+			} else if body.Batch != nil && body.Batch.OK != nil && !*body.Batch.OK {
+				if msg := strings.TrimSpace(body.Batch.FailedError); msg != "" {
+					w.errMsg = msg
+				} else if reason := strings.TrimSpace(body.Batch.StoppedReason); reason != "" {
+					w.errMsg = "batch_" + reason
+				} else {
+					w.errMsg = "batch_failed"
+				}
+			}
 		}
 	}
 	return w.ResponseWriter.Write(p)

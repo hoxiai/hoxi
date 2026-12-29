@@ -5,12 +5,16 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -323,4 +327,414 @@ func TestExtensionIncludeSnapshotAndRegionCrop(t *testing.T) {
 		t.Fatalf("expected cropped 200x120 region, got %dx%d", img.Bounds().Dx(), img.Bounds().Dy())
 	}
 	_ = time.Now()
+}
+
+func TestGroundingFailClosedOnSensitiveFieldErrorAndIframeMasking(t *testing.T) {
+	svc := New()
+	defer svc.Close()
+	llmCalls := 0
+	var lastImgB64 string
+	modelResp := `{"found":true,"x":500,"y":500,"confidence":0.95}`
+	svc.SetLLMClient(&stubBrowserLLM{
+		readyTarget: llm.Target{ProviderID: "openai", ModelID: "gpt-4o", BaseURL: "https://api.example", HasEndpoint: true},
+		completeFn: func(_ context.Context, _ llm.Target, req llm.Request) (string, error) {
+			llmCalls++
+			if len(req.Images) > 0 {
+				lastImgB64 = req.Images[0].Base64
+			}
+			return modelResp, nil
+		},
+	})
+	svc.SetGroundingConfigOverride(&GroundingConfig{Enabled: true, ProviderID: "openai", ModelID: "gpt-4o", Refine: true})
+	sc := &scope{service: svc, width: 1000, height: 600}
+
+	// 1. sensitiveFieldBoxes fails closed when tab/eval is unavailable.
+	if _, err := sc.sensitiveFieldBoxes(context.Background()); err == nil || !strings.Contains(err.Error(), "secure_field_mask_unavailable") {
+		t.Fatalf("expected secure_field_mask_unavailable from sensitiveFieldBoxes without tab, got %v", err)
+	}
+
+	whiteShot := makeSolidJPEG(1000, 600, color.RGBA{255, 255, 255, 255})
+
+	// 2. Coarse pass fail-closed: vision model must NEVER be invoked when mask eval fails.
+	llmCalls = 0
+	_, err := sc.performLocateWithOps(context.Background(), "login button", nil, groundingPageOps{
+		viewportMetrics: func(context.Context) (pageViewportMetrics, error) {
+			return pageViewportMetrics{Width: 1000, Height: 600}, nil
+		},
+		capture: func(context.Context) ([]byte, error) { return whiteShot, nil },
+		captureRegion: func(_ context.Context, r ScreenshotRegion) ([]byte, ScreenshotRegion, error) {
+			return whiteShot, r, nil
+		},
+		sensitiveBoxes: func(context.Context) ([]ScreenshotRegion, error) { return nil, errors.New("eval failed") },
+	})
+	var conflict actionConflictError
+	if !errors.As(err, &conflict) || !strings.Contains(err.Error(), "secure_field_mask_unavailable") {
+		t.Fatalf("expected fail-closed secure_field_mask_unavailable on coarse pass, got %v", err)
+	}
+	if llmCalls != 0 {
+		t.Fatalf("expected 0 vision model calls when sensitiveFieldBoxes fails, got %d", llmCalls)
+	}
+
+	// 3. Refine pass fail-closed: second sensitiveFieldBoxes failure aborts before sending crop.
+	llmCalls = 0
+	maskCalls := 0
+	_, err = sc.performLocateWithOps(context.Background(), "submit button", nil, groundingPageOps{
+		viewportMetrics: func(context.Context) (pageViewportMetrics, error) {
+			return pageViewportMetrics{Width: 1000, Height: 600}, nil
+		},
+		capture: func(context.Context) ([]byte, error) { return whiteShot, nil },
+		captureRegion: func(_ context.Context, r ScreenshotRegion) ([]byte, ScreenshotRegion, error) {
+			return makeSolidJPEG(int(r.Width), int(r.Height), color.RGBA{255, 255, 255, 255}), r, nil
+		},
+		sensitiveBoxes: func(context.Context) ([]ScreenshotRegion, error) {
+			maskCalls++
+			if maskCalls == 1 {
+				return nil, nil
+			}
+			return nil, errors.New("iframe eval failed")
+		},
+	})
+	if !errors.As(err, &conflict) || !strings.Contains(err.Error(), "secure_field_mask_unavailable") {
+		t.Fatalf("expected fail-closed secure_field_mask_unavailable on refine pass, got %v", err)
+	}
+	if llmCalls != 1 {
+		t.Fatalf("expected refine crop NOT to be sent to vision model on mask failure, got %d calls", llmCalls)
+	}
+
+	// 4. Iframe sensitive box coordinate shift/clip, JPEG masking, and pointHitsSensitiveBox refusal.
+	iframeBox := ScreenshotRegion{X: 300, Y: 200, Width: 400, Height: 200}
+	inFramePwd, ok := shiftAndClipFrameBox(ScreenshotRegion{X: 150, Y: 80, Width: 120, Height: 40}, iframeBox)
+	if !ok || inFramePwd != (ScreenshotRegion{X: 450, Y: 280, Width: 120, Height: 40}) {
+		t.Fatalf("unexpected shifted iframe box: ok=%v box=%+v", ok, inFramePwd)
+	}
+	if _, offOK := shiftAndClipFrameBox(ScreenshotRegion{X: 10, Y: 260, Width: 100, Height: 30}, iframeBox); offOK {
+		t.Fatal("expected out-of-iframe scrolled box to be clipped out")
+	}
+
+	refineFalse := false
+	llmCalls = 0
+	modelResp = `{"found":true,"x":500,"y":500,"confidence":0.95}` // viewport (500, 300) -> inside inFramePwd [450..570, 280..320]
+	_, err = sc.performLocateWithOps(context.Background(), "iframe password", &refineFalse, groundingPageOps{
+		viewportMetrics: func(context.Context) (pageViewportMetrics, error) {
+			return pageViewportMetrics{Width: 1000, Height: 600}, nil
+		},
+		capture: func(context.Context) ([]byte, error) { return whiteShot, nil },
+		captureRegion: func(_ context.Context, r ScreenshotRegion) ([]byte, ScreenshotRegion, error) {
+			return whiteShot, r, nil
+		},
+		sensitiveBoxes: func(context.Context) ([]ScreenshotRegion, error) { return []ScreenshotRegion{inFramePwd}, nil },
+	})
+	if !errors.As(err, &conflict) || !strings.Contains(err.Error(), "secure_field_requires_manual_input") {
+		t.Fatalf("expected refusal when target lands inside iframe password field, got %v", err)
+	}
+	rawSent, decErr := base64.StdEncoding.DecodeString(lastImgB64)
+	if decErr != nil {
+		t.Fatal(decErr)
+	}
+	sentImg, decErr := jpeg.Decode(bytes.NewReader(rawSent))
+	if decErr != nil {
+		t.Fatal(decErr)
+	}
+	rIn, gIn, bIn, _ := sentImg.At(500, 300).RGBA()
+	if rIn > 4000 || gIn > 4000 || bIn > 4000 {
+		t.Fatalf("expected iframe password pixels to be masked black before vision call, got (%d,%d,%d)", rIn, gIn, bIn)
+	}
+}
+
+func TestNetworkAndDownloadPreviewRedactsBeforeTruncatingAndBlocksSensitiveFiles(t *testing.T) {
+	// 1. PEM private key spanning maxNetworkBodyBytes (4096) is redacted BEFORE slicing.
+	pemPrefix := strings.Repeat("a", maxNetworkBodyBytes-20)
+	pemSecret := "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEASecretKeyMaterial1234567890\n-----END RSA PRIVATE KEY-----"
+	preview, trunc, ok := redactAndTruncatePreview([]byte(pemPrefix+pemSecret), maxNetworkBodyBytes, maxNetworkScanBytes)
+	if !ok {
+		t.Fatal("expected valid UTF-8 preview")
+	}
+	if strings.Contains(preview, "MIIEpAIBAAKCAQEA") || strings.Contains(preview, "SecretKeyMaterial") || strings.Contains(preview, "BEGIN RSA PRIVATE KEY") {
+		t.Fatalf("truncated PEM leaked in network preview (trunc=%v): tail=%q", trunc, preview[len(preview)-min(len(preview), 120):])
+	}
+
+	// 2. Unterminated PEM block spanning maxNetworkScanBytes (16384) is redacted by tail pattern.
+	hugePEM := strings.Repeat("x", maxNetworkBodyBytes-40) + "-----BEGIN EC PRIVATE KEY-----\n" + strings.Repeat("SECRETBYTE", 2000)
+	preview2, trunc2, ok2 := redactAndTruncatePreview([]byte(hugePEM), maxNetworkBodyBytes, maxNetworkScanBytes)
+	if !ok2 || !trunc2 {
+		t.Fatalf("expected valid truncated preview, got ok=%v trunc=%v", ok2, trunc2)
+	}
+	if strings.Contains(preview2, "SECRETBYTE") || strings.Contains(preview2, "BEGIN EC PRIVATE KEY") {
+		t.Fatalf("unterminated PEM leaked across scan boundary: tail=%q", preview2[len(preview2)-min(len(preview2), 120):])
+	}
+
+	// 3. Truncated JSON secret fields (including csrf_token, session_token, set-cookie, passphrase) are redacted.
+	for _, field := range []string{"token", "access_token", "csrf_token", "session_token", "set-cookie", "passphrase"} {
+		body := `{"pad":"` + strings.Repeat("p", maxNetworkBodyBytes-35) + `","` + field + `":"super_secret_value_` + strings.Repeat("Z", 500) + `"}`
+		got, _, valid := redactAndTruncatePreview([]byte(body), maxNetworkBodyBytes, maxNetworkScanBytes)
+		if !valid {
+			t.Fatalf("field %s: expected valid UTF-8", field)
+		}
+		if strings.Contains(got, "super_secret_value") || strings.Contains(got, "ZZZZ") {
+			t.Fatalf("field %s leaked across truncation boundary: tail=%q", field, got[len(got)-min(len(got), 120):])
+		}
+	}
+	// Direct unterminated JSON token & JWT tail redaction.
+	unterm := redactBodySecrets(`{"csrf_token":"unterminated_csrf_secret_999`)
+	if strings.Contains(unterm, "unterminated_csrf_secret_999") {
+		t.Fatalf("unterminated JSON secret leaked: %q", unterm)
+	}
+	untermJWT := redactBodySecrets(`payload eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY`)
+	if strings.Contains(untermJWT, "eyJhbGciOiJIUzI1NiJ9") {
+		t.Fatalf("unterminated JWT leaked: %q", untermJWT)
+	}
+
+	// 4. readSafeDownloadPreview blocks tokens.json / auth.json / cookies.txt and redacts large safe files.
+	root := t.TempDir()
+	guid := "12345678-1234-1234-1234-1234567890ab"
+	bigSafe := strings.Repeat("row,ok\n", 2330) + `{"passphrase":"my_top_secret_passphrase_` + strings.Repeat("Q", 200) + `"}` + "\n" + strings.Repeat("tail,ok\n", 30)
+	if err := os.WriteFile(filepath.Join(root, guid), []byte(bigSafe), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, blocked := range []string{"tokens.json", "auth.json", "cookies.txt", "oauth_token.txt", "session_cookie.json"} {
+		if prev, _, err := readSafeDownloadPreview(root, guid, blocked); err != nil || prev != "" {
+			t.Fatalf("expected sensitive download %q to be blocked, got prev=%q err=%v", blocked, prev, err)
+		}
+	}
+	safePrev, safeTrunc, err := readSafeDownloadPreview(root, guid, "export.csv")
+	if err != nil || safePrev == "" || !safeTrunc {
+		t.Fatalf("expected redacted truncated export.csv preview, got len=%d trunc=%v err=%v", len(safePrev), safeTrunc, err)
+	}
+	if strings.Contains(safePrev, "my_top_secret_passphrase") || strings.Contains(safePrev, "QQQQ") {
+		t.Fatalf("download preview leaked passphrase across truncation boundary")
+	}
+}
+
+func TestExtensionRegionCropErrorsSnapshotDiffAndFailedBatchMetrics(t *testing.T) {
+	s := New()
+	defer s.Close()
+	s.SetAgentToken("secret")
+	s.SetBridgeURL("ws://127.0.0.1:5420")
+	dir := t.TempDir()
+
+	pair := request(t, s, dir, "ext_parity", "action", `{"action":"pair"}`, false)
+	if pair.Code != 200 {
+		t.Fatalf("pair: %d", pair.Code)
+	}
+	var p struct{ Code string }
+	_ = json.Unmarshal(pair.Body.Bytes(), &p)
+	decoded, _ := base64.RawURLEncoding.DecodeString(p.Code)
+	token := strings.Split(string(decoded), "#")[1]
+
+	srv := httptest.NewServer(http.HandlerFunc(s.ServeExtension))
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"Origin": {"chrome-extension://" + strings.Repeat("d", 32)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.WriteJSON(map[string]any{"token": token, "features": []string{"navigation"}})
+	var hello map[string]any
+	if err := conn.ReadJSON(&hello); err != nil || hello["connected"] != true {
+		t.Fatalf("hello: %v %+v", err, hello)
+	}
+
+	shotImg := base64.StdEncoding.EncodeToString(makeSolidJPEG(1600, 900, color.RGBA{90, 140, 210, 255}))
+	var wsMu sync.Mutex
+	writeWS := func(v any) error {
+		wsMu.Lock()
+		defer wsMu.Unlock()
+		return conn.WriteJSON(v)
+	}
+	snapCount := 0
+	var badShotMu sync.Mutex
+	badShot := false
+	go func() {
+		for {
+			var cmd map[string]any
+			if err := conn.ReadJSON(&cmd); err != nil {
+				return
+			}
+			res := map[string]any{
+				"url": "https://example.com", "title": "Ext", "tabID": "7",
+				"tabs": []map[string]any{{"id": "7", "title": "Ext", "url": "https://example.com"}},
+			}
+			switch cmd["action"] {
+			case "screenshot":
+				badShotMu.Lock()
+				isBad := badShot
+				badShotMu.Unlock()
+				if isBad {
+					res["image"] = "not-a-valid-jpeg!!!"
+				} else {
+					res["image"] = shotImg
+					res["width"] = 1600
+					res["height"] = 900
+				}
+			case "snapshot":
+				snapCount++
+				label := "Save"
+				if snapCount == 2 {
+					label = "Saved"
+				}
+				res["snapshot"] = map[string]any{
+					"controls": []map[string]any{{"ref": "@e1", "selector": "#save", "tag": "button", "text": label}},
+				}
+			case "click":
+				if cmd["selector"] == "#fail-step" {
+					_ = writeWS(map[string]any{"error": "Target #fail-step is disabled"})
+					continue
+				}
+			}
+			_ = writeWS(map[string]any{"result": res})
+		}
+	}()
+
+	// 1. screenshot(region=...) uses result["width"]/result["height"] (1600x900) and fails 409 when out of viewport.
+	wOK := request(t, s, dir, "ext_parity", "action", `{"action":"screenshot","region":{"x":1400,"y":700,"width":150,"height":100}}`, true)
+	if wOK.Code != 200 {
+		t.Fatalf("expected 200 crop within 1600x900 viewport, got %d: %s", wOK.Code, wOK.Body.String())
+	}
+	wOut := request(t, s, dir, "ext_parity", "action", `{"action":"screenshot","region":{"x":1700,"y":100,"width":100,"height":100}}`, true)
+	if wOut.Code != 409 {
+		t.Fatalf("expected 409 for out-of-viewport crop on Chrome Link, got %d: %s", wOut.Code, wOut.Body.String())
+	}
+	badShotMu.Lock()
+	badShot = true
+	badShotMu.Unlock()
+	wBad := request(t, s, dir, "ext_parity", "action", `{"action":"screenshot","region":{"x":10,"y":10,"width":100,"height":100}}`, true)
+	if wBad.Code != 502 {
+		t.Fatalf("expected 502 on corrupt screenshot crop, got %d: %s", wBad.Code, wBad.Body.String())
+	}
+
+	// 2. action="snapshot" records & diffs snapshots; detachedTab heartbeat clears stale tab diff state.
+	wSnap1 := request(t, s, dir, "ext_parity", "action", `{"action":"snapshot"}`, true)
+	if wSnap1.Code != 200 {
+		t.Fatalf("snap1: %d", wSnap1.Code)
+	}
+	var r1 map[string]any
+	_ = json.Unmarshal(wSnap1.Body.Bytes(), &r1)
+	if r1["snapshotDiff"] != nil {
+		t.Fatalf("expected no snapshotDiff on first snapshot, got %+v", r1["snapshotDiff"])
+	}
+	wSnap2 := request(t, s, dir, "ext_parity", "action", `{"action":"snapshot"}`, true)
+	var r2 map[string]any
+	_ = json.Unmarshal(wSnap2.Body.Bytes(), &r2)
+	if diff, _ := r2["snapshotDiff"].(map[string]any); diff == nil || diff["changed"] != true {
+		t.Fatalf("expected snapshotDiff.changed=true on second Chrome Link snapshot, got %+v", r2["snapshotDiff"])
+	}
+	_ = writeWS(map[string]any{"heartbeat": true, "detachedTab": "7"})
+	time.Sleep(30 * time.Millisecond)
+	wSnap3 := request(t, s, dir, "ext_parity", "action", `{"action":"snapshot"}`, true)
+	var r3 map[string]any
+	_ = json.Unmarshal(wSnap3.Body.Bytes(), &r3)
+	if r3["snapshotDiff"] != nil {
+		t.Fatalf("expected detachedTab to clear lastSnapshots[7], got diff=%+v", r3["snapshotDiff"])
+	}
+
+	// 3. Partial batch failure (HTTP 200, batch.ok=false) is counted as FAILED in metrics.
+	s.MetricsSnapshot()
+	s.metrics.snapshot(true)
+	wBatch := request(t, s, dir, "ext_parity", "action", `{"action":"batch","steps":[
+		{"action":"click","selector":"#ok"},
+		{"action":"click","selector":"#fail-step"}
+	]}`, true)
+	if wBatch.Code != 200 {
+		t.Fatalf("expected HTTP 200 partial batch, got %d: %s", wBatch.Code, wBatch.Body.String())
+	}
+	ms := s.MetricsSnapshot()
+	if int(ms["totalFailed"].(int64)) != 1 {
+		t.Fatalf("expected failed multi-step batch to count as totalFailed=1, got %+v", ms)
+	}
+	errClasses := ms["byErrorClass"].(map[string]int64)
+	if errClasses["disabled"] != 1 {
+		t.Fatalf("expected batch failure classified as disabled=1, got %+v", errClasses)
+	}
+	modes := ms["byMode"].(map[string]int64)
+	if modes["chrome"] != 1 {
+		t.Fatalf("expected chrome mode recorded in metrics, got %+v", modes)
+	}
+}
+
+func TestChromeGroundingMasksIframeClosedShadowAndPostSnapshotHandoff(t *testing.T) {
+	if os.Getenv("HOXI_BROWSER_TEST") != "1" {
+		t.Skip("set HOXI_BROWSER_TEST=1 for Chrome integration")
+	}
+	t.Setenv("HOXI_BROWSER_HEADLESS", "1")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!doctype html><html><body style="margin:0;padding:0;background:#fff">
+			<iframe id="auth-frame" style="position:fixed;left:40px;top:40px;width:260px;height:100px;border:0"
+				srcdoc='<!doctype html><html><body style="margin:0;padding:0;background:#fff"><input id="ifpwd" type="password" value="secret" style="position:fixed;left:20px;top:20px;width:160px;height:40px;background:#fff;border:0"/></body></html>'></iframe>
+			<div id="closed-host" style="position:fixed;left:40px;top:200px;width:260px;height:80px"></div>
+			<button id="show-login" style="position:fixed;left:400px;top:40px;width:120px;height:40px"
+				onclick="document.getElementById('wall').textContent='请先登录后继续'">Open</button>
+			<div id="wall" style="position:fixed;left:400px;top:100px"></div>
+			<script>
+				const sh = document.getElementById('closed-host').attachShadow({ mode: 'closed' });
+				sh.innerHTML = '<input id="cspwd" type="password" value="secret2" style="width:160px;height:40px;background:#fff;border:0"/>';
+			</script>
+		</body></html>`))
+	}))
+	defer srv.Close()
+
+	s := New()
+	defer s.Close()
+	s.SetAgentToken("secret")
+	var capturedB64 string
+	targetResp := `{"found":true,"x":109,"y":100,"confidence":0.95}` // ~(140, 80) inside iframe password [60..220, 60..100]
+	s.SetLLMClient(&stubBrowserLLM{
+		readyTarget: llm.Target{ProviderID: "openai", ModelID: "gpt-4o", BaseURL: "https://api.example", HasEndpoint: true},
+		completeFn: func(_ context.Context, _ llm.Target, req llm.Request) (string, error) {
+			if len(req.Images) > 0 {
+				capturedB64 = req.Images[0].Base64
+			}
+			return targetResp, nil
+		},
+	})
+	s.SetGroundingConfigOverride(&GroundingConfig{Enabled: true, ProviderID: "openai", ModelID: "gpt-4o", Refine: false})
+	dir := t.TempDir()
+
+	if w := request(t, s, dir, "ses_g_chrome", "action", `{"action":"navigate","url":`+jsonQuote(srv.URL)+`}`, true); w.Code != 200 {
+		t.Fatalf("navigate failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// 1. Visual locate inside iframe password box is refused AND iframe + closed Shadow password pixels are masked black.
+	wLoc := request(t, s, dir, "ses_g_chrome", "action", `{"action":"locate","target":"password input"}`, true)
+	if wLoc.Code != 409 || !strings.Contains(wLoc.Body.String(), "secure_field_requires_manual_input") {
+		t.Fatalf("expected 409 secure_field_requires_manual_input for iframe password, got %d: %s", wLoc.Code, wLoc.Body.String())
+	}
+	raw, err := base64.StdEncoding.DecodeString(capturedB64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := jpeg.Decode(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pt := range [][2]int{{140, 80}, {120, 220}} {
+		r, g, b, _ := img.At(pt[0], pt[1]).RGBA()
+		if r > 4000 || g > 4000 || b > 4000 {
+			t.Fatalf("expected sensitive pixel at (%d,%d) to be masked black, got (%d,%d,%d)", pt[0], pt[1], r, g, b)
+		}
+	}
+
+	// 2. Closed Shadow DOM password coordinate is also refused.
+	targetResp = `{"found":true,"x":94,"y":275,"confidence":0.95}` // ~(120, 220) inside closed shadow password
+	wLoc2 := request(t, s, dir, "ses_g_chrome", "action", `{"action":"locate","target":"closed password"}`, true)
+	if wLoc2.Code != 409 || !strings.Contains(wLoc2.Body.String(), "secure_field_requires_manual_input") {
+		t.Fatalf("expected 409 secure_field_requires_manual_input for closed shadow password, got %d: %s", wLoc2.Code, wLoc2.Body.String())
+	}
+
+	// 3. Post-action includeSnapshot revealing login text triggers DetectHandoffSignal.
+	wClick := request(t, s, dir, "ses_g_chrome", "action", `{"action":"click","selector":"#show-login","includeSnapshot":true}`, true)
+	if wClick.Code != 200 {
+		t.Fatalf("click failed: %d %s", wClick.Code, wClick.Body.String())
+	}
+	var clickOut map[string]any
+	_ = json.Unmarshal(wClick.Body.Bytes(), &clickOut)
+	if clickOut["handoffRequired"] == nil || clickOut["manual"] != true {
+		t.Fatalf("expected post-action snapshot handoff detection, got %+v", clickOut)
+	}
+}
+
+func jsonQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }

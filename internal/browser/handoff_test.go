@@ -1,6 +1,8 @@
 package browser
 
 import (
+	"context"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -97,5 +99,92 @@ func TestBrowserHandoffTriggerAndResumeLifecycle(t *testing.T) {
 	}
 	if len(events) != 2 || events[0].Status != HandoffStatusWaitingHuman || events[1].Status != HandoffStatusResumed {
 		t.Fatalf("expected waiting_human -> resumed listener transitions, got %+v", events)
+	}
+}
+
+func TestCurrentURLDoesNotFallBackToArbitraryTabs(t *testing.T) {
+	svc := New()
+	defer svc.Close()
+	dir := t.TempDir()
+	key := canonicalKey(t, dir, "ses_cur_url")
+	sc, err := svc.acquire(context.Background(), key, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc.browser = context.Background()
+	sc.tabID = "tab_active"
+	sc.navigations = map[string]*navigationTracker{
+		"tab_other": {state: Navigation{Status: "ready", URL: "https://other.example/secret"}},
+	}
+	sc.activity.mu.Lock()
+	sc.activity.view = Activity{SessionID: "ses_cur_url", Host: "stale.example"}
+	sc.activity.mu.Unlock()
+	<-sc.gate
+
+	if got := svc.CurrentURL("ses_cur_url", dir); got != "" {
+		t.Fatalf("expected empty URL when active tab has no navigation entry, got %q", got)
+	}
+	withGate(sc, func(sc *scope) {
+		sc.navigations["tab_active"] = &navigationTracker{state: Navigation{Status: "ready", URL: "https://active.example/page"}}
+	})
+	if got := svc.CurrentURL("ses_cur_url", dir); got != "https://active.example/page" {
+		t.Fatalf("expected active tab URL, got %q", got)
+	}
+	// Clear synthetic non-Chrome browser ctx before svc.Close().
+	withGate(sc, func(sc *scope) { sc.browser = nil })
+}
+
+func TestForgetSessionCloseAndTerminalEvictionForHandoffs(t *testing.T) {
+	svc := New()
+	dir := t.TempDir()
+
+	// 1. ForgetSession cancels waiting handoff and prunes all entries for that session.
+	recA, chA := svc.TriggerHandoff(HandoffRequest{SessionID: "ses_del", Directory: dir, Reason: HandoffReasonNeedsLogin})
+	recKeep, chKeep := svc.TriggerHandoff(HandoffRequest{SessionID: "ses_keep", Directory: dir, Reason: HandoffReasonNeedsHumanVerify})
+	svc.ForgetSession("ses_del")
+	select {
+	case got := <-chA:
+		if got.Status != HandoffStatusCancelled || got.ID != recA.ID {
+			t.Fatalf("expected cancelled handoff on ForgetSession, got %+v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for ForgetSession to cancel handoff")
+	}
+	if list := svc.ListHandoffs("ses_del", false); len(list) != 0 {
+		t.Fatalf("expected forgotten session handoffs to be pruned, got %+v", list)
+	}
+	if _, ok := svc.GetHandoff(recKeep.ID); !ok {
+		t.Fatal("ForgetSession pruned another session's handoff")
+	}
+
+	// 2. Terminal handoffs are capped and oldest evicted while active waiting handoffs remain.
+	for i := 0; i < maxHandoffEntries+20; i++ {
+		r, _ := svc.TriggerHandoff(HandoffRequest{
+			HandoffID: fmt.Sprintf("bhf_term_%03d", i),
+			SessionID: "ses_keep",
+			Directory: dir,
+			Reason:    HandoffReasonNeedsLogin,
+		})
+		if _, err := svc.ResumeHandoff(r.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all := svc.ListHandoffs("", false)
+	if len(all) > maxHandoffEntries {
+		t.Fatalf("expected handoff entries capped at <= %d, got %d", maxHandoffEntries, len(all))
+	}
+	if _, ok := svc.GetHandoff(recKeep.ID); !ok {
+		t.Fatal("expected active waiting_human handoff not to be evicted")
+	}
+
+	// 3. Service.Close cancels all waiting handoffs.
+	svc.Close()
+	select {
+	case got := <-chKeep:
+		if got.Status != HandoffStatusCancelled {
+			t.Fatalf("expected Service.Close to cancel waiting handoff, got %+v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for Service.Close to cancel waiting handoff")
 	}
 }

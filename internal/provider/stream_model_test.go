@@ -114,6 +114,9 @@ func TestPolicyErrorSurvivesGatewayWrapping(t *testing.T) {
 	for _, body := range []string{
 		`{"error":{"code":"cyber_policy","message":"blocked"}}`,
 		`{"code":"cyber_policy","message":"blocked"}`,
+		`{"error":{"code":"content_policy_violation","message":"upstream rejected"}}`,
+		`{"error":{"type":"content_filter","message":"upstream rejected"}}`,
+		`{"type":"content_policy_violation","message":"upstream rejected"}`,
 		`{"error":{"message":"ChatGPT Codex 返回错误 (cyber_policy): blocked"}}`,
 		`{"message":"This content was flagged for possible cybersecurity risk."}`,
 	} {
@@ -125,6 +128,10 @@ func TestPolicyErrorSurvivesGatewayWrapping(t *testing.T) {
 		if isTransientLLMError(err, 502) || llm.IsTransientTurnError(msg) || classifyCandidateFailure(502, err, nil) != breakerClassBadReq {
 			t.Errorf("must not retry or penalize candidate for %s", msg)
 		}
+	}
+	nonPolicy := extractAPIErrorMessage(502, []byte(`{"error":{"code":"server_error","type":"server_error","message":"Bad Gateway"}}`))
+	if fault := llm.ClassifyError(&llm.StreamHTTPError{StatusCode: 502, Message: nonPolicy}, time.Now()); fault.Kind != llm.FaultKindServer {
+		t.Fatalf("non-policy code misclassified as %+v (%s)", fault, nonPolicy)
 	}
 	if !isTransientLLMError(errors.New("Bad Gateway"), 502) {
 		t.Fatal("ordinary gateway errors must still retry")

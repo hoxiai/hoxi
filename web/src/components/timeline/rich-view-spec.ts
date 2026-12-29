@@ -3,6 +3,7 @@
 // multi-image gallery detector, and export fallbacks for hoxi.ui/v1 rich views.
 import type { ToolPart } from "../../services/sse-types";
 import {
+  getFullToolOutput,
   resolveRegisteredToolRichView,
   type ContextEnvelope,
   type ContextItem,
@@ -428,7 +429,7 @@ export function resolveToolRichView(part: ToolPart): StructuredRichViewSpec | nu
     return resolvedToolRichViewCache.get(part.state) ?? null;
   }
   const explicit = extractExplicitToolUiView(
-    part.state.output || "",
+    getFullToolOutput(part.id) ?? part.state.output ?? "",
     part.state.metadata as Record<string, unknown> | undefined
   );
   const resolved = explicit ?? resolveRegisteredToolRichView(part);

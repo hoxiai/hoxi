@@ -218,32 +218,48 @@ func (g *Service) handleTestProviderModel(w http.ResponseWriter, r *http.Request
 	})
 }
 
+func isPolicyErrorCode(code string) bool {
+	code = strings.TrimSpace(code)
+	return code != "" && llm.ClassifyFault("", code, 0, time.Time{}).Kind == llm.FaultKindPolicy
+}
+
 func extractAPIErrorMessage(statusCode int, raw []byte) string {
 	prefix := "HTTP " + strconv.Itoa(statusCode)
 	var parsed struct {
 		Code   any    `json:"code"`
+		Type   string `json:"type"`
 		Error  any    `json:"error"`
 		Msg    string `json:"message"`
 		Detail any    `json:"detail"`
 	}
+	policyCode := ""
+	capturePolicyCode := func(rawCode any) {
+		if policyCode != "" {
+			return
+		}
+		if code, ok := rawCode.(string); ok && isPolicyErrorCode(code) {
+			policyCode = strings.TrimSpace(code)
+		}
+	}
 	// A gateway may put the rejection code outside an otherwise opaque message.
 	format := func(message string) string {
-		code, _ := parsed.Code.(string)
-		if strings.EqualFold(code, "cyber_policy") && !strings.Contains(strings.ToLower(message), "cyber_policy") {
-			message = "cyber_policy: " + message
+		msg := strings.TrimSpace(message)
+		if policyCode != "" && !strings.Contains(strings.ToLower(msg), strings.ToLower(policyCode)) {
+			msg = policyCode + ": " + msg
 		}
-		return prefix + ": " + llm.NormalizePolicyMessage(strings.TrimSpace(message))
+		return prefix + ": " + llm.NormalizePolicyMessage(msg)
 	}
 	if json.Unmarshal(raw, &parsed) == nil {
+		capturePolicyCode(parsed.Code)
+		capturePolicyCode(parsed.Type)
 		switch v := parsed.Error.(type) {
 		case string:
 			if strings.TrimSpace(v) != "" {
 				return format(v)
 			}
 		case map[string]any:
-			if code, ok := v["code"].(string); ok && strings.EqualFold(code, "cyber_policy") {
-				parsed.Code = code
-			}
+			capturePolicyCode(v["code"])
+			capturePolicyCode(v["type"])
 			if m, ok := v["message"].(string); ok && strings.TrimSpace(m) != "" {
 				return format(m)
 			}

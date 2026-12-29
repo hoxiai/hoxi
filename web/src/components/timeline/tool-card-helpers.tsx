@@ -2,6 +2,7 @@
 import { createMemo, For, type JSX, Show } from "solid-js";
 import type { MessagePart, SnapshotFileDiff, ToolState } from "../../services/sse-types";
 import { getFullToolOutput, resultFilePath, sessionDirectory, setWorkspace, stripRootPrefix, workspace } from "../../store/workspace";
+import { inlineToolMediaRevision } from "../../store/tool-memory";
 import { openTimelineFile, prefersFilePreview } from "../inspector/file-navigation";
 import ResultFileRow from "./ResultFileRow";
 import { findQuestionReply, questionSummaryText } from "../../store/question-answers";
@@ -357,6 +358,7 @@ export function extractDescription(part: ToolPart): string {
 }
 
 export function resolveToolMediaAttachments(state: ToolState): Array<{ url: string; mime: string; filename?: string }> {
+  inlineToolMediaRevision();
   const out: Array<{ url: string; mime: string; filename?: string }> = [];
   const seen = new Set<string>();
   const pushItem = (raw: unknown) => {
@@ -543,11 +545,12 @@ export function ToolCardExpandedBody(props: {
   const status = () => props.part.state.status;
   const isFileRead = () => Boolean(props.isRead && props.targetFile);
   const displayInput = createMemo(() => sanitizeDisplayToolInput(props.part.state.input));
-  const mediaAttachments = createMemo(() =>
-    props.part.state.status === "completed" || props.part.state.status === "error"
+  const mediaAttachments = createMemo(() => {
+    inlineToolMediaRevision();
+    return props.part.state.status === "completed" || props.part.state.status === "error"
       ? resolveToolMediaAttachments(props.part.state)
-      : []
-  );
+      : [];
+  });
   const diffs = createMemo(() => {
     if (props.fileDiffs && props.fileDiffs.length > 0) return props.fileDiffs;
     return props.fileDiff ? [props.fileDiff] : [];
@@ -739,6 +742,8 @@ export function ToolCardExpandedBody(props: {
               <div class="text-[11px] font-medium text-[var(--text-muted)] mb-1">{t("toolCard.output")}</div>
               <ToolOutputView
                 richView={resolveToolRichView(props.part)}
+                partID={props.part.id}
+                metadata={props.part.state.metadata as Record<string, unknown> | undefined}
                 text={processCarriageReturns(truncateToolOutput(
                   getFullToolOutput(props.part.id) ?? (props.part.state as Extract<ToolState, { status: "completed" }>).output
                 ))}

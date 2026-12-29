@@ -60,6 +60,7 @@ type workflowTracker struct {
 	dialogs      map[string]PageDialog
 	downloads    []Download
 	root         string
+	observeOnly  bool
 	tabs         map[string]context.Context
 	frames       map[string]string
 	knownTargets map[string]struct{}
@@ -150,6 +151,15 @@ func safeFilename(raw string) string {
 	return name
 }
 
+func (p *workflowTracker) isObserveOnly() bool {
+	if p == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.observeOnly
+}
+
 // Returns the GUID to cancel, if a download exceeds the bounded private cache.
 func (p *workflowTracker) receiveDownload(raw any) string {
 	p.mu.Lock()
@@ -160,8 +170,12 @@ func (p *workflowTracker) receiveDownload(raw any) string {
 			return ""
 		}
 		if len(p.downloads) >= 32 {
-			p.error = "download_limit"
-			return event.GUID
+			if p.observeOnly {
+				p.downloads = p.downloads[1:]
+			} else {
+				p.error = "download_limit"
+				return event.GUID
+			}
 		}
 		p.downloads = append(p.downloads, Download{ID: event.GUID, Filename: safeFilename(event.SuggestedFilename), Status: "inProgress"})
 	case *cdpbrowser.EventDownloadProgress:
@@ -174,18 +188,47 @@ func (p *workflowTracker) receiveDownload(raw any) string {
 				return ""
 			}
 			d.Total, d.Received = int64(event.TotalBytes), int64(event.ReceivedBytes)
-			var total int64
-			for _, row := range p.downloads {
-				total += row.Received
-			}
-			if d.Total > maxDownloadBytes || d.Received > maxDownloadBytes || total > maxTransferBytes {
-				d.Status, d.Error = "canceled", "download_limit"
-				return d.ID
+			if !p.observeOnly {
+				var total int64
+				for _, row := range p.downloads {
+					total += row.Received
+				}
+				if d.Total > maxDownloadBytes || d.Received > maxDownloadBytes || total > maxTransferBytes {
+					d.Status, d.Error = "canceled", "download_limit"
+					return d.ID
+				}
 			}
 			d.Status = string(event.State)
 		}
 	}
 	return ""
+}
+
+// observeWindowDownloads enables read-only CDP download event tracking in
+// Desktop Window mode without overriding Chrome's native user download path.
+func (sc *scope) observeWindowDownloads(browserCtx context.Context) {
+	if sc == nil || sc.workflows == nil || browserCtx == nil {
+		return
+	}
+	sc.workflows.mu.Lock()
+	sc.workflows.root = ""
+	sc.workflows.observeOnly = true
+	sc.workflows.mu.Unlock()
+	bcID := sc.browserContextID
+	chromedp.ListenBrowser(browserCtx, func(event any) {
+		sc.workflows.receiveDownload(event)
+	})
+	_ = chromedp.Run(browserCtx, chromedp.ActionFunc(func(ctx context.Context) error {
+		c := chromedp.FromContext(browserCtx)
+		if c == nil || c.Browser == nil {
+			return nil
+		}
+		req := cdpbrowser.SetDownloadBehavior(cdpbrowser.SetDownloadBehaviorBehaviorDefault).WithEventsEnabled(true)
+		if bcID != "" {
+			req = req.WithBrowserContextID(bcID)
+		}
+		return req.Do(cdp.WithExecutor(ctx, c.Browser))
+	}))
 }
 
 func (sc *scope) setupWorkflows(ctx context.Context) error {
@@ -196,6 +239,7 @@ func (sc *scope) setupWorkflows(ctx context.Context) error {
 	sc.transferLedgerID = ledgerID
 	sc.workflows.mu.Lock()
 	sc.workflows.root = root
+	sc.workflows.observeOnly = false
 	sc.workflows.mu.Unlock()
 	pooled := sc.pooled
 	browserCtx := sc.browser

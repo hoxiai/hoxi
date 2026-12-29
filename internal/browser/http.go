@@ -321,6 +321,16 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		sc.lastUsed = s.now()
 		<-sc.gate
 	}()
+	updateMetricMode := func() {
+		if sc.extension != nil {
+			metricMode = "chrome"
+		} else if m := sc.mode(); m != "" {
+			metricMode = m
+		} else {
+			metricMode = DefaultModeHeadless
+		}
+	}
+	updateMetricMode()
 	if ctx.Err() != nil {
 		fail(w, 409, ctx.Err())
 		return
@@ -376,6 +386,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if sc.extension != nil {
 			sc.clearActivity("")
+			sc.clearLastSnapshots()
 			sc.extension.close()
 			sc.extension = nil
 		}
@@ -430,6 +441,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err != nil {
+			updateMetricMode()
 			if errors.Is(err, errKeychainLocked) || errors.Is(err, errKeychainUnavailable) {
 				// No browser was launched. Preserve the selected mode and any
 				// manual lock so an explicit retry cannot change ownership.
@@ -440,6 +452,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 502, err)
 			return
 		}
+		updateMetricMode()
 		coldStarted = wasStopped
 		if wasStopped && sc.window && !agent {
 			_ = sc.focusWindow(ctx)
@@ -540,10 +553,12 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 						startErr = sc.start(ctx)
 					}
 					if startErr != nil {
+						updateMetricMode()
 						fail(w, 502, startErr)
 						return
 					}
 				}
+				updateMetricMode()
 				stop()
 				opcancel()
 				opctx, opcancel = context.WithCancel(sc.browser)
@@ -585,6 +600,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		updateMetricMode()
 		extra, err = runWithTransientNavRetry(
 			opctx,
 			action.Action,
@@ -702,7 +718,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if agent && path == "action" && action.Action != "close" && action.Action != "control" && action.Action != "mode" {
-		if sig, needed := DetectHandoffSignal(state.URL, state.Title, extractSnapshotTextForHandoff(extra)); needed {
+		applyHandoff := func(sig HandoffSignal) {
 			sc.activity.mu.Lock()
 			sc.activity.view.Waiting = true
 			sc.commitManualLocked(true)
@@ -710,7 +726,15 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			result["manual"] = true
 			result["handoffRequired"] = sig
 		}
+		if sig, needed := DetectHandoffSignal(state.URL, state.Title, extractSnapshotTextForHandoff(extra)); needed {
+			applyHandoff(sig)
+		}
 		sc.attachPostActionSnapshot(opctx, state, action, result)
+		if result["handoffRequired"] == nil {
+			if sig, needed := DetectHandoffSignal(state.URL, state.Title, extractSnapshotTextForHandoff(result)); needed {
+				applyHandoff(sig)
+			}
+		}
 	}
 	writeJSON(w, 200, result)
 }

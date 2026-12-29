@@ -492,6 +492,10 @@ func (sc *scope) performNavigate(ctx context.Context, a Action) error {
 	waitUntil := strings.ToLower(strings.TrimSpace(a.WaitUntil))
 	// Navigation timeout helper shared by navigate, reload, back, and forward.
 	navBudget := resolveNavTimeout(ctx, a.TimeoutMs, agentNavMaxWait)
+	var prevURL string
+	if before, bErr := sc.state(ctx); bErr == nil {
+		prevURL = strings.TrimSpace(before.URL)
+	}
 	if waitUntil == "domcontentloaded" {
 		if err := sc.withTab(ctx); err != nil {
 			return err
@@ -523,16 +527,12 @@ func (sc *scope) performNavigate(ctx context.Context, a Action) error {
 			return nil
 		}
 		domBudget := resolveNavTimeout(ctx, a.TimeoutMs, 10*time.Second)
-		return sc.waitDOMContentLoaded(ctx, n, prevGen, domBudget)
+		return sc.waitDOMContentLoaded(ctx, n, prevGen, prevURL, domBudget)
 	}
 
 	// Bounded navigation wait so heavy SPAs or login redirects (ERR_ABORTED /
 	// stalled window.onload) return committed live state instead of failing 502,
 	// while still failing when the browser never left the previous URL or hit an error page.
-	var prevURL string
-	if before, bErr := sc.state(ctx); bErr == nil {
-		prevURL = strings.TrimSpace(before.URL)
-	}
 	navCtx, navCancel := context.WithTimeout(ctx, navBudget)
 	err := sc.withTab(navCtx, chromedp.Navigate(a.URL))
 	navCancel()

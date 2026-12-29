@@ -103,6 +103,58 @@ func TestWorkflowBoundariesAndDownloadBudgets(t *testing.T) {
 	}
 }
 
+func TestDesktopWindowDownloadObservationAndPreviewStatus(t *testing.T) {
+	sc := &scope{
+		window: true,
+		tabID:  "tab_win",
+		workflows: &workflowTracker{
+			uploads:     make(map[string]UploadRequest),
+			dialogs:     make(map[string]PageDialog),
+			tabs:        make(map[string]context.Context),
+			observeOnly: true,
+		},
+	}
+	guid := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	if cancelID := sc.workflows.receiveDownload(&cdpbrowser.EventDownloadWillBegin{
+		GUID:              guid,
+		SuggestedFilename: "report.csv",
+	}); cancelID != "" {
+		t.Fatalf("observeOnly mode must never cancel downloads, got %q", cancelID)
+	}
+	if cancelID := sc.workflows.receiveDownload(&cdpbrowser.EventDownloadProgress{
+		GUID:          guid,
+		TotalBytes:    maxDownloadBytes + 4096,
+		ReceivedBytes: maxDownloadBytes + 4096,
+		State:         cdpbrowser.DownloadProgressStateCompleted,
+	}); cancelID != "" {
+		t.Fatalf("observeOnly mode must not cancel large user downloads, got %q", cancelID)
+	}
+	res, err := sc.performDownloads(context.Background(), Action{Action: "downloads", Text: "report", IncludeBody: true})
+	if err != nil {
+		t.Fatalf("performDownloads: %v", err)
+	}
+	rows, _ := res["downloads"].([]map[string]any)
+	if len(rows) != 1 || rows[0]["filename"] != "report.csv" || rows[0]["status"] != "completed" {
+		t.Fatalf("unexpected desktop window downloads result: %+v", res)
+	}
+	if msg, _ := rows[0]["previewUnavailable"].(string); msg == "" {
+		t.Fatalf("expected previewUnavailable notice in Desktop Window mode with includeBody=true, got %+v", rows[0])
+	}
+	// Ring-buffer bound in observeOnly mode drops oldest instead of rejecting new downloads.
+	for i := 0; i < 40; i++ {
+		id := "11111111-1111-1111-1111-0000000000" + string([]byte{'0' + byte(i/10), '0' + byte(i%10)})
+		if cancelID := sc.workflows.receiveDownload(&cdpbrowser.EventDownloadWillBegin{
+			GUID:              id,
+			SuggestedFilename: "item.txt",
+		}); cancelID != "" {
+			t.Fatalf("observeOnly must not reject beyond 32 items, got cancelID=%q", cancelID)
+		}
+	}
+	if got := len(sc.workflows.snapshot("tab_win").Downloads); got != 32 {
+		t.Fatalf("expected bounded 32 observed downloads, got %d", got)
+	}
+}
+
 func TestBrowserDiagnosticsRedactionAndBounds(t *testing.T) {
 	d := &diagnosticTracker{requests: make(map[network.RequestID]string)}
 	d.receive(&network.EventRequestWillBeSent{RequestID: "one", Request: &network.Request{URL: "https://user:password@example.com/api?token=secret#private"}})

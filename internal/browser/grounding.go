@@ -18,7 +18,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/chromedp/cdproto/dom"
 	"github.com/chromedp/cdproto/page"
+	cdpruntime "github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
@@ -275,10 +277,123 @@ const collectSensitiveFieldBoxesJS = `(()=>{
  return boxes;
 })()`
 
-func (sc *scope) sensitiveFieldBoxes(ctx context.Context) []ScreenshotRegion {
+const maxSensitiveFrames = 24
+
+func shiftAndClipFrameBox(b ScreenshotRegion, frameBox ScreenshotRegion) (ScreenshotRegion, bool) {
+	if b.Width < 1 || b.Height < 1 {
+		return ScreenshotRegion{}, false
+	}
+	shifted := ScreenshotRegion{
+		X:      frameBox.X + b.X,
+		Y:      frameBox.Y + b.Y,
+		Width:  b.Width,
+		Height: b.Height,
+	}
+	if frameBox.Width <= 0 || frameBox.Height <= 0 {
+		return shifted, true
+	}
+	x0 := math.Max(frameBox.X, shifted.X)
+	y0 := math.Max(frameBox.Y, shifted.Y)
+	x1 := math.Min(frameBox.X+frameBox.Width, shifted.X+shifted.Width)
+	y1 := math.Min(frameBox.Y+frameBox.Height, shifted.Y+shifted.Height)
+	if x1-x0 < 1 || y1-y0 < 1 {
+		return ScreenshotRegion{}, false
+	}
+	return ScreenshotRegion{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}, true
+}
+
+func collectChildFrameSensitiveBoxes(ctx context.Context) ([]ScreenshotRegion, error) {
+	tree, err := page.GetFrameTree().Do(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if tree == nil || len(tree.ChildFrames) == 0 {
+		return nil, nil
+	}
 	var boxes []ScreenshotRegion
-	_ = sc.withTab(ctx, chromedp.Evaluate(collectSensitiveFieldBoxesJS, &boxes))
-	return boxes
+	inspected := 0
+	var walk func(nodes []*page.FrameTree, parentBox ScreenshotRegion)
+	walk = func(nodes []*page.FrameTree, parentBox ScreenshotRegion) {
+		for _, node := range nodes {
+			if node == nil || node.Frame == nil {
+				continue
+			}
+			owner, _, oErr := dom.GetFrameOwner(node.Frame.ID).Do(ctx)
+			if oErr != nil || owner == 0 {
+				continue
+			}
+			relBox, visible, _ := frameOwnerViewportBox(ctx, owner)
+			if !visible {
+				continue
+			}
+			absBox, keep := shiftAndClipFrameBox(relBox, parentBox)
+			if !keep {
+				continue
+			}
+			if inspected >= maxSensitiveFrames {
+				boxes = append(boxes, absBox)
+				continue
+			}
+			inspected++
+			worldID, wErr := page.CreateIsolatedWorld(node.Frame.ID).WithWorldName(hoxiRefWorldName).Do(ctx)
+			if wErr != nil || worldID == 0 {
+				// Fail closed for uninspectable visible child frames (e.g., cross-origin OOPIFs).
+				boxes = append(boxes, absBox)
+				continue
+			}
+			rem, exp, eErr := cdpruntime.Evaluate(collectSensitiveFieldBoxesJS).
+				WithContextID(worldID).
+				WithReturnByValue(true).
+				Do(ctx)
+			var frameBoxes []ScreenshotRegion
+			if eErr != nil || exp != nil || rem == nil || len(rem.Value) == 0 || json.Unmarshal(rem.Value, &frameBoxes) != nil {
+				boxes = append(boxes, absBox)
+				continue
+			}
+			for _, fb := range frameBoxes {
+				if clipped, ok := shiftAndClipFrameBox(fb, absBox); ok {
+					boxes = append(boxes, clipped)
+				}
+			}
+			if axBoxes, axErr := collectAXSensitiveFieldBoxes(ctx, node.Frame.ID, &absBox); axErr != nil {
+				boxes = append(boxes, absBox)
+				continue
+			} else {
+				boxes = append(boxes, axBoxes...)
+			}
+			if len(node.ChildFrames) > 0 {
+				walk(node.ChildFrames, absBox)
+			}
+		}
+	}
+	walk(tree.ChildFrames, ScreenshotRegion{})
+	return boxes, nil
+}
+
+func (sc *scope) sensitiveFieldBoxes(ctx context.Context) ([]ScreenshotRegion, error) {
+	var boxes []ScreenshotRegion
+	err := sc.withTab(ctx, chromedp.ActionFunc(func(tctx context.Context) error {
+		var mainBoxes []ScreenshotRegion
+		if err := chromedp.Evaluate(collectSensitiveFieldBoxesJS, &mainBoxes).Do(tctx); err != nil {
+			return err
+		}
+		boxes = append(boxes, mainBoxes...)
+		frameBoxes, err := collectChildFrameSensitiveBoxes(tctx)
+		if err != nil {
+			return err
+		}
+		boxes = append(boxes, frameBoxes...)
+		axBoxes, err := collectAXSensitiveFieldBoxes(tctx, "", nil)
+		if err != nil {
+			return err
+		}
+		boxes = append(boxes, axBoxes...)
+		return nil
+	}))
+	if err != nil {
+		return nil, errors.New("secure_field_mask_unavailable")
+	}
+	return boxes, nil
 }
 
 func maskBoxesInJPEG(raw []byte, view ScreenshotRegion, boxes []ScreenshotRegion) ([]byte, error) {
@@ -330,7 +445,23 @@ func pointHitsSensitiveBox(x, y float64, boxes []ScreenshotRegion) bool {
 	return false
 }
 
+type groundingPageOps struct {
+	viewportMetrics func(context.Context) (pageViewportMetrics, error)
+	capture         func(context.Context) ([]byte, error)
+	captureRegion   func(context.Context, ScreenshotRegion) ([]byte, ScreenshotRegion, error)
+	sensitiveBoxes  func(context.Context) ([]ScreenshotRegion, error)
+}
+
 func (sc *scope) performLocate(ctx context.Context, description string, refineOverride *bool) (BrowserLocateResult, error) {
+	return sc.performLocateWithOps(ctx, description, refineOverride, groundingPageOps{
+		viewportMetrics: sc.viewportMetrics,
+		capture:         sc.capture,
+		captureRegion:   sc.captureRegion,
+		sensitiveBoxes:  sc.sensitiveFieldBoxes,
+	})
+}
+
+func (sc *scope) performLocateWithOps(ctx context.Context, description string, refineOverride *bool, ops groundingPageOps) (BrowserLocateResult, error) {
 	desc := strings.TrimSpace(description)
 	if desc == "" || len(desc) > 256 {
 		return BrowserLocateResult{}, actionConflictError{msg: "target visual description must be 1..256 characters"}
@@ -339,15 +470,18 @@ func (sc *scope) performLocate(ctx context.Context, description string, refineOv
 	if err != nil {
 		return BrowserLocateResult{}, actionConflictError{msg: err.Error()}
 	}
-	vp, err := sc.viewportMetrics(ctx)
+	vp, err := ops.viewportMetrics(ctx)
 	if err != nil {
 		return BrowserLocateResult{}, err
 	}
-	rawShot, err := sc.capture(ctx)
+	rawShot, err := ops.capture(ctx)
 	if err != nil {
 		return BrowserLocateResult{}, err
 	}
-	sensBoxes := sc.sensitiveFieldBoxes(ctx)
+	sensBoxes, err := ops.sensitiveBoxes(ctx)
+	if err != nil {
+		return BrowserLocateResult{}, actionConflictError{msg: "secure_field_mask_unavailable"}
+	}
 	fullView := ScreenshotRegion{X: 0, Y: 0, Width: vp.Width, Height: vp.Height}
 	maskedFull, err := maskBoxesInJPEG(rawShot, fullView, sensBoxes)
 	if err != nil {
@@ -386,25 +520,30 @@ func (sc *scope) performLocate(ctx context.Context, description string, refineOv
 	}
 	if wantRefine && (vp.Width >= 600 || vp.Height >= 450) {
 		crop := buildBrowserRefineCrop(vp.Width, vp.Height, vx, vy)
-		cropBytes, actualCrop, cErr := sc.captureRegion(ctx, crop)
+		cropBytes, actualCrop, cErr := ops.captureRegion(ctx, crop)
 		if cErr == nil && len(cropBytes) > 0 {
-			liveSens := sc.sensitiveFieldBoxes(ctx)
-			if maskedCrop, mErr := maskBoxesInJPEG(cropBytes, actualCrop, liveSens); mErr == nil {
-				if fine, fErr := queryBrowserGrounder(ctx, client, target, base64.StdEncoding.EncodeToString(maskedCrop), desc, true); fErr == nil && fine.found {
-					vx = clampFloat(actualCrop.X+fine.x/1000.0*actualCrop.Width, actualCrop.X, actualCrop.X+actualCrop.Width)
-					vy = clampFloat(actualCrop.Y+fine.y/1000.0*actualCrop.Height, actualCrop.Y, actualCrop.Y+actualCrop.Height)
-					sensBoxes = liveSens
-					out.Refined = true
-					if fine.confidence > 0 {
-						out.Confidence = fine.confidence
-					}
-					if fine.box != nil {
-						box = &ScreenshotRegion{
-							X:      actualCrop.X + fine.box[0]/1000.0*actualCrop.Width,
-							Y:      actualCrop.Y + fine.box[1]/1000.0*actualCrop.Height,
-							Width:  math.Max(1, (fine.box[2]-fine.box[0])/1000.0*actualCrop.Width),
-							Height: math.Max(1, (fine.box[3]-fine.box[1])/1000.0*actualCrop.Height),
-						}
+			liveSens, sErr := ops.sensitiveBoxes(ctx)
+			if sErr != nil {
+				return BrowserLocateResult{}, actionConflictError{msg: "secure_field_mask_unavailable"}
+			}
+			maskedCrop, mErr := maskBoxesInJPEG(cropBytes, actualCrop, liveSens)
+			if mErr != nil {
+				return BrowserLocateResult{}, actionConflictError{msg: "secure_field_mask_unavailable"}
+			}
+			sensBoxes = append(sensBoxes, liveSens...)
+			if fine, fErr := queryBrowserGrounder(ctx, client, target, base64.StdEncoding.EncodeToString(maskedCrop), desc, true); fErr == nil && fine.found {
+				vx = clampFloat(actualCrop.X+fine.x/1000.0*actualCrop.Width, actualCrop.X, actualCrop.X+actualCrop.Width)
+				vy = clampFloat(actualCrop.Y+fine.y/1000.0*actualCrop.Height, actualCrop.Y, actualCrop.Y+actualCrop.Height)
+				out.Refined = true
+				if fine.confidence > 0 {
+					out.Confidence = fine.confidence
+				}
+				if fine.box != nil {
+					box = &ScreenshotRegion{
+						X:      actualCrop.X + fine.box[0]/1000.0*actualCrop.Width,
+						Y:      actualCrop.Y + fine.box[1]/1000.0*actualCrop.Height,
+						Width:  math.Max(1, (fine.box[2]-fine.box[0])/1000.0*actualCrop.Width),
+						Height: math.Max(1, (fine.box[3]-fine.box[1])/1000.0*actualCrop.Height),
 					}
 				}
 			}

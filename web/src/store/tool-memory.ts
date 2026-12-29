@@ -1,6 +1,7 @@
 // web/src/store/tool-memory.ts
 // Bounded reactive memory management for tool parts, outputs, large inputs,
 // and inline screenshot data URLs during long (300-500 step) agent runs.
+import { createSignal } from "solid-js";
 import type { MessagePart } from "../services/sse-types";
 
 export const MAX_REACTIVE_TOOL_OUTPUT_CHARS = 32 * 1024;
@@ -10,6 +11,8 @@ const MAX_FULL_TOOL_OUTPUT_LRU = 64;
 export const MAX_FULL_TOOL_OUTPUT_BYTES = 4 * 1024 * 1024;
 export const MAX_INLINE_TOOL_MEDIA_ITEMS = 12;
 export const MAX_INLINE_TOOL_MEDIA_BYTES = 12 * 1024 * 1024;
+const MAX_HOISTED_UI_VIEW_SOURCE_CHARS = 512_000;
+const MAX_HOISTED_UI_VIEW_CHARS = 256 * 1024;
 
 export const TOOL_EDIT_PAYLOAD_KEYS = [
   "Target",
@@ -21,6 +24,9 @@ export const TOOL_EDIT_PAYLOAD_KEYS = [
   "ReplacementContent",
   "replacementContent",
   "ReplacementChunks",
+  "edits",
+  "Edits",
+  "file_text",
   "CodeContent",
   "codeContent",
   "oldString",
@@ -43,7 +49,7 @@ interface CachedToolOutput {
 interface InlineToolMediaEntry {
   sessionID?: string;
   bytes: number;
-  evict: () => void;
+  evict: () => boolean;
 }
 
 const fullToolOutputCache = new Map<string, CachedToolOutput>();
@@ -51,6 +57,9 @@ let fullToolOutputCacheBytes = 0;
 
 const inlineToolMediaRegistry = new Map<string, InlineToolMediaEntry>();
 let inlineToolMediaBytes = 0;
+const [inlineToolMediaRevision, setInlineToolMediaRevision] = createSignal(0);
+
+export { inlineToolMediaRevision };
 
 export function detachSlicedString(text: string): string {
   if (typeof structuredClone === "function") {
@@ -66,32 +75,35 @@ function deleteCachedToolOutput(partID: string): void {
   fullToolOutputCacheBytes = Math.max(0, fullToolOutputCacheBytes - existing.bytes);
 }
 
-function deleteInlineToolMedia(key: string, runEvict: boolean): void {
+function deleteInlineToolMedia(key: string, runEvict: boolean): boolean {
   const existing = inlineToolMediaRegistry.get(key);
-  if (!existing) return;
+  if (!existing) return false;
   inlineToolMediaRegistry.delete(key);
   inlineToolMediaBytes = Math.max(0, inlineToolMediaBytes - existing.bytes);
   if (runEvict) {
     try {
-      existing.evict();
+      return existing.evict();
     } catch {
       /* ignore */
     }
   }
+  return false;
 }
 
-function trackInlineToolMedia(key: string, sessionID: string | undefined, bytes: number, evict: () => void): void {
+function trackInlineToolMedia(key: string, sessionID: string | undefined, bytes: number, evict: () => boolean): void {
   deleteInlineToolMedia(key, false);
+  let evictedAny = false;
   while (
     inlineToolMediaRegistry.size >= MAX_INLINE_TOOL_MEDIA_ITEMS ||
     (inlineToolMediaRegistry.size > 0 && inlineToolMediaBytes + bytes > MAX_INLINE_TOOL_MEDIA_BYTES)
   ) {
     const oldest = inlineToolMediaRegistry.keys().next().value;
     if (oldest === undefined) break;
-    deleteInlineToolMedia(oldest, true);
+    if (deleteInlineToolMedia(oldest, true)) evictedAny = true;
   }
   inlineToolMediaRegistry.set(key, { sessionID, bytes, evict });
   inlineToolMediaBytes += bytes;
+  if (evictedAny) setInlineToolMediaRevision((v) => v + 1);
 }
 
 function cacheFullToolOutput(partID: string, fullText: string, sessionID?: string): void {
@@ -154,10 +166,142 @@ export function releaseToolMemoryCaches(evictInlineMedia = false): void {
   fullToolOutputCache.clear();
   fullToolOutputCacheBytes = 0;
   if (evictInlineMedia) {
+    let evictedAny = false;
     for (const key of Array.from(inlineToolMediaRegistry.keys())) {
-      deleteInlineToolMedia(key, true);
+      if (deleteInlineToolMedia(key, true)) evictedAny = true;
+    }
+    if (evictedAny) setInlineToolMediaRevision((v) => v + 1);
+  }
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === "object" && !Array.isArray(v);
+}
+
+function tryParseJsonObject(raw: string): Record<string, unknown> | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_HOISTED_UI_VIEW_SOURCE_CHARS) return null;
+  if (trimmed[0] === "{" && trimmed[trimmed.length - 1] === "}") {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      return isPlainObject(parsed) ? parsed : null;
+    } catch {
+      /* fall through */
     }
   }
+  const first = trimmed.indexOf("{");
+  const last = trimmed.lastIndexOf("}");
+  if (first >= 0 && last > first) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed.slice(first, last + 1));
+      return isPlainObject(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function unwrapStructuredOutput(rawOutput: string): Record<string, unknown> | null {
+  const outer = tryParseJsonObject(rawOutput);
+  if (!outer) return null;
+  if (isPlainObject(outer.structuredContent)) return outer.structuredContent;
+  if (isPlainObject(outer.result)) {
+    if (isPlainObject(outer.result.structuredContent)) return outer.result.structuredContent;
+    if (Array.isArray(outer.result.content)) {
+      for (const item of outer.result.content) {
+        if (isPlainObject(item) && item.type === "text" && typeof item.text === "string") {
+          const inner = tryParseJsonObject(item.text);
+          if (inner) return inner;
+        }
+      }
+    }
+    return outer.result;
+  }
+  if (Array.isArray(outer.content)) {
+    for (const item of outer.content) {
+      if (isPlainObject(item) && item.type === "text" && typeof item.text === "string") {
+        const inner = tryParseJsonObject(item.text);
+        if (inner) return inner;
+      }
+    }
+  }
+  return outer;
+}
+
+function pickBoundedUiView(raw: Record<string, unknown>): Record<string, unknown> | undefined {
+  const metrics = Array.isArray(raw.metrics) ? raw.metrics.slice(0, 12) : undefined;
+  const rawEntities = Array.isArray(raw.entities)
+    ? raw.entities
+    : Array.isArray(raw.cards)
+      ? raw.cards
+      : Array.isArray(raw.items)
+        ? raw.items
+        : undefined;
+  const entities = rawEntities ? rawEntities.slice(0, 24) : undefined;
+  const rawGallery = Array.isArray(raw.gallery)
+    ? raw.gallery
+    : Array.isArray(raw.images)
+      ? raw.images
+      : undefined;
+  const gallery = rawGallery ? rawGallery.slice(0, 24) : undefined;
+  const links = Array.isArray(raw.links) ? raw.links.slice(0, 6) : undefined;
+  const qrImage = isPlainObject(raw.qrImage)
+    ? raw.qrImage
+    : isPlainObject(raw.qrcode)
+      ? raw.qrcode
+      : undefined;
+  const hasContent = Boolean(
+    (metrics && metrics.length > 0) ||
+      (entities && entities.length > 0) ||
+      (gallery && gallery.length > 0) ||
+      (links && links.length > 0) ||
+      qrImage
+  );
+  if (!hasContent) return undefined;
+
+  const picked: Record<string, unknown> = { schemaVersion: "hoxi.ui/v1" };
+  for (const key of ["title", "subtitle", "badge", "badgeTone", "tone", "note"] as const) {
+    const val = raw[key];
+    if (typeof val === "string") picked[key] = val.length > 512 ? val.slice(0, 512) : val;
+    else if (typeof val === "number" && Number.isFinite(val)) picked[key] = val;
+  }
+  if (typeof raw.promote === "boolean") picked.promote = raw.promote;
+  if (raw.layout === "list" || raw.layout === "grid") picked.layout = raw.layout;
+  if (isPlainObject(raw.source)) picked.source = raw.source;
+  if (metrics && metrics.length > 0) picked.metrics = metrics;
+  if (entities && entities.length > 0) picked.entities = entities;
+  if (gallery && gallery.length > 0) picked.gallery = gallery;
+  if (links && links.length > 0) picked.links = links;
+  if (qrImage) picked.qrImage = qrImage;
+
+  try {
+    const serialized = JSON.stringify(picked);
+    if (!serialized || serialized.length > MAX_HOISTED_UI_VIEW_CHARS) return undefined;
+    return JSON.parse(serialized) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+}
+
+function extractHoistableUiViewFromOutput(rawOutput: string): Record<string, unknown> | undefined {
+  if (
+    !rawOutput ||
+    rawOutput.length > MAX_HOISTED_UI_VIEW_SOURCE_CHARS ||
+    (!rawOutput.includes("uiView") && !rawOutput.includes("hoxi.ui/v1"))
+  ) {
+    return undefined;
+  }
+  const payload = unwrapStructuredOutput(rawOutput);
+  if (!payload) return undefined;
+  if (isPlainObject(payload.uiView)) {
+    const fromField = pickBoundedUiView(payload.uiView);
+    if (fromField) return fromField;
+  }
+  if (payload.schemaVersion === "hoxi.ui/v1") {
+    return pickBoundedUiView(payload);
+  }
+  return undefined;
 }
 
 const MAX_TOOL_INPUT_COMPACT_DEPTH = 6;
@@ -238,7 +382,9 @@ function boundInlineMediaList(
     trackInlineToolMedia(key, sessionID, bytes, () => {
       if (typeof item.url === "string" && item.url.startsWith("data:image/")) {
         item.url = "";
+        return true;
       }
+      return false;
     });
   }
 }
@@ -281,10 +427,16 @@ export function compactToolPartOutputInPlace(part: MessagePart): void {
   if (state.status === "completed") {
     const out = state.output;
     if (typeof out === "string" && out.length > MAX_REACTIVE_TOOL_OUTPUT_CHARS) {
+      const existingMeta = state.metadata as Record<string, unknown> | undefined;
+      const hoistedUiView =
+        !isPlainObject(existingMeta?.uiView) && !isPlainObject(existingMeta?.structuredContent)
+          ? extractHoistableUiViewFromOutput(out)
+          : undefined;
       cacheFullToolOutput(part.id, out, part.sessionID);
       state.output = compactHeadString(out, MAX_REACTIVE_TOOL_OUTPUT_CHARS);
       state.metadata = {
         ...(state.metadata || {}),
+        ...(hoistedUiView ? { uiView: hoistedUiView } : {}),
         truncatedChars: out.length - MAX_REACTIVE_TOOL_OUTPUT_CHARS,
         fullOutputLength: out.length,
       };
@@ -316,6 +468,7 @@ export function compactToolPartOutputInPlace(part: MessagePart): void {
     if (nextMeta && nextMeta !== state.metadata) {
       state.metadata = nextMeta;
     }
+    boundInlineMediaList(part.id, part.sessionID, "meta", state.metadata?.mediaAttachments);
     return;
   }
 

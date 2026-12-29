@@ -298,7 +298,7 @@ func resolveNavTimeout(ctx context.Context, timeoutMs int, defaultDur time.Durat
 	return timeout
 }
 
-func (sc *scope) waitDOMContentLoaded(ctx context.Context, n *navigationTracker, prevGen uint64, budget time.Duration) error {
+func (sc *scope) waitDOMContentLoaded(ctx context.Context, n *navigationTracker, prevGen uint64, prevURL string, budget time.Duration) error {
 	deadline := time.Now().Add(budget)
 	for time.Now().Before(deadline) {
 		if n != nil && n.domReadySince(prevGen) {
@@ -323,6 +323,27 @@ func (sc *scope) waitDOMContentLoaded(ctx context.Context, n *navigationTracker,
 			timer.Stop()
 			return ctx.Err()
 		}
+	}
+	if n != nil {
+		if st := n.snapshot(); st.Status == "failed" {
+			if st.Error != "" {
+				return errors.New(st.Error)
+			}
+			return errors.New("navigation failed")
+		}
+	}
+	var curURL string
+	if sc != nil && sc.browser != nil {
+		if st, err := sc.state(ctx); err == nil {
+			curURL = strings.TrimSpace(st.URL)
+		}
+	}
+	if curURL == "" && n != nil {
+		curURL = strings.TrimSpace(n.snapshot().URL)
+	}
+	prevURL = strings.TrimSpace(prevURL)
+	if curURL == "" || isBlankTabURL(curURL) || strings.HasPrefix(strings.ToLower(curURL), "chrome-error:") || (prevURL != "" && curURL == prevURL) {
+		return context.DeadlineExceeded
 	}
 	return nil
 }
@@ -358,10 +379,17 @@ func (sc *scope) performReloadOrHistory(ctx context.Context, a Action) error {
 			n.domLoaded = false
 			n.mu.Unlock()
 		}
+		var prevURL string
+		if before, bErr := sc.state(ctx); bErr == nil {
+			prevURL = strings.TrimSpace(before.URL)
+		}
+		if prevURL == "" && n != nil {
+			prevURL = strings.TrimSpace(n.snapshot().URL)
+		}
 		if err := sc.withTab(ctx, page.Reload()); err != nil {
 			return err
 		}
-		return sc.waitDOMContentLoaded(ctx, n, prevGen, resolveNavTimeout(ctx, a.TimeoutMs, 10*time.Second))
+		return sc.waitDOMContentLoaded(ctx, n, prevGen, prevURL, resolveNavTimeout(ctx, a.TimeoutMs, 10*time.Second))
 	}
 	var task chromedp.Action
 	switch a.Action {

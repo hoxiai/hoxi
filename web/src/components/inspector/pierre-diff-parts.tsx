@@ -64,16 +64,40 @@ const fullDiffDetailCache = new Map<string, SnapshotFileDiff>();
 let unifiedWorkerPool: WorkerPoolManager | undefined;
 let splitWorkerPool: WorkerPoolManager | undefined;
 let mountedDiffBlocks = 0;
+let mountedDiffDetails = 0;
 
-function releaseDiffCaches(): void {
+export function getCachedFullDiffDetail(cacheKey: string): SnapshotFileDiff | undefined {
+  return fullDiffDetailCache.get(cacheKey);
+}
+
+export function cacheFullDiffDetailIfEligible(cacheKey: string, detail: SnapshotFileDiff, activeRequest: boolean): boolean {
+  const bytes = (detail.patch?.length ?? 0) + (detail.before?.length ?? 0) + (detail.after?.length ?? 0);
+  if (!activeRequest || isReducedRendering() || bytes > LARGE_DIFF_BYTE_THRESHOLD) return false;
+  fullDiffDetailCache.set(cacheKey, detail);
+  while (fullDiffDetailCache.size > MAX_FULL_DIFF_CACHE_ENTRIES) {
+    const oldest = fullDiffDetailCache.keys().next().value;
+    if (oldest === undefined) break;
+    fullDiffDetailCache.delete(oldest);
+  }
+  return true;
+}
+
+export function releaseDiffCaches(): void {
   fileDiffMetaCache.clear();
   fullDiffDetailCache.clear();
+  const hasActiveView = mountedDiffBlocks > 0 || mountedDiffDetails > 0;
   for (const pool of [unifiedWorkerPool, splitWorkerPool]) {
     if (!pool) continue;
-    if (!mountedDiffBlocks) pool.terminate();
+    if (!hasActiveView) pool.terminate();
     else pool.inspectCaches().diffCache.clear();
   }
-  if (!mountedDiffBlocks) unifiedWorkerPool = splitWorkerPool = undefined;
+  if (!hasActiveView) unifiedWorkerPool = splitWorkerPool = undefined;
+}
+
+function scheduleDiffCacheReleaseIfIdle(): void {
+  if (!mountedDiffBlocks && !mountedDiffDetails) {
+    queueMicrotask(() => { if (!mountedDiffBlocks && !mountedDiffDetails) releaseDiffCaches(); });
+  }
 }
 
 function createPierreWorkerPool(lineDiffType: "none" | "word-alt"): WorkerPoolManager | undefined {
@@ -203,10 +227,9 @@ export function FileDiffBlock(props: {
     }
     instance = undefined;
     instancePool = undefined;
-    if (--mountedDiffBlocks === 0) {
-      // A synchronous switch between files reuses the pool.
-      queueMicrotask(() => { if (!mountedDiffBlocks) releaseDiffCaches(); });
-    }
+    --mountedDiffBlocks;
+    // A synchronous switch between files reuses the pool.
+    scheduleDiffCacheReleaseIfIdle();
   });
 
   createEffect(() => {
@@ -334,28 +357,27 @@ export function SelectedDiffDetail(props: {
   let commentInputRef: HTMLTextAreaElement | undefined;
   let focusRafId = 0;
   let fetchSeq = 0;
+  let disposed = false;
 
+  mountedDiffDetails++;
   onCleanup(() => {
+    disposed = true;
     fetchSeq++;
     if (focusRafId) cancelAnimationFrame(focusRafId);
+    --mountedDiffDetails;
+    scheduleDiffCacheReleaseIfIdle();
   });
+  createEffect(() => { if (isReducedRendering()) releaseDiffCaches(); });
 
   const handleDiffLineNumberClick = (lineNumber: number) => {
     setLineNum(String(lineNumber));
     setCommenting(true);
     if (focusRafId) cancelAnimationFrame(focusRafId);
-    focusRafId = requestAnimationFrame(() => {
-      focusRafId = 0;
-      commentInputRef?.focus();
-    });
+    focusRafId = requestAnimationFrame(() => { focusRafId = 0; commentInputRef?.focus(); });
   };
 
   const effectiveDiff = () => loadedDiff() || props.diff;
-  const isMarkdownDiff = createMemo(
-    () =>
-      isMarkdownPath(props.diff.file) &&
-      effectiveDiff().status !== "deleted"
-  );
+  const isMarkdownDiff = createMemo(() => isMarkdownPath(props.diff.file) && effectiveDiff().status !== "deleted");
 
   const fetchFullFileDiff = async (targetFile: string, stamp?: string) => {
     const req = resolveWorktreeFileRequestTarget(
@@ -364,21 +386,12 @@ export function SelectedDiffDetail(props: {
     );
     const cacheKey = `${req.sessionID}\0${req.directory || ""}\0${targetFile}\0${stamp || ""}`;
     const cached = fullDiffDetailCache.get(cacheKey);
-    if (cached) {
-      setLoadError(null);
-      setLoadedDiff(cached);
-      return;
-    }
+    if (cached) { setLoadError(null); setLoadedDiff(cached); return; }
     const seq = ++fetchSeq;
     setLoadingFull(true);
     setLoadError(null);
     try {
-      const detail = await hoxiAPI.getWorktreeFileDiff(
-        req.sessionID,
-        req.file,
-        req.directory,
-        req.extraDirs
-      );
+      const detail = await hoxiAPI.getWorktreeFileDiff(req.sessionID, req.file, req.directory, req.extraDirs);
       if (detail) {
         const normalizedDetail: SnapshotFileDiff = {
           ...detail,
@@ -386,29 +399,17 @@ export function SelectedDiffDetail(props: {
           repo: props.diff.repo || detail.repo,
           repoDir: props.diff.repoDir || detail.repoDir,
         };
-        if (!isReducedRendering() && mountedDiffBlocks &&
-            (detail.patch?.length ?? 0) + (detail.before?.length ?? 0) +
-            (detail.after?.length ?? 0) <= LARGE_DIFF_BYTE_THRESHOLD) {
-          fullDiffDetailCache.set(cacheKey, normalizedDetail);
-        }
-        while (fullDiffDetailCache.size > MAX_FULL_DIFF_CACHE_ENTRIES) {
-          const oldest = fullDiffDetailCache.keys().next().value;
-          if (oldest === undefined) break;
-          fullDiffDetailCache.delete(oldest);
-        }
-        if (seq === fetchSeq && props.diff.file === targetFile) {
-          setLoadedDiff(normalizedDetail);
-        }
+        const isLive = !disposed && seq === fetchSeq;
+        cacheFullDiffDetailIfEligible(cacheKey, normalizedDetail, isLive);
+        if (isLive && props.diff.file === targetFile) setLoadedDiff(normalizedDetail);
       }
     } catch (err) {
       console.error("getWorktreeFileDiff failed:", err);
-      if (seq === fetchSeq && props.diff.file === targetFile) {
+      if (!disposed && seq === fetchSeq && props.diff.file === targetFile) {
         setLoadError(errorMessageOf(err, t("inspector.diffs.loadFullDiffFailed")));
       }
     } finally {
-      if (seq === fetchSeq) {
-        setLoadingFull(false);
-      }
+      if (!disposed && seq === fetchSeq) setLoadingFull(false);
     }
   };
 

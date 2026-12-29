@@ -134,4 +134,5 @@ export const toolCard = {
   jsonViewTab: "JSON",
   showMoreOutput: "Show all ({chars} chars)",
   showLessOutput: "Collapse output",
+  outputTruncatedNotice: "Output truncated ({chars} more chars omitted to save memory)",
 };

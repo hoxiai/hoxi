@@ -5,6 +5,7 @@ import {
   type MessageTurn,
   type StructuredRichViewSpec,
 } from "../../store/workspace";
+import { inlineToolMediaRevision } from "../../store/tool-memory";
 import {
   expandInlineThinkingParts,
   extractVisibleAssistantText,
@@ -39,7 +40,8 @@ const TRANSITIONAL_TEXT_MAX_CHARS = 180;
 const MARKDOWN_IMAGE_URL_RE = /!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+["'][^"']*["'])?\s*\)/g;
 
 type SyntheticFilePart = Extract<MessagePart, { type: "file" }>;
-const promotedToolMediaCache = new WeakMap<object, SyntheticFilePart[]>();
+let promotedToolMediaCacheRev = -1;
+let promotedToolMediaCache = new WeakMap<object, SyntheticFilePart[]>();
 
 function isPromotableMediaTool(tool: string): boolean {
   return isImageGenTool(tool) || isVideoGenTool(tool) || isGeneratedAudioTool(tool);
@@ -66,6 +68,11 @@ function collectEmbeddedMediaURLs(parts: MessagePart[]): Set<string> {
 
 export function resolvePromotedMediaParts(part: ToolPart): SyntheticFilePart[] {
   if (!isPromotableMediaTool(part.tool) || part.state.status !== "completed") return [];
+  const rev = inlineToolMediaRevision();
+  if (rev !== promotedToolMediaCacheRev) {
+    promotedToolMediaCache = new WeakMap<object, SyntheticFilePart[]>();
+    promotedToolMediaCacheRev = rev;
+  }
   const cached = promotedToolMediaCache.get(part.state);
   if (cached) return cached;
   const atts = resolveToolMediaAttachments(part.state);

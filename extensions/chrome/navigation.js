@@ -19,6 +19,7 @@ function getTabNav(link, tabID = link.tabID) {
       navigation: { status: "ready" },
       documentRequest: null,
       documentFinished: false,
+      domLoaded: false,
       inFlight: new Map(),
       lastActivity: Date.now(),
       mainFrame: link.tabs?.get(id)?.mainFrame ?? (id === link.tabID ? link.mainFrame : undefined),
@@ -53,6 +54,7 @@ export function beginNavigation(link, url, tabID = link.tabID) {
   entry.navigation = { status: "loading", url, startedAt: Date.now() };
   entry.documentRequest = null;
   entry.documentFinished = false;
+  entry.domLoaded = false;
   entry.inFlight?.clear();
   entry.lastActivity = Date.now();
   return entry.generation;
@@ -75,7 +77,15 @@ export function stopNavigation(link, tabID = link.tabID) {
 
 export function setNavigationReady(link, tabID = link.tabID) {
   const entry = getTabNav(link, tabID);
+  entry.domLoaded = true;
   entry.navigation = { ...entry.navigation, status: "ready" };
+}
+
+export function isDOMLoaded(link, tabID = link.tabID) {
+  const id = tabKey(link, tabID);
+  const entry = link.navigations instanceof Map ? link.navigations.get(id) : null;
+  if (!entry) return true;
+  return Boolean(entry.domLoaded || entry.navigation?.status !== "loading");
 }
 
 export function observeNavigation(link, method, params, tabID = link.tabID) {
@@ -88,7 +98,10 @@ export function observeNavigation(link, method, params, tabID = link.tabID) {
     if (!params.frame.url.startsWith("chrome-error:")) entry.navigation = { ...nav, url: params.frame.url };
   } else if (method === "Page.frameStartedNavigating" && params.frameId === mainFrame) {
     if (nav.status !== "loading") beginNavigation(link, params.url, id);
-    else entry.navigation = { ...nav, url: params.url };
+    else {
+      entry.domLoaded = false;
+      entry.navigation = { ...nav, url: params.url };
+    }
   } else if (method === "Network.requestWillBeSent") {
     const now = Date.now();
     entry.lastActivity = now;
@@ -113,12 +126,17 @@ export function observeNavigation(link, method, params, tabID = link.tabID) {
     if (params.requestId === entry.documentRequest) {
       entry.documentFinished = true;
     }
+  } else if (method === "Page.domContentEventFired") {
+    entry.domLoaded = true;
+    entry.lastActivity = Date.now();
   } else if (method === "Page.loadEventFired") {
+    entry.domLoaded = true;
     entry.lastActivity = Date.now();
     if (entry.documentFinished && nav.status === "loading") {
       entry.navigation = { ...nav, status: nav.httpStatus >= 400 ? "failed" : "ready" };
     }
   } else if (method === "Page.navigatedWithinDocument" && params.frameId === mainFrame) {
+    entry.domLoaded = true;
     entry.navigation = { ...nav, status: "ready", url: params.url };
   }
 }
@@ -147,4 +165,26 @@ export function cachedNavigationState(link, tabID = link.tabID) {
     prior = { url: tab?.url || "", title: tab?.title || "", tabID: String(id), tabs };
   }
   return { ...prior, navigation: getNavigation(link, id), navigationControls: true };
+}
+
+export async function waitForNavigationSettle(link, tabID, a, shouldWait, checkAttached) {
+  if (shouldWait) {
+    const budget = a.timeoutMs > 0
+      ? Math.min(30000, Math.max(500, Number(a.timeoutMs)))
+      : (a.waitUntil === "domcontentloaded" ? 6000 : 10000);
+    const deadline = Date.now() + budget;
+    while (Date.now() < deadline && cachedNavigationState(link, tabID)?.navigation?.status === "loading") {
+      checkAttached(link, tabID);
+      if (a.waitUntil === "domcontentloaded" && isDOMLoaded(link, tabID)) break;
+      await new Promise(r => setTimeout(r, 80));
+    }
+  }
+  if (a.waitUntil === "networkidle") {
+    const idleBudget = a.timeoutMs > 0 ? Math.min(30000, Math.max(500, Number(a.timeoutMs))) : 8000;
+    const idleDeadline = Date.now() + idleBudget;
+    while (Date.now() < idleDeadline && !isNetworkIdle(link, 500, tabID)) {
+      checkAttached(link, tabID);
+      await new Promise(r => setTimeout(r, 100));
+    }
+  }
 }

@@ -151,6 +151,7 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request) {
 		pointer: slices.Contains(hello.Features, "pointer"), zoom: slices.Contains(hello.Features, "zoom"), navigation: slices.Contains(hello.Features, "navigation"),
 		clipboard: slices.Contains(hello.Features, "clipboard"), developer: slices.Contains(hello.Features, "developer"),
 		viewport: slices.Contains(hello.Features, "viewport")}
+	owner.clearLastSnapshots()
 	owner.extension, owner.pairToken = b, ""
 	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	if conn.WriteJSON(map[string]any{"connected": true, "linkToken": linkToken}) != nil {
@@ -160,7 +161,10 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request) {
 	}
 	<-owner.gate
 	s.persistLinkToken()
-	defer b.close()
+	defer func() {
+		owner.clearLastSnapshots()
+		b.close()
+	}()
 	conn.SetReadLimit(20 << 20)
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(50 * time.Second))
@@ -169,6 +173,9 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if reply.Heartbeat {
+			if reply.DetachedTab != "" {
+				owner.deleteLastSnapshot(reply.DetachedTab)
+			}
 			owner.observeLinkActivity(b, reply)
 			continue
 		}
@@ -318,27 +325,63 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 		return
 	}
 	if cropRegion != nil {
-		if rawB64, ok := result["image"].(string); ok && rawB64 != "" {
-			if rawBytes, decErr := base64.StdEncoding.DecodeString(rawB64); decErr == nil {
-				if cropped, clamped, cErr := cropJPEGBytes(rawBytes, float64(sc.width), float64(sc.height), *cropRegion); cErr == nil {
-					result["image"] = base64.StdEncoding.EncodeToString(cropped)
-					result["region"] = clamped
-				}
-			}
+		rawB64, _ := result["image"].(string)
+		if rawB64 == "" {
+			fail(w, 502, errors.New("Chrome screenshot missing image data"))
+			return
 		}
+		rawBytes, decErr := base64.StdEncoding.DecodeString(rawB64)
+		if decErr != nil {
+			fail(w, 502, decErr)
+			return
+		}
+		vw, vh := float64(sc.width), float64(sc.height)
+		if wVal, ok := floatFromAny(result["width"]); ok && wVal > 0 {
+			vw = wVal
+		}
+		if hVal, ok := floatFromAny(result["height"]); ok && hVal > 0 {
+			vh = hVal
+		}
+		cropped, clamped, cErr := cropJPEGBytes(rawBytes, vw, vh, *cropRegion)
+		if cErr != nil {
+			var conflictErr actionConflictError
+			if errors.As(cErr, &conflictErr) {
+				fail(w, 409, cErr)
+				return
+			}
+			fail(w, 502, cErr)
+			return
+		}
+		result["image"] = base64.StdEncoding.EncodeToString(cropped)
+		result["region"] = clamped
 	}
-	if agent && path == "action" && result["activeDialog"] == nil && (a.IncludeSnapshot || (a.Action == "batch" && batchStoppedEarlyOrFailed(result))) {
-		if snapRes, sErr := sc.extension.call(ctx, struct {
-			Action
-			Activity bool `json:"agentActivity,omitempty"`
-		}{Action{Action: "snapshot", ViewportOnly: true}, false}); sErr == nil && snapRes != nil {
-			if snap, ok := snapRes["snapshot"].(map[string]any); ok {
-				result["snapshot"] = snap
-				tabID, _ := result["tabID"].(string)
-				urlStr, _ := result["url"].(string)
-				titleStr, _ := result["title"].(string)
-				if diff := sc.recordAndDiffSnapshot(tabID, urlStr, titleStr, snap); diff != nil {
-					result["snapshotDiff"] = diff
+	if agent && path == "action" {
+		tabID, _ := result["tabID"].(string)
+		urlStr, _ := result["url"].(string)
+		titleStr, _ := result["title"].(string)
+		if existingSnap, ok := result["snapshot"].(map[string]any); ok {
+			if diff := sc.recordAndDiffSnapshot(tabID, urlStr, titleStr, existingSnap); diff != nil {
+				result["snapshotDiff"] = diff
+			}
+		} else if !sc.manual && !sc.controlPending() && result["activeDialog"] == nil && (a.IncludeSnapshot || (a.Action == "batch" && batchStoppedEarlyOrFailed(result))) {
+			if snapRes, sErr := sc.extension.call(ctx, struct {
+				Action
+				Activity bool `json:"agentActivity,omitempty"`
+			}{Action{Action: "snapshot", ViewportOnly: true}, false}); sErr == nil && snapRes != nil {
+				if snap, ok := snapRes["snapshot"].(map[string]any); ok {
+					result["snapshot"] = snap
+					if sTab, _ := snapRes["tabID"].(string); sTab != "" {
+						tabID = sTab
+					}
+					if sURL, _ := snapRes["url"].(string); sURL != "" {
+						urlStr = sURL
+					}
+					if sTitle, _ := snapRes["title"].(string); sTitle != "" {
+						titleStr = sTitle
+					}
+					if diff := sc.recordAndDiffSnapshot(tabID, urlStr, titleStr, snap); diff != nil {
+						result["snapshotDiff"] = diff
+					}
 				}
 			}
 		}
@@ -348,6 +391,7 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 	}
 	if a.Action == "tab_close" {
 		sc.forgetActivityTab(a.TabID)
+		sc.deleteLastSnapshot(a.TabID)
 	} else if agent {
 		tabID, _ := result["tabID"].(string)
 		url, _ := result["url"].(string)
@@ -480,4 +524,20 @@ func extensionFrame(result map[string]any) (streamFrame, error) {
 		return frame, errors.New("invalid Chrome screenshot")
 	}
 	return frame, nil
+}
+
+func floatFromAny(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case json.Number:
+		f, err := n.Float64()
+		return f, err == nil
+	default:
+		return 0, false
+	}
 }

@@ -21,8 +21,10 @@ const (
 	maxNetworkEntries     = 60
 	maxNetworkBodies      = 5
 	maxNetworkBodyBytes   = 4096
+	maxNetworkScanBytes   = maxNetworkBodyBytes * 4
 	maxDownloadPreviews   = 3
 	maxDownloadPreviewLen = 16384
+	maxDownloadScanBytes  = maxDownloadPreviewLen * 2
 )
 
 // NetworkEntry represents one sanitized XHR/Fetch/Document network exchange
@@ -44,12 +46,17 @@ type NetworkEntry struct {
 	startedAt     time.Time
 }
 
+const secretJSONFieldNames = `token|auth_?token|access_?token|refresh_?token|id_?token|csrf_?token|session_?token|api_?key|secret|password|passwd|passphrase|private_?key|client_?secret|session_?id|set-?cookie|cookie|authorization`
+
 var (
-	sensitiveQueryKeyRe = regexp.MustCompile(`(?i)(token|key|secret|auth|sig|signature|code|passw|pwd|session|cookie|jwt|cred|nonce|csrf)`)
-	sensitiveEndpointRe = regexp.MustCompile(`(?i)(/auth|/login|/signin|/oauth|/token|/session|/secret|/credential|/password|/cookie|/jwt)`)
-	secretBodyTokenRe   = regexp.MustCompile(`(?i)(Bearer\s+[A-Za-z0-9._~+/-]+=*|sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{16,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|-----BEGIN [A-Z ]+PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+PRIVATE KEY-----)`)
-	secretJSONFieldRe   = regexp.MustCompile(`(?i)("(?:token|auth_?token|access_?token|refresh_?token|id_?token|api_?key|secret|password|passwd|private_?key|client_?secret|session_?id|cookie|authorization)"\s*:\s*)"([^"\\]|\\.)*"`)
-	sensitiveFileNameRe = regexp.MustCompile(`(?i)(^\.env|\.env\.|secret|private.?key|id_rsa|id_ed25519|credential|password|passwd|\.pem$|\.key$|\.p12$|\.pfx$)`)
+	sensitiveQueryKeyRe   = regexp.MustCompile(`(?i)(token|key|secret|auth|sig|signature|code|passw|pwd|session|cookie|jwt|cred|nonce|csrf)`)
+	sensitiveEndpointRe   = regexp.MustCompile(`(?i)(/auth|/login|/signin|/oauth|/token|/session|/secret|/credential|/password|/cookie|/jwt)`)
+	secretBodyTokenRe     = regexp.MustCompile(`(?i)(Bearer\s+[A-Za-z0-9._~+/-]+=*|sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{16,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----)`)
+	secretPEMTailRe       = regexp.MustCompile(`(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$`)
+	secretJWTTailRe       = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*)?$`)
+	secretJSONFieldRe     = regexp.MustCompile(`(?i)("(?:` + secretJSONFieldNames + `)"\s*:\s*)"(?:[^"\\]|\\.)*"`)
+	secretJSONFieldTailRe = regexp.MustCompile(`(?i)("(?:` + secretJSONFieldNames + `)"\s*:\s*)"(?:[^"\\]|\\.)*$`)
+	sensitiveFileNameRe   = regexp.MustCompile(`(?i)(^\.env|\.env\.|secret|private.?key|id_rsa|id_ed25519|credential|password|passwd|passphrase|token|auth|cookie|\.pem$|\.key$|\.p12$|\.pfx$)`)
 )
 
 func sanitizeNetworkURL(raw string) string {
@@ -74,8 +81,40 @@ func sanitizeNetworkURL(raw string) string {
 
 func redactBodySecrets(raw string) string {
 	s := secretBodyTokenRe.ReplaceAllString(raw, "[REDACTED]")
+	s = secretPEMTailRe.ReplaceAllString(s, "[REDACTED]")
+	s = secretJWTTailRe.ReplaceAllString(s, "[REDACTED]")
 	s = secretJSONFieldRe.ReplaceAllString(s, `$1"[REDACTED]"`)
+	s = secretJSONFieldTailRe.ReplaceAllString(s, `$1"[REDACTED]"`)
 	return s
+}
+
+func trimIncompleteUTF8Tail(b []byte) []byte {
+	for i := 0; i < 3 && len(b) > 0 && !utf8.Valid(b); i++ {
+		b = b[:len(b)-1]
+	}
+	return b
+}
+
+// redactAndTruncatePreview redacts secrets on a larger bounded buffer before
+// slicing to preview length, then re-runs tail redaction so secrets spanning
+// either the scan boundary or preview boundary cannot leak.
+func redactAndTruncatePreview(raw []byte, maxPreviewBytes, maxScanBytes int) (string, bool, bool) {
+	scanTruncated := len(raw) > maxScanBytes
+	scan := raw
+	if scanTruncated {
+		scan = trimIncompleteUTF8Tail(raw[:maxScanBytes])
+	}
+	if !utf8.Valid(scan) {
+		return "", false, false
+	}
+	redacted := redactBodySecrets(string(scan))
+	sliced := redacted
+	previewTruncated := len(redacted) > maxPreviewBytes
+	if previewTruncated {
+		b := trimIncompleteUTF8Tail([]byte(redacted[:maxPreviewBytes]))
+		sliced = redactBodySecrets(string(b))
+	}
+	return sliced, scanTruncated || previewTruncated, true
 }
 
 func isPreviewableMime(mimeType string) bool {
@@ -240,19 +279,15 @@ func (sc *scope) performNetwork(ctx context.Context, a Action) map[string]any {
 				return bErr
 			}))
 			cancel()
-			if err != nil || len(rawBody) == 0 || !utf8.Valid(rawBody) {
+			if err != nil || len(rawBody) == 0 {
+				continue
+			}
+			preview, truncated, ok := redactAndTruncatePreview(rawBody, maxNetworkBodyBytes, maxNetworkScanBytes)
+			if !ok {
 				continue
 			}
 			fetched++
-			truncated := len(rawBody) > maxNetworkBodyBytes
-			slice := rawBody
-			if truncated {
-				slice = rawBody[:maxNetworkBodyBytes]
-				for len(slice) > 0 && !utf8.Valid(slice) {
-					slice = slice[:len(slice)-1]
-				}
-			}
-			entry.BodyPreview = redactBodySecrets(string(slice))
+			entry.BodyPreview = preview
 			entry.BodyTruncated = truncated
 		}
 	}
@@ -286,21 +321,15 @@ func readSafeDownloadPreview(root, id, filename string) (string, bool, error) {
 		return "", false, err
 	}
 	defer f.Close()
-	buf, err := io.ReadAll(io.LimitReader(f, maxDownloadPreviewLen+1))
+	buf, err := io.ReadAll(io.LimitReader(f, maxDownloadScanBytes+1))
 	if err != nil {
 		return "", false, err
 	}
-	if !utf8.Valid(buf) {
+	preview, truncated, ok := redactAndTruncatePreview(buf, maxDownloadPreviewLen, maxDownloadScanBytes)
+	if !ok {
 		return "", false, nil
 	}
-	truncated := len(buf) > maxDownloadPreviewLen
-	if truncated {
-		buf = buf[:maxDownloadPreviewLen]
-		for len(buf) > 0 && !utf8.Valid(buf) {
-			buf = buf[:len(buf)-1]
-		}
-	}
-	return redactBodySecrets(string(buf)), truncated, nil
+	return preview, truncated, nil
 }
 
 func (sc *scope) performDownloads(ctx context.Context, a Action) (map[string]any, error) {
@@ -364,7 +393,9 @@ func (sc *scope) performDownloads(ctx context.Context, a Action) (map[string]any
 			row["error"] = d.Error
 		}
 		if a.IncludeBody && d.Status == "completed" && previews < maxDownloadPreviews && i >= len(items)-maxDownloadPreviews {
-			if preview, trunc, err := readSafeDownloadPreview(root, d.ID, d.Filename); err == nil && preview != "" {
+			if root == "" {
+				row["previewUnavailable"] = "Desktop Window mode saves downloads directly via Chrome; use Background or Temporary mode for managed body previews"
+			} else if preview, trunc, err := readSafeDownloadPreview(root, d.ID, d.Filename); err == nil && preview != "" {
 				row["preview"] = preview
 				if trunc {
 					row["previewTruncated"] = true

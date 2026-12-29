@@ -37,8 +37,8 @@ func TestRunWithTransientNavRetryReadOnlyRecoversOnceAndWrapsPersistentError(t *
 	ctx := context.Background()
 	noWait := func(context.Context) error { return nil }
 
-	// 1. Read-only actions (snapshot, screenshot, evaluate) retry once and succeed.
-	for _, act := range []string{"snapshot", "screenshot", "evaluate"} {
+	// 1. Strictly side-effect-free actions (snapshot, screenshot) retry once and succeed.
+	for _, act := range []string{"snapshot", "screenshot"} {
 		attempts := 0
 		res, err := runWithTransientNavRetry(ctx, act, func() bool { return true }, noWait, func() (map[string]any, error) {
 			attempts++
@@ -63,21 +63,21 @@ func TestRunWithTransientNavRetryReadOnlyRecoversOnceAndWrapsPersistentError(t *
 		t.Fatalf("expected recoverable actionConflictError after 2 attempts, got attempts=%d err=%v", attempts, err)
 	}
 
-	// 3. Mutating actions (click, type) are NEVER retried on transient nav error.
-	for _, mutAct := range []string{"click", "type", "navigate"} {
+	// 3. Mutating or potentially side-effecting actions (click, type, navigate, evaluate) are NEVER retried.
+	for _, mutAct := range []string{"click", "type", "navigate", "evaluate"} {
 		mutAttempts := 0
 		_, mutErr := runWithTransientNavRetry(ctx, mutAct, func() bool { return true }, noWait, func() (map[string]any, error) {
 			mutAttempts++
 			return nil, errors.New("Inspected target navigated or closed (-32000)")
 		})
 		if mutAttempts != 1 || mutErr == nil {
-			t.Fatalf("mutating action %s must not auto-retry, got attempts=%d err=%v", mutAct, mutAttempts, mutErr)
+			t.Fatalf("action %s must not auto-retry, got attempts=%d err=%v", mutAct, mutAttempts, mutErr)
 		}
 	}
 
 	// 4. Takeover / manual control aborts retry immediately.
 	takeoverAttempts := 0
-	_, tkErr := runWithTransientNavRetry(ctx, "evaluate", func() bool { return false }, noWait, func() (map[string]any, error) {
+	_, tkErr := runWithTransientNavRetry(ctx, "snapshot", func() bool { return false }, noWait, func() (map[string]any, error) {
 		takeoverAttempts++
 		return nil, errors.New("Execution context was destroyed. (-32000)")
 	})

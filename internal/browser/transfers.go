@@ -123,6 +123,13 @@ func (s *Service) serveTransfer(w http.ResponseWriter, r *http.Request) {
 	} else if download.Status != "completed" {
 		err = errors.New("download is not complete")
 	} else if strings.HasSuffix(r.URL.Path, "/download-save") {
+		sc.workflows.mu.Lock()
+		managedRoot := sc.workflows.root
+		sc.workflows.mu.Unlock()
+		if managedRoot == "" {
+			fail(w, 409, errors.New("downloads in Desktop Window mode are saved directly by Chrome"))
+			return
+		}
 		s.mu.Lock()
 		dialog := s.saveFileDialog
 		s.mu.Unlock()

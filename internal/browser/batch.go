@@ -277,6 +277,9 @@ func (s *Service) executeExtensionBatch(ctx context.Context, sc *scope, a Action
 			}
 			return attachBatch(lastResult, false, true, "manual_control", i+1, rawStep.Action, "manual control is active"), nil
 		}
+		if lastResult != nil && lastResult["activeDialog"] != nil {
+			return attachBatch(lastResult, true, true, "active_dialog", 0, "", ""), nil
+		}
 		stepAct := rawStep.toAction()
 		res, err := sc.extension.call(ctx, struct {
 			Action

@@ -36,7 +36,7 @@ func isTransientNavigationCDPError(err error) bool {
 
 func isRetryableReadOnlyBrowserAction(action string) bool {
 	switch strings.ToLower(strings.TrimSpace(action)) {
-	case "snapshot", "screenshot", "evaluate":
+	case "snapshot", "screenshot":
 		return true
 	default:
 		return false
@@ -97,7 +97,7 @@ func (sc *scope) waitBriefNavigationSettle(ctx context.Context) error {
 }
 
 // runWithTransientNavRetry executes fn once and, for read-only inspection
-// actions (snapshot/screenshot/evaluate) hitting a transient CDP -32000
+// actions (snapshot/screenshot) hitting a transient CDP -32000
 // navigation error, waits briefly for navigation to settle and retries once.
 // If the retry still hits a transient navigation error, wraps it as a
 // recoverable actionConflictError (HTTP 409) with explicit retry guidance.

@@ -262,7 +262,7 @@ export function snapshot(opts) {
   return { text: (baseText + extra).slice(0, 32768), controls, totalControls, viewport };
 }
 
-export function locatePageElement(opts) {
+export function findPageElement(opts) {
   function parseTextSel(raw) {
     const s = typeof raw === "string" ? raw.trim() : "";
     if (!s) return null;
@@ -298,7 +298,9 @@ export function locatePageElement(opts) {
           const el = list[i];
           const tx = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
           const aria = (el.getAttribute?.("aria-label") || "").replace(/\s+/g, " ").trim();
-          const texts = [tx, aria].filter(Boolean);
+          const val = (el.localName === "input" && (el.type === "submit" || el.type === "button" || el.type === "reset"))
+            ? (el.value || "").replace(/\s+/g, " ").trim() : "";
+          const texts = [tx, aria, val].filter(Boolean);
           let exactHit = false, subHit = false, minLen = Infinity;
           for (const s of texts) {
             const low = s.toLowerCase();
@@ -330,37 +332,38 @@ export function locatePageElement(opts) {
     }
     return dq(root);
   }
-  function findEl() {
-    if (opts.refKey) {
-      const reg = globalThis[Symbol.for("hoxi.browser.refs.v1")];
-      if (reg && reg.has(opts.refKey)) {
-        const el = reg.get(opts.refKey).deref();
-        if (!el || !el.isConnected) return { stale: true };
-        return { el };
-      }
+  if (opts.refKey) {
+    const reg = globalThis[Symbol.for("hoxi.browser.refs.v1")];
+    if (reg && reg.has(opts.refKey)) {
+      const el = reg.get(opts.refKey).deref();
+      if (!el || !el.isConnected) return { stale: true };
+      return { el };
     }
-    let root = document;
-    const path = Array.isArray(opts.shadowPath) ? opts.shadowPath : [];
-    if (path.length) {
-      for (const hostSel of path) {
-        let h; try { h = root.querySelector(hostSel); } catch (err) { return { invalid: String(err?.message || err) }; }
-        if (!h || !h.shadowRoot) return { el: null };
-        root = h.shadowRoot;
-      }
-      return queryOneRoot(root, opts.selector, false);
-    }
-    if (typeof opts.selector === "string" && opts.selector.includes(">>>")) {
-      const parts = opts.selector.split(">>>").map(s => s.trim()).filter(Boolean);
-      for (let i = 0; i < parts.length - 1; i++) {
-        let h; try { h = root.querySelector(parts[i]); } catch (err) { return { invalid: String(err?.message || err) }; }
-        if (!h || !h.shadowRoot) return { el: null };
-        root = h.shadowRoot;
-      }
-      return queryOneRoot(root, parts[parts.length - 1], false);
-    }
-    return queryOneRoot(document, opts.selector, true);
   }
-  const found = findEl();
+  let root = document;
+  const path = Array.isArray(opts.shadowPath) ? opts.shadowPath : [];
+  if (path.length) {
+    for (const hostSel of path) {
+      let h; try { h = root.querySelector(hostSel); } catch (err) { return { invalid: String(err?.message || err) }; }
+      if (!h || !h.shadowRoot) return { el: null };
+      root = h.shadowRoot;
+    }
+    return queryOneRoot(root, opts.selector, false);
+  }
+  if (typeof opts.selector === "string" && opts.selector.includes(">>>")) {
+    const parts = opts.selector.split(">>>").map(s => s.trim()).filter(Boolean);
+    for (let i = 0; i < parts.length - 1; i++) {
+      let h; try { h = root.querySelector(parts[i]); } catch (err) { return { invalid: String(err?.message || err) }; }
+      if (!h || !h.shadowRoot) return { el: null };
+      root = h.shadowRoot;
+    }
+    return queryOneRoot(root, parts[parts.length - 1], false);
+  }
+  return queryOneRoot(document, opts.selector, true);
+}
+
+export function locatePageElement(opts, findFn = findPageElement) {
+  const found = findFn(opts);
   if (found.stale) return { status: "stale" };
   if (found.invalid) return { status: "invalid_selector", blocker: found.invalid };
   const el = found.el;
@@ -430,6 +433,168 @@ export function locatePageElement(opts) {
     chosenX = okPt[0]; chosenY = okPt[1];
   }
   return { status: "ok", x: chosenX, y: chosenY, focused, isContentEditable: Boolean(el.isContentEditable) };
+}
+
+export function selectPageOption(opts, findFn = findPageElement) {
+  const found = findFn(opts);
+  if (found.stale) throw new Error(`Snapshot ref ${opts.refKey} is stale; call snapshot again`);
+  if (found.invalid) throw new Error(`Invalid selector "${opts.selector}" (${found.invalid})`);
+  const el = found.el;
+  if (!el) throw new Error("Element not found");
+  if (!(el instanceof HTMLSelectElement)) throw new Error("Target element is not a native <select>");
+  const want = String(opts.want || "");
+  const wl = want.trim().toLowerCase();
+  const optsList = Array.from(el.options);
+  const hit = optsList.find(o => o.value === want)
+    || optsList.find(o => (o.label || "").trim() === want.trim() || (o.text || "").trim() === want.trim())
+    || optsList.find(o => o.value.toLowerCase() === wl || (o.label || "").trim().toLowerCase() === wl || (o.text || "").trim().toLowerCase() === wl);
+  if (!hit) throw new Error("Option not found: " + want);
+  el.value = hit.value;
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true }));
+  return { selectedValue: hit.value, selectedText: (hit.label || hit.text || "").trim() };
+}
+
+export function findUploadFileInput(opts, findFn = findPageElement) {
+  const found = findFn(opts);
+  if (found.stale) throw new Error(`Snapshot ref ${opts.refKey} is stale`);
+  if (found.invalid) throw new Error(`Invalid selector "${opts.selector}" (${found.invalid})`);
+  const el = found.el;
+  if (!el) return null;
+  if (!(el instanceof HTMLInputElement) || (el.type || "").toLowerCase() !== "file") {
+    throw new Error('Target element is not an <input type="file">');
+  }
+  if (el.disabled) throw new Error("Target file input is disabled");
+  if (opts.fileCount > 1 && !el.multiple) throw new Error("Target file input does not accept multiple files");
+  return el;
+}
+
+export function clearActiveInput() {
+  let el = document.activeElement;
+  while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+  if (!el) return;
+  if (el instanceof HTMLInputElement) {
+    const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+    if (d && d.set) d.set.call(el, ""); else el.value = "";
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  } else if (el instanceof HTMLTextAreaElement) {
+    const d = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value");
+    if (d && d.set) d.set.call(el, ""); else el.value = "";
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  } else if (el.isContentEditable) {
+    el.textContent = "";
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+}
+
+export function checkPageText(want) {
+  const check = root => {
+    if (!root) return false;
+    const txt = root === document ? (document.body?.innerText || "") : (root.textContent || "");
+    if (txt.includes(want)) return true;
+    const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
+    for (let i = 0; i < all.length; i++) {
+      if (all[i].shadowRoot && check(all[i].shadowRoot)) return true;
+    }
+    return false;
+  };
+  return check(document);
+}
+
+export function buildLocateElementExpr(opts) {
+  return `(${locatePageElement.toString()})(${JSON.stringify(opts)}, ${findPageElement.toString()})`;
+}
+
+export function buildSelectOptionExpr(opts) {
+  return `(${selectPageOption.toString()})(${JSON.stringify(opts)}, ${findPageElement.toString()})`;
+}
+
+export function buildUploadInputExpr(opts) {
+  return `(${findUploadFileInput.toString()})(${JSON.stringify(opts)}, ${findPageElement.toString()})`;
+}
+
+const MAX_VIEWPORT_DIM = 4096;
+const MAX_VIEWPORT_PIXELS = 8388608;
+export const FULL_PAGE_HEIGHT_EXPR = "(()=>{const d=document.documentElement,b=document.body;return Math.max(d?d.scrollHeight:0,b?b.scrollHeight:0,d?d.offsetHeight:0)||0})()";
+
+export function parseViewport(a) {
+  if (!a || typeof a !== "object") return null;
+  const size = value => Number.isInteger(value) && value >= 1 && value <= MAX_VIEWPORT_DIM;
+  const scale = a.deviceScaleFactor === undefined || a.deviceScaleFactor === null ? 1 : a.deviceScaleFactor;
+  const fullPage = a.fullPage === undefined ? false : a.fullPage;
+  if (!size(a.width) || !size(a.height) || typeof scale !== "number" || !Number.isFinite(scale) ||
+    scale < 1 || scale > 2 || typeof fullPage !== "boolean" ||
+    Math.ceil(a.width * scale) * Math.ceil(a.height * scale) > MAX_VIEWPORT_PIXELS) {
+    return null;
+  }
+  return { width: a.width, height: a.height, deviceScaleFactor: scale, fullPage };
+}
+
+export function clampFullPageHeight(measured, width, deviceScaleFactor = 1, fallbackHeight = 1) {
+  const base = Number.isFinite(measured) && measured > 0 ? Math.ceil(measured) : Math.ceil(fallbackHeight || 1);
+  let height = Math.min(MAX_VIEWPORT_DIM, Math.max(1, base));
+  const scale = Number.isFinite(deviceScaleFactor) && deviceScaleFactor >= 1 ? deviceScaleFactor : 1;
+  if (Number.isFinite(width) && width > 0) {
+    const scaledWidth = Math.ceil(width * scale);
+    const maxHeight = Math.floor(MAX_VIEWPORT_PIXELS / (scaledWidth * scale));
+    if (maxHeight >= 1 && height > maxHeight) height = maxHeight;
+    while (height > 1 && scaledWidth * Math.ceil(height * scale) > MAX_VIEWPORT_PIXELS) height -= 1;
+  }
+  return Math.max(1, height);
+}
+
+export function resolveRefTarget(link, raw) {
+  const s = typeof raw === "string" ? raw.trim() : "";
+  if (!s || !s.startsWith("@")) return { selector: s, shadowPath: [], refKey: "" };
+  if (!/^@e([1-9][0-9]{0,2})$/.test(s)) throw new Error(`Invalid snapshot ref ${s}`);
+  const hit = link.snapshotRefs?.get(link.tabID)?.get(s);
+  if (!hit) throw new Error(`Snapshot ref ${s} not found or expired; call snapshot first`);
+  return typeof hit === "string" ? { selector: hit, shadowPath: [], refKey: s } : { ...hit, refKey: s };
+}
+
+const MOUSE_TYPES = new Set(["mousePressed", "mouseMoved", "mouseReleased"]);
+export const MOUSE_BUTTONS = new Set(["none", "left", "middle", "right"]);
+
+export function validatePointerInput(a) {
+  const bounded = (value, max) => Number.isInteger(value) && value >= 0 && value <= max;
+  const coordinate = value => Number.isFinite(value) && value >= 0 && value <= 16384;
+  if (!MOUSE_TYPES.has(a.type) || !MOUSE_BUTTONS.has(a.button) || !coordinate(a.x) || !coordinate(a.y) ||
+    !bounded(a.buttons, 7) || !bounded(a.clickCount, 3) || !bounded(a.modifiers, 15)) {
+    throw new Error("Invalid pointer input");
+  }
+  return {
+    type: a.type, x: a.x, y: a.y, button: a.button,
+    buttons: a.buttons, clickCount: a.clickCount, modifiers: a.modifiers,
+  };
+}
+
+export function storeSnapshotRefs(link, snap) {
+  if (!link.snapshotRefs) link.snapshotRefs = new Map();
+  const map = new Map();
+  const boxes = [];
+  const annotatedControls = [];
+  for (const c of snap?.controls || []) {
+    if (c?.ref && c?.selector) map.set(c.ref, { selector: c.selector, shadowPath: c.shadowPath || [] });
+    if (c?.ref && Array.isArray(c.box) && c.box.length === 4) {
+      boxes.push({ ref: c.ref, x: c.box[0], y: c.box[1], w: c.box[2], h: c.box[3] });
+      annotatedControls.push({ ref: c.ref, tag: c.tag, ...(c.role ? { role: c.role } : {}), text: c.text });
+    }
+  }
+  link.snapshotRefs.set(link.tabID, map);
+  return { boxes, annotatedControls };
+}
+
+export function isValidSnapshotRef(raw) {
+  return /^@e([1-9][0-9]{0,2})$/.test(String(raw || "").trim());
+}
+
+export function validateZoomInput(a) {
+  if (![a.x, a.y, a.scaleFactor].every(Number.isFinite) ||
+    a.x < 0 || a.y < 0 || a.x > 16384 || a.y > 16384 || a.scaleFactor < 0.25 || a.scaleFactor > 4) {
+    throw new Error("Invalid zoom input");
+  }
 }
 
 export function renderPageAnnotations(boxes) {

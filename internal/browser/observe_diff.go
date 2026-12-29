@@ -219,15 +219,35 @@ func (sc *scope) recordAndDiffSnapshot(tabID, url, title string, snap map[string
 		return nil
 	}
 	cur := summarizeSnapshot(url, title, snap)
+	sc.tabMu.Lock()
 	if sc.lastSnapshots == nil {
 		sc.lastSnapshots = make(map[string]tabSnapshotSummary)
 	}
 	prev, hadPrev := sc.lastSnapshots[tabID]
 	sc.lastSnapshots[tabID] = cur
+	sc.tabMu.Unlock()
 	if !hadPrev {
 		return nil
 	}
 	return computeSnapshotDiff(prev, cur)
+}
+
+func (sc *scope) deleteLastSnapshot(tabID string) {
+	if sc == nil || tabID == "" {
+		return
+	}
+	sc.tabMu.Lock()
+	delete(sc.lastSnapshots, tabID)
+	sc.tabMu.Unlock()
+}
+
+func (sc *scope) clearLastSnapshots() {
+	if sc == nil {
+		return
+	}
+	sc.tabMu.Lock()
+	clear(sc.lastSnapshots)
+	sc.tabMu.Unlock()
 }
 
 func actionSupportsIncludeSnapshot(act string) bool {
