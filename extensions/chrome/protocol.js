@@ -140,9 +140,47 @@ export function snapshot(opts) {
     return { r, cs };
   }
 
+  const SKIP_TEXT_TAGS = new Set(["style", "script", "noscript", "template"]);
   const candidates = [];
   const seen = new Set();
   const shadowTexts = [];
+
+  function extractVisibleShadowText(shadowRoot, budget) {
+    if (!shadowRoot || budget <= 0) return "";
+    const parts = [];
+    let total = 0;
+    const walkNodes = (node) => {
+      if (!node || total >= budget) return;
+      const nt = node.nodeType;
+      if (nt === 3) {
+        const s = (node.nodeValue || "").replace(/\s+/g, " ").trim();
+        if (s) {
+          const take = s.slice(0, budget - total);
+          parts.push(take);
+          total += take.length + 1;
+        }
+        return;
+      }
+      if (nt === 1) {
+        const tag = (node.localName || node.tagName || "").toLowerCase();
+        if (SKIP_TEXT_TAGS.has(tag)) return;
+        if (node.hidden) return;
+        try {
+          const st = node.style;
+          if (st && (st.display === "none" || st.visibility === "hidden" || st.visibility === "collapse")) return;
+          const cs = getComputedStyle(node);
+          if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse")) return;
+        } catch { /* ignore */ }
+      }
+      if (nt === 1 || nt === 11) {
+        for (let child = node.firstChild; child && total < budget; child = child.nextSibling) {
+          walkNodes(child);
+        }
+      }
+    };
+    walkNodes(shadowRoot);
+    return parts.join(" ").slice(0, budget);
+  }
 
   function collectRoot(root, shadowPath, depth) {
     if (!root || depth > 5) return;
@@ -151,7 +189,7 @@ export function snapshot(opts) {
       const el = all[i];
       if (el.shadowRoot) {
         const hostSel = selectorInRoot(el, root);
-        const st = clean(el.shadowRoot.textContent, 4096);
+        const st = extractVisibleShadowText(el.shadowRoot, 4096);
         if (st) shadowTexts.push(st);
         collectRoot(el.shadowRoot, shadowPath.concat(hostSel), depth + 1);
       }
@@ -490,17 +528,44 @@ export function clearActiveInput() {
 }
 
 export function checkPageText(want) {
-  const check = root => {
-    if (!root) return false;
-    const txt = root === document ? (document.body?.innerText || "") : (root.textContent || "");
-    if (txt.includes(want)) return true;
+  const skipTags = new Set(["style", "script", "noscript", "template"]);
+  const shadowHasText = (shadowRoot) => {
+    const parts = [];
+    const walk = (node) => {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        const s = (node.nodeValue || "").replace(/\s+/g, " ").trim();
+        if (s) parts.push(s);
+        return;
+      }
+      if (node.nodeType === 1) {
+        const tag = (node.localName || node.tagName || "").toLowerCase();
+        if (skipTags.has(tag) || node.hidden) return;
+        try {
+          const cs = getComputedStyle(node);
+          if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse")) return;
+        } catch { /* ignore */ }
+      }
+      if (node.nodeType === 1 || node.nodeType === 11) {
+        for (let c = node.firstChild; c; c = c.nextSibling) walk(c);
+      }
+    };
+    walk(shadowRoot);
+    return parts.join(" ").includes(want);
+  };
+  const check = (root, depth) => {
+    if (!root || depth > 5) return false;
+    if (root === document && (document.body?.innerText || "").includes(want)) return true;
     const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
     for (let i = 0; i < all.length; i++) {
-      if (all[i].shadowRoot && check(all[i].shadowRoot)) return true;
+      if (all[i].shadowRoot) {
+        if (shadowHasText(all[i].shadowRoot)) return true;
+        if (check(all[i].shadowRoot, depth + 1)) return true;
+      }
     }
     return false;
   };
-  return check(document);
+  return check(document, 0);
 }
 
 export function buildLocateElementExpr(opts) {

@@ -256,6 +256,7 @@ func isReadToolAllowedInAgyOwnMCPCache(worktree, tool string, args map[string]in
 			filepath.Join(realRoot, BuiltInComputerMCPServerName, BuiltInComputerMCPToolName+".json"),
 			filepath.Join(realRoot, BuiltInWorkflowMCPServerName, BuiltInWorkflowMCPToolName+".json"),
 			filepath.Join(realRoot, BuiltInWorkflowMCPServerName, BuiltInQuestionMCPToolName+".json"),
+			filepath.Join(realRoot, BuiltInWorkflowMCPServerName, BuiltInPolicyStatusMCPToolName+".json"),
 			filepath.Join(realRoot, BuiltInMediaMCPServerName, BuiltInMediaImageToolName+".json"),
 			filepath.Join(realRoot, BuiltInMediaMCPServerName, BuiltInMediaVideoToolName+".json"),
 			filepath.Join(realRoot, BuiltInMediaMCPServerName, BuiltInMediaSpeechToolName+".json"),

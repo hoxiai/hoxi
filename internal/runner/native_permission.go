@@ -156,6 +156,9 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 				if err := s.enforceMCPGuard(ctx, cred, effRec, args, req.CallID); err != nil {
 					return err
 				}
+				if !req.ForceAsk && isBuiltInHoxiPolicyStatusMCPCall(req.ToolName, args) {
+					return nil
+				}
 			}
 			approved, reason := s.gateToolOrExplicitAsk(fakeHTTP, cred, req.ToolName, args, req.CallID, req.ForceAsk)
 			if !approved {

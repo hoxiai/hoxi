@@ -301,7 +301,7 @@ func (sc *scope) attachPostActionSnapshot(ctx context.Context, state State, acti
 	}
 	snapCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	snapRes, err := sc.performSnapshotWithOpts(snapCtx, true)
+	snapRes, err := sc.performSnapshotWithOpts(snapCtx, true, action.MaxTextChars)
 	if err != nil || snapRes == nil {
 		return
 	}

@@ -483,13 +483,23 @@ func (sc *scope) performInDir(ctx context.Context, callerDir string, a Action) (
 	case "zoom_reset":
 		return nil, sc.withTab(ctx, emulation.SetPageScaleFactor(1))
 	case "navigate":
-		return nil, sc.performNavigate(ctx, a)
+		if err := sc.performNavigate(ctx, a); err != nil {
+			return nil, err
+		}
+		return sc.applyPostActionWait(ctx, a, nil, false)
 	case "back", "forward", "reload":
-		return nil, sc.performReloadOrHistory(ctx, a)
+		if err := sc.performReloadOrHistory(ctx, a); err != nil {
+			return nil, err
+		}
+		return sc.applyPostActionWait(ctx, a, nil, false)
 	case "batch":
 		return sc.performBatch(ctx, callerDir, a)
 	case "click":
-		return sc.performClick(ctx, a)
+		extra, err := sc.performClick(ctx, a)
+		if err != nil {
+			return nil, err
+		}
+		return sc.applyPostActionWait(ctx, a, extra, true)
 	case "hover":
 		return sc.performHover(ctx, a)
 	case "drag":
@@ -534,9 +544,9 @@ func (sc *scope) performInDir(ctx context.Context, callerDir string, a Action) (
 		}
 		return sc.performScreenshot(ctx, a.Annotate)
 	case "snapshot":
-		return sc.performSnapshot(ctx, a.ViewportOnly)
+		return sc.performSnapshot(ctx, a.ViewportOnly, a.MaxTextChars)
 	case "evaluate":
-		return sc.performEvaluate(ctx, a.Text, a.TimeoutMs)
+		return sc.performEvaluateAction(ctx, callerDir, a)
 	case "tab_new":
 		u := strings.TrimSpace(a.URL)
 		prevTab := sc.tabID
@@ -545,6 +555,7 @@ func (sc *scope) performInDir(ctx context.Context, callerDir string, a Action) (
 			createReq = createReq.WithBrowserContextID(sc.browserContextID)
 		}
 		id, err := createReq.Do(cdp.WithExecutor(ctx, chromedp.FromContext(sc.browser).Browser))
+		var extra map[string]any
 		if err == nil {
 			sc.stopStream()
 			sc.setTabID(string(id))
@@ -561,13 +572,16 @@ func (sc *scope) performInDir(ctx context.Context, callerDir string, a Action) (
 					err = sc.startNavigation(ctx, Action{Action: "navigate", URL: u})
 				} else {
 					err = sc.performNavigate(ctx, Action{Action: "navigate", URL: u, WaitUntil: a.WaitUntil, TimeoutMs: a.TimeoutMs})
+					if err == nil {
+						extra, err = sc.applyPostActionWait(ctx, a, nil, false)
+					}
 				}
 			}
 			if err != nil && prevTab != "" && prevTab != string(id) && !sc.controlPending() {
 				sc.cleanupFailedNewTab(id, prevTab)
 			}
 		}
-		return nil, err
+		return extra, err
 	case "tab_select", "tab_close":
 		state, err := sc.state(ctx)
 		if err != nil {
@@ -676,6 +690,7 @@ func (sc *scope) releaseTab(id string) {
 		n.stop()
 		delete(sc.navigations, id)
 	}
+	delete(sc.frameContexts, id)
 	if sc.stream != nil && sc.stream.frame.TabID == id {
 		sc.stopStream()
 	}

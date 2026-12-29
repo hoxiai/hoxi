@@ -2,7 +2,10 @@ package browser
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -13,6 +16,16 @@ import (
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 )
+
+const (
+	networkIdleLongPollThreshold = 3 * time.Second
+	networkIdleDocThreshold      = 15 * time.Second
+)
+
+type inFlightRequest struct {
+	started    time.Time
+	isDocument bool
+}
 
 // Navigation is observed separately from frame delivery. A connected stream
 // can display an error page, and a successfully loaded page can lose its stream.
@@ -25,16 +38,17 @@ type Navigation struct {
 }
 
 type navigationTracker struct {
-	mu               sync.Mutex
-	state            Navigation
-	frame            cdp.FrameID
-	request          network.RequestID
-	documentFinished bool
-	domLoaded        bool
-	generation       uint64
-	cancel           context.CancelFunc
-	inFlight         map[network.RequestID]time.Time
-	lastActivity     time.Time
+	mu                sync.Mutex
+	state             Navigation
+	frame             cdp.FrameID
+	request           network.RequestID
+	documentFinished  bool
+	domLoaded         bool
+	generation        uint64
+	cancel            context.CancelFunc
+	inFlight          map[network.RequestID]inFlightRequest
+	lastActivity      time.Time
+	longPollThreshold time.Duration
 }
 
 func navigationAction(action string) bool {
@@ -131,36 +145,55 @@ func (n *navigationTracker) receive(raw any) {
 			n.lastActivity = now
 		}
 	case *network.EventRequestWillBeSent:
-		if event.Type != network.ResourceTypeWebSocket && event.Type != network.ResourceTypeEventSource {
+		reqURL := ""
+		if event.Request != nil {
+			reqURL = event.Request.URL
+		}
+		if !isNonBlockingNetworkIdleRequest(event.Type, reqURL) {
 			if n.inFlight == nil {
-				n.inFlight = make(map[network.RequestID]time.Time)
+				n.inFlight = make(map[network.RequestID]inFlightRequest)
 			}
 			if len(n.inFlight) >= 256 {
 				clear(n.inFlight)
 			}
-			n.inFlight[event.RequestID] = now
+			n.inFlight[event.RequestID] = inFlightRequest{
+				started:    now,
+				isDocument: event.Type == network.ResourceTypeDocument,
+			}
 			n.lastActivity = now
 		}
 		if event.FrameID == n.frame && event.Type == network.ResourceTypeDocument {
 			n.request = event.RequestID
-			n.state.URL = event.Request.URL
+			if event.Request != nil {
+				n.state.URL = event.Request.URL
+			}
 		}
 	case *network.EventResponseReceived:
-		if event.RequestID == n.request && event.Type == network.ResourceTypeDocument {
+		if event.RequestID == n.request && event.Type == network.ResourceTypeDocument && event.Response != nil {
 			n.state.HTTPStatus = int(event.Response.Status)
 		}
-		n.lastActivity = now
+		if _, tracked := n.inFlight[event.RequestID]; tracked {
+			if event.Response != nil && isStreamingNetworkResponse(event.Response) {
+				delete(n.inFlight, event.RequestID)
+			} else {
+				n.lastActivity = now
+			}
+		}
 	case *network.EventLoadingFailed:
-		delete(n.inFlight, event.RequestID)
-		n.lastActivity = now
+		if _, tracked := n.inFlight[event.RequestID]; tracked {
+			delete(n.inFlight, event.RequestID)
+			n.lastActivity = now
+		}
 		if event.RequestID != n.request || n.state.Status == "stopped" {
 			return
 		}
 		n.state.Status = "failed"
 		n.state.Error = navigationError(errors.New(event.ErrorText))
 	case *network.EventLoadingFinished:
-		delete(n.inFlight, event.RequestID)
-		n.lastActivity = now
+		if _, tracked := n.inFlight[event.RequestID]; tracked {
+			delete(n.inFlight, event.RequestID)
+			n.lastActivity = now
+		}
 		if event.RequestID == n.request {
 			n.documentFinished = true
 		}
@@ -191,6 +224,100 @@ func (n *navigationTracker) domReadySince(gen uint64) bool {
 	return n.domLoaded
 }
 
+var nonBlockingIdleHostSuffixes = []string{
+	"mmstat.com",
+	"arms-retcode.aliyuncs.com",
+	"retcode.aliyuncs.com",
+	"google-analytics.com",
+	"googletagmanager.com",
+	"doubleclick.net",
+	"googlesyndication.com",
+	"hm.baidu.com",
+	"cnzz.com",
+	"umeng.com",
+	"sentry.io",
+	"browser-intake-datadoghq.com",
+	"segment.io",
+	"mixpanel.com",
+	"amplitude.com",
+	"hotjar.com",
+	"clarity.ms",
+	"log.1688.com",
+	"fourier.alibaba.com",
+	"fourier.taobao.com",
+	"acjs.aliyun.com",
+	"ynuf.aliapp.org",
+}
+
+var nonBlockingIdlePathSegments = map[string]bool{
+	"heartbeat":    true,
+	"keepalive":    true,
+	"keep-alive":   true,
+	"beacon":       true,
+	"retcode":      true,
+	"longpoll":     true,
+	"long-poll":    true,
+	"long_poll":    true,
+	"telemetry":    true,
+	"alilog":       true,
+	"analytics":    true,
+	"ping":         true,
+	"comet":        true,
+	"eventsource":  true,
+	"event-stream": true,
+	"sse":          true,
+}
+
+func isNonBlockingNetworkIdleRequest(resType network.ResourceType, rawURL string) bool {
+	switch resType {
+	case network.ResourceTypeWebSocket,
+		network.ResourceTypeEventSource,
+		network.ResourceTypePing,
+		network.ResourceTypeCSPViolationReport,
+		network.ResourceTypeMedia:
+		return true
+	}
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u == nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	for _, suffix := range nonBlockingIdleHostSuffixes {
+		if host == suffix || strings.HasSuffix(host, "."+suffix) {
+			return true
+		}
+	}
+	for _, seg := range strings.Split(strings.ToLower(u.Path), "/") {
+		seg = strings.TrimSpace(seg)
+		if seg == "" {
+			continue
+		}
+		if nonBlockingIdlePathSegments[seg] {
+			return true
+		}
+		if dot := strings.LastIndexByte(seg, '.'); dot > 0 && nonBlockingIdlePathSegments[seg[:dot]] {
+			return true
+		}
+	}
+	return false
+}
+
+func isStreamingNetworkResponse(resp *network.Response) bool {
+	if resp == nil {
+		return false
+	}
+	if resp.Status == 101 {
+		return true
+	}
+	mimeType := strings.ToLower(strings.TrimSpace(resp.MimeType))
+	return strings.HasPrefix(mimeType, "text/event-stream") ||
+		strings.HasPrefix(mimeType, "application/x-ndjson")
+}
+
 func (n *navigationTracker) isNetworkIdle(quiet time.Duration) bool {
 	if n == nil {
 		return true
@@ -198,10 +325,18 @@ func (n *navigationTracker) isNetworkIdle(quiet time.Duration) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	now := time.Now()
+	longPollLimit := n.longPollThreshold
+	if longPollLimit <= 0 {
+		longPollLimit = networkIdleLongPollThreshold
+	}
 	active := 0
-	for id, started := range n.inFlight {
-		// Stale or streaming HTTP requests older than 15s should not block networkidle forever.
-		if now.Sub(started) > 15*time.Second {
+	for id, req := range n.inFlight {
+		limit := longPollLimit
+		if req.isDocument {
+			limit = networkIdleDocThreshold
+		}
+		// Streaming or long-polling HTTP requests open beyond threshold should not block networkidle.
+		if now.Sub(req.started) > limit {
 			delete(n.inFlight, id)
 			continue
 		}
@@ -218,16 +353,22 @@ func (sc *scope) trackNavigation(tab context.Context, id string) {
 	if sc.navigations == nil {
 		sc.navigations = make(map[string]*navigationTracker)
 	}
+	if sc.frameContexts == nil {
+		sc.frameContexts = make(map[string]*frameContextTracker)
+	}
 	if sc.navigations[id] != nil {
 		return
 	}
 	n := &navigationTracker{
 		frame:    cdp.FrameID(id),
 		state:    Navigation{Status: "ready"},
-		inFlight: make(map[network.RequestID]time.Time),
+		inFlight: make(map[network.RequestID]inFlightRequest),
 	}
 	sc.navigations[id] = n
 	chromedp.ListenTarget(tab, n.receive)
+	ft := newFrameContextTracker()
+	sc.frameContexts[id] = ft
+	chromedp.ListenTarget(tab, ft.receive)
 	if sc.window {
 		chromedp.ListenTarget(tab, func(ev any) { sc.observeActivityDialog(id, ev) })
 	}
@@ -420,4 +561,150 @@ func (sc *scope) performReloadOrHistory(ctx context.Context, a Action) error {
 		sc.waitNavNetworkIdle(ctx, resolveNavTimeout(ctx, a.TimeoutMs, 8*time.Second))
 	}
 	return nil
+}
+
+func (sc *scope) applyPostActionWait(ctx context.Context, a Action, extra map[string]any, isClick bool) (map[string]any, error) {
+	hiddenText := strings.TrimSpace(a.WaitForHiddenText)
+	waitSel := strings.TrimSpace(a.WaitForSelector)
+	if hiddenText == "" && waitSel == "" {
+		return extra, nil
+	}
+	postWait, err := sc.waitPostActionReady(ctx, hiddenText, waitSel, a.TimeoutMs, isClick)
+	if err != nil {
+		return nil, err
+	}
+	if postWait == nil {
+		return extra, nil
+	}
+	if extra == nil {
+		extra = map[string]any{}
+	}
+	extra["postWait"] = postWait
+	return extra, nil
+}
+
+func (sc *scope) waitPostActionReady(ctx context.Context, hiddenText, waitSel string, timeoutMs int, isClick bool) (map[string]any, error) {
+	start := time.Now()
+	budget := 5 * time.Second
+	if timeoutMs > 0 {
+		budget = time.Duration(timeoutMs) * time.Millisecond
+		if budget < 100*time.Millisecond {
+			budget = 100 * time.Millisecond
+		}
+		if budget > 30*time.Second {
+			budget = 30 * time.Second
+		}
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		if rem := time.Until(deadline) - agentNavStateReserve; rem > 0 && rem < budget {
+			if rem < 300*time.Millisecond {
+				rem = 300 * time.Millisecond
+			}
+			budget = rem
+		}
+	}
+	deadline := start.Add(budget)
+
+	var target snapshotTarget
+	if waitSel != "" {
+		var err error
+		target, err = sc.resolveTarget(sc.tabID, waitSel)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// After a SPA click, wait one short frame before checking waitForHiddenText-only
+	// so newly mounted loading skeletons are observed before settling.
+	if isClick && hiddenText != "" && waitSel == "" {
+		settle := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-settle.C:
+		case <-ctx.Done():
+			settle.Stop()
+			return nil, ctx.Err()
+		}
+	}
+
+	for {
+		if sc.manual || sc.controlPending() {
+			return map[string]any{"matched": false, "interrupted": true, "waitedMs": int(time.Since(start).Milliseconds())}, nil
+		}
+		if sc.workflows != nil && sc.tabID != "" {
+			if wf := sc.workflows.snapshot(sc.tabID); wf.Dialog != nil {
+				return map[string]any{"matched": false, "interrupted": true, "waitedMs": int(time.Since(start).Milliseconds())}, nil
+			}
+		}
+
+		ready := true
+		if hiddenText != "" {
+			needleJSON, _ := json.Marshal(hiddenText)
+			expr := checkTextPresenceJS + "(" + string(needleJSON) + ")"
+			found, err := sc.evalBoolAnyFrame(ctx, expr)
+			if err != nil {
+				if isTransientNavigationCDPError(err) && time.Now().Before(deadline) {
+					ready = false
+				} else {
+					return nil, err
+				}
+			} else if found {
+				ready = false
+			}
+		}
+		if ready && waitSel != "" {
+			var visible bool
+			var err error
+			if target.BackendNodeID != 0 {
+				err = sc.withTab(ctx, chromedp.ActionFunc(func(tctx context.Context) error {
+					_, visible = probeBackendDOMNode(tctx, target.BackendNodeID)
+					return nil
+				}))
+			} else {
+				optsJSON, _ := json.Marshal(map[string]any{
+					"refKey":     target.RefKey,
+					"selector":   target.Selector,
+					"shadowPath": target.ShadowPath,
+				})
+				expr := checkSelectorPresenceJS + "(" + string(optsJSON) + ")"
+				var probe struct {
+					Visible bool   `json:"visible"`
+					Invalid string `json:"invalid"`
+				}
+				err = sc.withTab(ctx, chromedp.ActionFunc(func(tctx context.Context) error {
+					return sc.evalInFrameJSON(tctx, target.FrameID, expr, &probe)
+				}))
+				if err == nil && probe.Invalid != "" {
+					return nil, actionConflictError{msg: fmt.Sprintf("invalid waitForSelector %q (%s); use a valid CSS selector, :has-text(\"...\"), or a @eN ref from snapshot", waitSel, probe.Invalid)}
+				}
+				visible = probe.Visible
+			}
+			if err != nil {
+				var conflictErr actionConflictError
+				if errors.As(err, &conflictErr) {
+					return nil, err
+				}
+				if isTransientNavigationCDPError(err) && time.Now().Before(deadline) {
+					ready = false
+				} else {
+					return nil, err
+				}
+			} else if !visible {
+				ready = false
+			}
+		}
+
+		if ready {
+			return map[string]any{"matched": true, "waitedMs": int(time.Since(start).Milliseconds())}, nil
+		}
+		if time.Now().After(deadline) {
+			return map[string]any{"matched": false, "waitedMs": int(time.Since(start).Milliseconds())}, nil
+		}
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		}
+	}
 }

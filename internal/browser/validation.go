@@ -57,8 +57,51 @@ func validateAction(a Action, agent bool) error {
 	if a.Clear && a.Action != "type" {
 		return errors.New("clear is only valid for type")
 	}
-	if a.TimeoutMs != 0 && a.Action != "wait" && a.Action != "evaluate" && a.Action != "downloads" && !navigationAction(a.Action) && a.Action != "tab_new" {
-		return errors.New("timeoutMs is only valid for wait, evaluate, downloads, or navigation actions")
+	hasPostWait := a.WaitForHiddenText != "" || a.WaitForSelector != ""
+	if hasPostWait {
+		if !agent || (!navigationAction(a.Action) && a.Action != "tab_new" && a.Action != "click") {
+			return errors.New("waitForHiddenText and waitForSelector are only valid for agent navigate, tab_new, reload, back, forward, or click")
+		}
+		if (a.WaitForHiddenText != "" && strings.TrimSpace(a.WaitForHiddenText) == "") ||
+			(a.WaitForSelector != "" && strings.TrimSpace(a.WaitForSelector) == "") {
+			return errors.New("waitForHiddenText and waitForSelector must not be whitespace-only")
+		}
+		if len(strings.TrimSpace(a.WaitForHiddenText)) > 512 || len(strings.TrimSpace(a.WaitForSelector)) > 512 {
+			return errors.New("waitForHiddenText and waitForSelector must be at most 512 characters")
+		}
+	}
+	if a.Frame != "" {
+		if !agent || a.Action != "evaluate" {
+			return errors.New("frame is only valid for agent evaluate")
+		}
+		if strings.TrimSpace(a.Frame) == "" {
+			return errors.New("frame selector must not be whitespace-only")
+		}
+		if len(strings.TrimSpace(a.Frame)) > 512 {
+			return errors.New("frame selector must be at most 512 characters")
+		}
+	}
+	if a.SaveTo != "" {
+		if !agent || a.Action != "evaluate" {
+			return errors.New("saveTo is only valid for agent evaluate")
+		}
+		if strings.TrimSpace(a.SaveTo) == "" {
+			return errors.New("saveTo path must not be whitespace-only")
+		}
+		if len(strings.TrimSpace(a.SaveTo)) > 512 {
+			return errors.New("saveTo path must be at most 512 characters")
+		}
+	}
+	if a.MaxTextChars != 0 {
+		if a.Action != "snapshot" && !a.IncludeSnapshot {
+			return errors.New("maxTextChars is only valid for snapshot or actions with includeSnapshot=true")
+		}
+		if a.MaxTextChars < 1 || a.MaxTextChars > maxSnapshotTextChars {
+			return errors.New("maxTextChars must be between 1 and 65536")
+		}
+	}
+	if a.TimeoutMs != 0 && a.Action != "wait" && a.Action != "evaluate" && a.Action != "downloads" && !navigationAction(a.Action) && a.Action != "tab_new" && !(a.Action == "click" && hasPostWait) {
+		return errors.New("timeoutMs is only valid for wait, evaluate, downloads, navigation actions, or click with post-wait")
 	}
 	if a.TimeoutMs < 0 || a.TimeoutMs > 30000 {
 		return errors.New("timeoutMs must be between 0 and 30000")

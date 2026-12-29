@@ -258,10 +258,25 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 		a.Files = absPaths
 		uploadedRelNames = relNames
 	}
-	if path == "action" && (a.Action == "locate" || a.Action == "network" || a.Action == "downloads" || strings.TrimSpace(a.Target) != "") {
-		fail(w, 409, errors.New("action '"+a.Action+"' (or visual target) requires a Hoxi-managed browser (Desktop Window, Background, or Temporary)"))
+	if path == "action" && (a.Action == "locate" || a.Action == "network" || a.Action == "downloads" || strings.TrimSpace(a.Target) != "" || strings.TrimSpace(a.Frame) != "") {
+		fail(w, 409, errors.New("action '"+a.Action+"' (or visual target / iframe evaluate) requires a Hoxi-managed browser (Desktop Window, Background, or Temporary)"))
 		return
 	}
+	var saveToPath string
+	if path == "action" && a.Action == "evaluate" && strings.TrimSpace(a.SaveTo) != "" {
+		if _, _, err := resolveSafeEvaluateSavePath(callerDir, a.SaveTo); err != nil {
+			fail(w, 409, err)
+			return
+		}
+		saveToPath = strings.TrimSpace(a.SaveTo)
+		a.SaveTo = ""
+	}
+	maxTextChars := a.MaxTextChars
+	a.MaxTextChars = 0
+	waitHiddenText := strings.TrimSpace(a.WaitForHiddenText)
+	waitSel := strings.TrimSpace(a.WaitForSelector)
+	a.WaitForHiddenText = ""
+	a.WaitForSelector = ""
 	var cropRegion *ScreenshotRegion
 	if path == "action" && a.Action == "screenshot" && a.Region != nil {
 		cp := *a.Region
@@ -324,6 +339,37 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 		fail(w, 502, err)
 		return
 	}
+	if saveToPath != "" {
+		rawEval, _ := result["result"].(string)
+		var unquoted string
+		if strings.HasPrefix(rawEval, "\"") && json.Unmarshal([]byte(rawEval), &unquoted) == nil {
+			rawEval = unquoted
+		}
+		urlStr, _ := result["url"].(string)
+		saved, sErr := finalizeEvaluateSaveTo(callerDir, saveToPath, rawEval, urlStr, "")
+		if sErr != nil {
+			fail(w, 409, sErr)
+			return
+		}
+		delete(result, "result")
+		for k, v := range saved {
+			result[k] = v
+		}
+	}
+	if agent && path == "action" && (waitHiddenText != "" || waitSel != "") {
+		if waitHiddenText != "" {
+			_, _ = sc.extension.call(ctx, struct {
+				Action
+				Activity bool `json:"agentActivity,omitempty"`
+			}{Action{Action: "wait", Text: waitHiddenText, State: "hidden", TimeoutMs: a.TimeoutMs}, false})
+		}
+		if waitSel != "" {
+			_, _ = sc.extension.call(ctx, struct {
+				Action
+				Activity bool `json:"agentActivity,omitempty"`
+			}{Action{Action: "wait", Selector: waitSel, State: "visible", TimeoutMs: a.TimeoutMs}, false})
+		}
+	}
 	if cropRegion != nil {
 		rawB64, _ := result["image"].(string)
 		if rawB64 == "" {
@@ -360,6 +406,7 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 		urlStr, _ := result["url"].(string)
 		titleStr, _ := result["title"].(string)
 		if existingSnap, ok := result["snapshot"].(map[string]any); ok {
+			applyMaxTextCharsToSnapshotMap(existingSnap, maxTextChars)
 			if diff := sc.recordAndDiffSnapshot(tabID, urlStr, titleStr, existingSnap); diff != nil {
 				result["snapshotDiff"] = diff
 			}
@@ -369,6 +416,7 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 				Activity bool `json:"agentActivity,omitempty"`
 			}{Action{Action: "snapshot", ViewportOnly: true}, false}); sErr == nil && snapRes != nil {
 				if snap, ok := snapRes["snapshot"].(map[string]any); ok {
+					applyMaxTextCharsToSnapshotMap(snap, maxTextChars)
 					result["snapshot"] = snap
 					if sTab, _ := snapRes["tabID"].(string); sTab != "" {
 						tabID = sTab
@@ -524,6 +572,17 @@ func extensionFrame(result map[string]any) (streamFrame, error) {
 		return frame, errors.New("invalid Chrome screenshot")
 	}
 	return frame, nil
+}
+
+func applyMaxTextCharsToSnapshotMap(snap map[string]any, maxTextChars int) {
+	if snap == nil || maxTextChars <= 0 {
+		return
+	}
+	limit := resolveSnapshotMaxTextChars(maxTextChars)
+	if txt, ok := snap["text"].(string); ok && len([]rune(txt)) > limit {
+		snap["text"] = truncateRunes(txt, limit)
+		snap["textTruncated"] = true
+	}
 }
 
 func floatFromAny(v any) (float64, bool) {

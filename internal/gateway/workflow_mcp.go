@@ -447,16 +447,26 @@ func (g *Gateway) dispatchWorkflowMCP(
 	case "ping":
 		return map[string]any{}, nil
 	case "tools/list":
-		catalog := g.discoverWorkflowCatalog(r.Context(), grant)
+		catalog, mountedEndpoints, unreadyEndpoints := g.discoverWorkflowCatalogDetailed(r.Context(), grant)
 		metaList := make([]runner.WorkflowToolMetadata, 0, len(catalog))
 		for _, entry := range catalog {
 			metaList = append(metaList, entry.Meta)
 		}
-		allowed := g.runner.FilterWorkflowAllowedTools(grant.sessionID, grant.mode, metaList)
-		approvalGated := g.runner.FilterWorkflowApprovalGatedTools(grant.sessionID, grant.mode, metaList)
 		scopeAppID, scopeStoreID, scopeLeaseID := g.resolveWorkflowScope(grant, workflowRunOptions{})
+		scopeCtx := runner.WorkflowScopeContext{
+			AppID:     scopeAppID,
+			StoreID:   scopeStoreID,
+			LeaseID:   scopeLeaseID,
+			Directory: grant.directory,
+		}
+		allowed := g.runner.FilterWorkflowAllowedToolsWithScope(grant.sessionID, grant.mode, metaList, scopeCtx)
+		approvalGated := g.runner.FilterWorkflowApprovalGatedTools(grant.sessionID, grant.mode, metaList)
 		leasedActions := g.runner.ActiveAutonomyLeaseActions(scopeAppID, scopeStoreID, scopeLeaseID)
-		tools := []map[string]any{workflowMCPToolDefinition(allowed, approvalGated, leasedActions)}
+		localWorkAllowed := g.isWorkflowLocalWorkAllowed(grant)
+		tools := []map[string]any{
+			workflowMCPToolDefinitionWithMounted(allowed, approvalGated, leasedActions, mountedEndpoints, unreadyEndpoints, localWorkAllowed),
+			policyStatusMCPToolDefinition(),
+		}
 		if !strings.EqualFold(strings.TrimSpace(grant.runtime), string(runner.RuntimeNative)) {
 			tools = append(tools, questionMCPToolDefinition())
 		}
@@ -472,6 +482,8 @@ func (g *Gateway) dispatchWorkflowMCP(
 		switch params.Name {
 		case runner.BuiltInWorkflowMCPToolName:
 			return g.executeWorkflowMCPTool(r, grant, key, params.Arguments, progress)
+		case runner.BuiltInPolicyStatusMCPToolName:
+			return g.executePolicyStatusMCPTool(r, grant, key, params.Arguments)
 		case runner.BuiltInQuestionMCPToolName:
 			return g.executeQuestionMCPTool(r, grant, key, params.Arguments)
 		default:
@@ -483,36 +495,20 @@ func (g *Gateway) dispatchWorkflowMCP(
 }
 
 func workflowMCPToolDefinition(allowed, approvalGated []runner.WorkflowToolMetadata, leasedActions ...[]string) map[string]any {
-	var leasedBrowser []string
+	var leased []string
 	if len(leasedActions) > 0 {
-		for _, act := range leasedActions[0] {
-			if strings.HasPrefix(act, "browser.") {
-				leasedBrowser = append(leasedBrowser, act)
-			}
-		}
+		leased = leasedActions[0]
 	}
-	names := make([]string, 0, len(allowed))
-	seen := make(map[string]bool, len(allowed))
-	for _, t := range allowed {
-		n := strings.TrimSpace(t.Name)
-		if n != "" && !seen[n] {
-			seen[n] = true
-			if n == runner.BuiltInBrowserMCPToolName {
-				if len(leasedBrowser) > 0 {
-					names = append(names, n+" (read-only: snapshot/screenshot/diagnostics/wait/network/downloads/locate; leased: "+strings.Join(leasedBrowser, ", ")+")")
-				} else {
-					names = append(names, n+" (read-only: snapshot/screenshot/diagnostics/wait/network/downloads/locate; controlled writes via signed browser.* Policy Lease or suspendOnApproval=true)")
-				}
-			} else {
-				names = append(names, n)
-			}
-		}
-	}
-	sort.Strings(names)
-	allowSummary := "(no policy-allowed call_tool targets currently mounted in this session)"
-	if len(names) > 0 {
-		allowSummary = strings.Join(names, ", ")
-	}
+	return workflowMCPToolDefinitionWithMounted(allowed, approvalGated, leased, nil, nil, false)
+}
+
+func workflowMCPToolDefinitionWithMounted(
+	allowed, approvalGated []runner.WorkflowToolMetadata,
+	leasedActions []string,
+	mounted, unready []workflowMCPEndpoint,
+	localWorkAllowed bool,
+) map[string]any {
+	allowSummary, seen := formatWorkflowAllowedSummary(allowed, leasedActions, mounted, unready, localWorkAllowed)
 	gatedNames := make([]string, 0, len(approvalGated))
 	for _, t := range approvalGated {
 		n := strings.TrimSpace(t.Name)

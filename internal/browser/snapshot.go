@@ -84,8 +84,12 @@ func (sc *scope) resolveSelector(tabID, raw string) (string, error) {
 	return target.Selector, nil
 }
 
-func (sc *scope) performSnapshot(ctx context.Context, viewportOnly bool) (map[string]any, error) {
-	return sc.performSnapshotWithOpts(ctx, viewportOnly)
+func (sc *scope) performSnapshot(ctx context.Context, viewportOnly bool, maxTextChars ...int) (map[string]any, error) {
+	limit := 0
+	if len(maxTextChars) > 0 {
+		limit = maxTextChars[0]
+	}
+	return sc.performSnapshotWithOpts(ctx, viewportOnly, limit)
 }
 
 func (sc *scope) performDiagnostics() map[string]any {
@@ -113,17 +117,45 @@ const checkSelectorPresenceJS = `((opts)=>{` + querySelectorHelperJS + `
 })`
 
 // checkTextPresenceJS checks whether visible text in the frame (including open
-// Shadow DOM) contains the requested substring.
+// Shadow DOM, excluding <style>/<script>/<noscript>/<template> nodes) contains
+// the requested substring.
 const checkTextPresenceJS = `((needle)=>{
  const target = String(needle || "");
  if (!target) return true;
  if ((document.body?.innerText || "").includes(target)) return true;
+ const SKIP_TAGS = new Set(["style", "script", "noscript", "template"]);
+ const shadowHasText = (sr) => {
+  const walkNodes = (node) => {
+   if (!node) return false;
+   const nt = node.nodeType;
+   if (nt === 3) {
+    return (node.nodeValue || "").includes(target);
+   }
+   if (nt === 1) {
+    const tag = (node.localName || node.tagName || "").toLowerCase();
+    if (SKIP_TAGS.has(tag) || node.hidden) return false;
+    try {
+     const st = node.style;
+     if (st && (st.display === "none" || st.visibility === "hidden" || st.visibility === "collapse")) return false;
+     const cs = getComputedStyle(node);
+     if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse")) return false;
+    } catch {}
+   }
+   if (nt === 1 || nt === 11) {
+    for (let c = node.firstChild; c; c = c.nextSibling) {
+     if (walkNodes(c)) return true;
+    }
+   }
+   return false;
+  };
+  return walkNodes(sr);
+ };
  const walk = (root, depth) => {
   if (!root || depth > 5) return false;
   const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
   for (let i = 0; i < all.length; i++) {
    if (all[i].shadowRoot) {
-    if ((all[i].shadowRoot.textContent || "").includes(target)) return true;
+    if (shadowHasText(all[i].shadowRoot)) return true;
     if (walk(all[i].shadowRoot, depth + 1)) return true;
    }
   }

@@ -31,6 +31,11 @@ type Action struct {
 	IncludeSnapshot   bool              `json:"includeSnapshot,omitempty"`
 	IncludeBody       bool              `json:"includeBody,omitempty"`
 	Text              string            `json:"text,omitempty"`
+	Frame             string            `json:"frame,omitempty"`
+	SaveTo            string            `json:"saveTo,omitempty"`
+	MaxTextChars      int               `json:"maxTextChars,omitempty"`
+	WaitForHiddenText string            `json:"waitForHiddenText,omitempty"`
+	WaitForSelector   string            `json:"waitForSelector,omitempty"`
 	Key               string            `json:"key,omitempty"`
 	Clear             bool              `json:"clear,omitempty"`
 	TimeoutMs         int               `json:"timeoutMs,omitempty"`
@@ -277,8 +282,11 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	reqTimeout := 30 * time.Second
 	if action.Action == "batch" {
 		reqTimeout = batchRequestTimeout(action.Steps)
-	} else if (action.Action == "wait" || action.Action == "downloads" || navigationAction(action.Action) || action.Action == "tab_new") && action.TimeoutMs > 25000 {
+	} else if (action.Action == "wait" || action.Action == "downloads" || navigationAction(action.Action) || action.Action == "tab_new" ||
+		(action.Action == "click" && (strings.TrimSpace(action.WaitForHiddenText) != "" || strings.TrimSpace(action.WaitForSelector) != ""))) && action.TimeoutMs > 25000 {
 		reqTimeout = time.Duration(action.TimeoutMs)*time.Millisecond + 5*time.Second
+	} else if (navigationAction(action.Action) || action.Action == "tab_new") && (strings.TrimSpace(action.WaitForHiddenText) != "" || strings.TrimSpace(action.WaitForSelector) != "") {
+		reqTimeout = 40 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), reqTimeout)
 	stopSvc := context.AfterFunc(s.ctx, cancel)
@@ -524,6 +532,11 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err != nil {
+			var frameErr frameNotFoundError
+			if errors.As(err, &frameErr) {
+				writeJSON(w, 409, map[string]any{"error": frameErr.Error(), "frames": frameErr.Frames})
+				return
+			}
 			var conflictErr actionConflictError
 			if errors.As(err, &conflictErr) {
 				fail(w, 409, err)
@@ -637,6 +650,11 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			if agent && action.Action == "tab_new" && sc.tabID != prevTab && sc.controlPending() {
 				// Desktop takeover keeps the new tab, including its caller binding.
 				sc.bindCallerTab(callerSession, sc.tabID)
+			}
+			var frameErr frameNotFoundError
+			if errors.As(err, &frameErr) {
+				writeJSON(w, 409, map[string]any{"error": frameErr.Error(), "frames": frameErr.Frames})
+				return
 			}
 			var conflictErr actionConflictError
 			if errors.As(err, &conflictErr) {

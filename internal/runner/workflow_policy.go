@@ -19,6 +19,9 @@ const (
 	// exported alongside hoxi_run_workflow so external CLIs receive user answers
 	// through the normal MCP output channel rather than a PreToolUse denial.
 	BuiltInQuestionMCPToolName = "hoxi_ask_question"
+	// BuiltInPolicyStatusMCPToolName is the read-only Policy Lease preflight
+	// inspection tool exported by hoxi-workflow MCP.
+	BuiltInPolicyStatusMCPToolName = "hoxi_policy_status"
 )
 
 // WorkflowMCPProvider mints a per-turn loopback MCP server entry for Hoxi's
@@ -151,8 +154,8 @@ func (s *Service) EvaluateWorkflowToolCallWithContext(
 	if toolName == "" {
 		return WorkflowToolDecision{Allowed: false, Classification: "denied", Reason: "empty tool name"}
 	}
-	if lowerName == BuiltInWorkflowMCPToolName || lowerName == BuiltInQuestionMCPToolName || strings.EqualFold(strings.TrimSpace(meta.Server), BuiltInWorkflowMCPServerName) {
-		return WorkflowToolDecision{Allowed: false, Classification: "denied", Reason: "built-in workflow/question tools cannot be invoked recursively inside a workflow script"}
+	if lowerName == BuiltInWorkflowMCPToolName || lowerName == BuiltInQuestionMCPToolName || lowerName == BuiltInPolicyStatusMCPToolName || strings.EqualFold(strings.TrimSpace(meta.Server), BuiltInWorkflowMCPServerName) {
+		return WorkflowToolDecision{Allowed: false, Classification: "denied", Reason: "built-in workflow/question/policy tools cannot be invoked recursively inside a workflow script"}
 	}
 	if s == nil {
 		return WorkflowToolDecision{Allowed: false, Classification: "denied", Reason: "runner policy service is unavailable"}
@@ -725,16 +728,28 @@ func (s *Service) FilterWorkflowAllowedTools(
 	sessionID, mode string,
 	catalog []WorkflowToolMetadata,
 ) []WorkflowToolMetadata {
+	return s.FilterWorkflowAllowedToolsWithScope(sessionID, mode, catalog, WorkflowScopeContext{})
+}
+
+// FilterWorkflowAllowedToolsWithScope returns the subset of discovered session
+// tools permitted for call_tool() under the effective autonomy scope (without
+// consuming lease quota).
+func (s *Service) FilterWorkflowAllowedToolsWithScope(
+	sessionID, mode string,
+	catalog []WorkflowToolMetadata,
+	scope WorkflowScopeContext,
+) []WorkflowToolMetadata {
 	if s == nil || len(catalog) == 0 {
 		return nil
 	}
+	scope.ConsumeLease = false
 	out := make([]WorkflowToolMetadata, 0, len(catalog))
 	for _, item := range catalog {
 		probeArgs := map[string]any(nil)
 		if strings.EqualFold(strings.TrimSpace(item.Name), BuiltInBrowserMCPToolName) {
 			probeArgs = map[string]any{"action": "snapshot"}
 		}
-		if s.EvaluateWorkflowToolCall(sessionID, mode, item, probeArgs).Allowed {
+		if s.EvaluateWorkflowToolCallWithContext(sessionID, mode, item, probeArgs, scope).Allowed {
 			out = append(out, item)
 		}
 	}

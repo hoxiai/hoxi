@@ -558,72 +558,12 @@ func (sc *scope) performNavigate(ctx context.Context, a Action) error {
 	return nil
 }
 
-const (
-	defaultEvaluateTimeout = 15 * time.Second
-	minEvaluateTimeout     = 100 * time.Millisecond
-	maxEvaluateTimeout     = 25 * time.Second
-	evaluateStateReserve   = 3 * time.Second
-)
-
-func (sc *scope) performEvaluate(ctx context.Context, exprText string, timeoutMs int) (map[string]any, error) {
-	if sc.workflows != nil && sc.tabID != "" {
-		if wf := sc.workflows.snapshot(sc.tabID); wf.Dialog != nil {
-			return nil, actionConflictError{
-				msg: fmt.Sprintf("page has an open JavaScript %s dialog (%q); handle it with action='dialog' before calling evaluate", wf.Dialog.Type, wf.Dialog.Message),
-			}
-		}
-	}
-	evalTimeout := defaultEvaluateTimeout
-	if timeoutMs > 0 {
-		evalTimeout = time.Duration(timeoutMs) * time.Millisecond
-		if evalTimeout < minEvaluateTimeout {
-			evalTimeout = minEvaluateTimeout
-		}
-		if evalTimeout > maxEvaluateTimeout {
-			evalTimeout = maxEvaluateTimeout
-		}
-	}
-	if deadline, ok := ctx.Deadline(); ok {
-		if rem := time.Until(deadline) - evaluateStateReserve; rem > 0 && rem < evalTimeout {
-			if rem < minEvaluateTimeout {
-				rem = minEvaluateTimeout
-			}
-			evalTimeout = rem
-		}
-	}
-	timeoutMillis := evalTimeout.Milliseconds()
-	// Support both synchronous expressions and async/Promise expressions while
-	// bounding V8 execution (CDP WithTimeout), hanging Promises (Promise.race),
-	// and serialized output size in-page before CDP transport.
-	var result string
-	wrapped := fmt.Sprintf(
-		`(async()=>{let tid;const timer=new Promise((_,rej)=>{tid=setTimeout(()=>rej(new Error("evaluate timed out after %dms")),%d)});try{const v=await Promise.race([Promise.resolve().then(()=>(0,eval)(%q)),timer]);const s=JSON.stringify(v);return (s===undefined?"undefined":s).slice(0,65536)}finally{clearTimeout(tid)}})()`,
-		timeoutMillis,
-		timeoutMillis,
-		exprText,
-	)
-	evalAction := chromedp.Evaluate(wrapped, &result, func(p *cdpruntime.EvaluateParams) *cdpruntime.EvaluateParams {
-		return p.WithAwaitPromise(true).WithTimeout(cdpruntime.TimeDelta(timeoutMillis))
-	})
-	evalCtx, cancel := context.WithTimeout(ctx, evalTimeout+2*time.Second)
-	defer cancel()
-	if err := sc.withTab(evalCtx, evalAction); err != nil {
-		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-			return nil, actionConflictError{
-				msg: fmt.Sprintf("evaluate timed out after %dms (page main thread or pending promise did not settle)", timeoutMillis),
-			}
-		}
-		return nil, err
-	}
-	return map[string]any{"result": result}, nil
-}
-
 func (sc *scope) performScreenshot(ctx context.Context, annotate bool) (map[string]any, error) {
 	if !annotate {
 		image, err := sc.capture(ctx)
 		return map[string]any{"image": image}, err
 	}
-	snapRes, err := sc.performSnapshotWithOpts(ctx, true)
+	snapRes, err := sc.performSnapshotWithOpts(ctx, true, 0)
 	if err != nil {
 		return nil, err
 	}

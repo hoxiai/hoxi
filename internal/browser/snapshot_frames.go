@@ -14,10 +14,22 @@ import (
 )
 
 const (
-	maxSnapshotControls = 200
-	maxSnapshotFrames   = 8
-	hoxiRefWorldName    = "hoxi_browser_refs"
+	maxSnapshotControls         = 200
+	maxSnapshotFrames           = 8
+	defaultSnapshotMaxTextChars = 32768
+	maxSnapshotTextChars        = 65536
+	hoxiRefWorldName            = "hoxi_browser_refs"
 )
+
+func resolveSnapshotMaxTextChars(requested int) int {
+	if requested <= 0 {
+		return defaultSnapshotMaxTextChars
+	}
+	if requested > maxSnapshotTextChars {
+		return maxSnapshotTextChars
+	}
+	return requested
+}
 
 // snapshotTarget holds the server-side locator for a single @eN snapshot ref.
 // Refs resolve primarily against the in-page WeakRef map (immune to DOM
@@ -56,6 +68,8 @@ const snapshotFrameJS = `((opts)=>{
  const offY = Number(opts && opts.offY) || 0;
  const frameLabel = (opts && opts.frameLabel) || "";
  const includeText = !(opts && opts.skipText);
+ const maxTextChars = Math.max(1, Math.min(65536, Number(opts && opts.maxTextChars) || 32768));
+ const SKIP_TEXT_TAGS = new Set(["style", "script", "noscript", "template"]);
 
  const REG_KEY = Symbol.for("hoxi.browser.refs.v1");
  const refMap = new Map();
@@ -182,6 +196,43 @@ const snapshotFrameJS = `((opts)=>{
  const seen = new Set();
  const shadowTexts = [];
 
+ const extractVisibleShadowText = (shadowRoot, budget) => {
+  if (!shadowRoot || budget <= 0) return "";
+  const parts = [];
+  let total = 0;
+  const walkNodes = (node) => {
+   if (!node || total >= budget) return;
+   const nt = node.nodeType;
+   if (nt === 3) {
+    const s = (node.nodeValue || "").replace(/\s+/g, " ").trim();
+    if (s) {
+     const take = s.slice(0, budget - total);
+     parts.push(take);
+     total += take.length + 1;
+    }
+    return;
+   }
+   if (nt === 1) {
+    const tag = (node.localName || node.tagName || "").toLowerCase();
+    if (SKIP_TEXT_TAGS.has(tag)) return;
+    if (node.hidden) return;
+    try {
+     const st = node.style;
+     if (st && (st.display === "none" || st.visibility === "hidden" || st.visibility === "collapse")) return;
+     const cs = getComputedStyle(node);
+     if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse")) return;
+    } catch {}
+   }
+   if (nt === 1 || nt === 11) {
+    for (let child = node.firstChild; child && total < budget; child = child.nextSibling) {
+     walkNodes(child);
+    }
+   }
+  };
+  walkNodes(shadowRoot);
+  return parts.join(" ").slice(0, budget);
+ };
+
  const collectRoot = (root, shadowPath, depth) => {
   if (!root || depth > 5) return;
   const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
@@ -190,7 +241,7 @@ const snapshotFrameJS = `((opts)=>{
    if (el.shadowRoot) {
     const hostSel = selectorInRoot(el, root);
     if (includeText) {
-     const st = clean(el.shadowRoot.textContent, 4096);
+     const st = extractVisibleShadowText(el.shadowRoot, Math.min(4096, maxTextChars));
      if (st) shadowTexts.push(st);
     }
     collectRoot(el.shadowRoot, shadowPath.concat(hostSel), depth + 1);
@@ -306,12 +357,19 @@ const snapshotFrameJS = `((opts)=>{
  }
 
  let text = "";
+ let textTruncated = false;
  if (includeText) {
   const baseText = document.body?.innerText || "";
   const extra = shadowTexts.length ? ("\n" + shadowTexts.join("\n")) : "";
-  text = (baseText + extra).slice(0, 32768);
+  const combined = baseText + extra;
+  if (combined.length > maxTextChars) {
+   textTruncated = true;
+   text = combined.slice(0, maxTextChars);
+  } else {
+   text = combined;
+  }
  }
- return { text, controls, totalControls, viewport };
+ return { text, textTruncated, controls, totalControls, viewport };
 })`
 
 // renderAnnotationsJS draws a temporary Shadow-DOM isolated Set-of-Marks overlay
@@ -519,12 +577,35 @@ func childFrameOffset(ctx context.Context, frameID cdp.FrameID, parentOffX, pare
 	return parentOffX + x, parentOffY + y, true, inVP
 }
 
-func (sc *scope) performSnapshotWithOpts(ctx context.Context, viewportOnly bool) (map[string]any, error) {
+func (sc *scope) performSnapshotWithOpts(ctx context.Context, viewportOnly bool, maxTextChars int) (map[string]any, error) {
+	textLimit := resolveSnapshotMaxTextChars(maxTextChars)
 	var mainSnap map[string]any
 	var allControls []any
 	var textBuilder strings.Builder
+	textRunes := 0
+	textTruncated := false
 	totalControls := 0
 	targets := make(map[string]snapshotTarget)
+
+	appendBoundedText := func(chunk string) {
+		if chunk == "" {
+			return
+		}
+		if textRunes >= textLimit {
+			textTruncated = true
+			return
+		}
+		rem := textLimit - textRunes
+		rc := len([]rune(chunk))
+		if rc > rem {
+			textBuilder.WriteString(truncateRunes(chunk, rem))
+			textRunes = textLimit
+			textTruncated = true
+			return
+		}
+		textBuilder.WriteString(chunk)
+		textRunes += rc
+	}
 
 	err := sc.withTab(ctx, chromedp.ActionFunc(func(tctx context.Context) error {
 		// Discover visible child iframes first so heavy main documents (>=200
@@ -551,13 +632,17 @@ func (sc *scope) performSnapshotWithOpts(ctx context.Context, viewportOnly bool)
 			"maxCount":     mainMax,
 			"startIndex":   1,
 			"viewportOnly": viewportOnly,
+			"maxTextChars": textLimit,
 		})
 		if err != nil {
 			return err
 		}
 		mainSnap = snap
+		if trunc, _ := snap["textTruncated"].(bool); trunc {
+			textTruncated = true
+		}
 		if txt, _ := snap["text"].(string); txt != "" {
-			textBuilder.WriteString(txt)
+			appendBoundedText(txt)
 		}
 		if tc, ok := snap["totalControls"].(float64); ok {
 			totalControls += int(tc)
@@ -579,6 +664,7 @@ func (sc *scope) performSnapshotWithOpts(ctx context.Context, viewportOnly bool)
 				break
 			}
 			label := frameOriginLabel(fr.url, fr.name, idx+1)
+			remText := textLimit - textRunes
 			fSnap, fErr := evaluateFrameSnapshot(tctx, fr.world, map[string]any{
 				"maxCount":     remaining,
 				"startIndex":   len(allControls) + 1,
@@ -586,7 +672,8 @@ func (sc *scope) performSnapshotWithOpts(ctx context.Context, viewportOnly bool)
 				"offX":         fr.offX,
 				"offY":         fr.offY,
 				"frameLabel":   label,
-				"skipText":     textBuilder.Len() >= 28000,
+				"skipText":     remText <= 0,
+				"maxTextChars": max(remText, 1),
 			})
 			if fErr != nil || fSnap == nil {
 				continue
@@ -594,14 +681,15 @@ func (sc *scope) performSnapshotWithOpts(ctx context.Context, viewportOnly bool)
 			if tc, ok := fSnap["totalControls"].(float64); ok {
 				totalControls += int(tc)
 			}
-			if fTxt, _ := fSnap["text"].(string); strings.TrimSpace(fTxt) != "" && textBuilder.Len() < 32000 {
-				textBuilder.WriteString("\n[" + label + "]\n")
-				avail := 32768 - textBuilder.Len()
-				if avail > 0 {
-					if len(fTxt) > avail {
-						fTxt = fTxt[:avail]
-					}
-					textBuilder.WriteString(fTxt)
+			if trunc, _ := fSnap["textTruncated"].(bool); trunc {
+				textTruncated = true
+			}
+			if fTxt, _ := fSnap["text"].(string); strings.TrimSpace(fTxt) != "" {
+				if textRunes < textLimit {
+					appendBoundedText("\n[" + label + "]\n")
+					appendBoundedText(fTxt)
+				} else {
+					textTruncated = true
 				}
 			}
 			if ctrls, ok := fSnap["controls"].([]any); ok {
@@ -639,6 +727,9 @@ func (sc *scope) performSnapshotWithOpts(ctx context.Context, viewportOnly bool)
 		"text":          textBuilder.String(),
 		"controls":      allControls,
 		"totalControls": totalControls,
+	}
+	if textTruncated {
+		outSnap["textTruncated"] = true
 	}
 	if mainSnap != nil {
 		if vp, ok := mainSnap["viewport"]; ok {

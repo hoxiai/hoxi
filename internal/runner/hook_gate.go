@@ -343,7 +343,8 @@ func (s *Service) decideHookCall(r *http.Request, cred hookCredential, p hookPay
 	if reason, denied := sessionToolWriteViolation(rec, rec.WorktreePath, p.ToolCall.Name, p.ToolCall.Args); denied {
 		return hookDecisionDeny, reason
 	}
-	if isBuiltInHoxiQuestionMCPCall(p.ToolCall.Name, p.ToolCall.Args) {
+	if isBuiltInHoxiQuestionMCPCall(p.ToolCall.Name, p.ToolCall.Args) ||
+		isBuiltInHoxiPolicyStatusMCPCall(p.ToolCall.Name, p.ToolCall.Args) {
 		return hookDecisionApprove, ""
 	}
 	if handled, approved, reason := s.gateExternalBuiltInMCPHookCall(r, cred, rec, p.ToolCall.Name, p.ToolCall.Args, callID, guardKey); handled {

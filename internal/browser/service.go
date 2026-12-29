@@ -66,6 +66,7 @@ type scope struct {
 	recentPopups           map[string]string
 	workflowTabID          string
 	navigations            map[string]*navigationTracker
+	frameContexts          map[string]*frameContextTracker
 	tabCancels             map[string]context.CancelFunc
 	browserCancel          context.CancelFunc
 	tabID                  string

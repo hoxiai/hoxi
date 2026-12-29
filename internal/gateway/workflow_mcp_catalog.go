@@ -155,8 +155,13 @@ func (g *Gateway) probeWorkflowEndpointWithRetry(ctx context.Context, ep workflo
 }
 
 func (g *Gateway) discoverWorkflowCatalog(ctx context.Context, grant *workflowMCPGrant) []workflowToolEntry {
+	catalog, _, _ := g.discoverWorkflowCatalogDetailed(ctx, grant)
+	return catalog
+}
+
+func (g *Gateway) discoverWorkflowCatalogDetailed(ctx context.Context, grant *workflowMCPGrant) ([]workflowToolEntry, []workflowMCPEndpoint, []workflowMCPEndpoint) {
 	if grant == nil {
-		return nil
+		return nil, nil, nil
 	}
 	endpoints := g.workflowSessionEndpoints(grant.sessionID, grant.directory)
 	now := time.Now()
@@ -166,6 +171,7 @@ func (g *Gateway) discoverWorkflowCatalog(ctx context.Context, grant *workflowMC
 		ep  workflowMCPEndpoint
 	}
 	perEndpoint := make([][]runner.WorkflowToolMetadata, len(endpoints))
+	endpointReady := make([]bool, len(endpoints))
 	var toProbe []probeTask
 
 	grant.catalogMu.Lock()
@@ -174,6 +180,7 @@ func (g *Gateway) discoverWorkflowCatalog(ctx context.Context, grant *workflowMC
 			c.signature == workflowEndpointSignature(ep) &&
 			now.Sub(c.fetchedAt) < workflowCatalogTTL {
 			perEndpoint[i] = c.tools
+			endpointReady[i] = true
 			continue
 		}
 		toProbe = append(toProbe, probeTask{idx: i, ep: ep})
@@ -212,6 +219,7 @@ func (g *Gateway) discoverWorkflowCatalog(ctx context.Context, grant *workflowMC
 				continue
 			}
 			perEndpoint[res.idx] = res.tools
+			endpointReady[res.idx] = true
 			grant.endpointCache[res.ep.ServerName] = cachedWorkflowEndpoint{
 				signature: workflowEndpointSignature(res.ep),
 				tools:     append([]runner.WorkflowToolMetadata(nil), res.tools...),
@@ -245,7 +253,12 @@ func (g *Gateway) discoverWorkflowCatalog(ctx context.Context, grant *workflowMC
 			seen[meta.Name] = true
 		}
 	}
+	var unready []workflowMCPEndpoint
 	for i, ep := range endpoints {
+		if !endpointReady[i] {
+			unready = append(unready, ep)
+			continue
+		}
 		for _, t := range perEndpoint[i] {
 			if t.Name == "" || seen[t.Name] {
 				continue
@@ -254,7 +267,147 @@ func (g *Gateway) discoverWorkflowCatalog(ctx context.Context, grant *workflowMC
 			catalog = append(catalog, workflowToolEntry{Meta: t, Endpoint: ep})
 		}
 	}
-	return catalog
+	return catalog, endpoints, unready
+}
+
+func (g *Gateway) isWorkflowLocalWorkAllowed(grant *workflowMCPGrant) bool {
+	if g == nil || g.runner == nil || grant == nil {
+		return false
+	}
+	effMode := strings.TrimSpace(grant.mode)
+	if effMode == "" && g.runner.Store() != nil {
+		if rec, ok := g.runner.Store().Meta(grant.sessionID); ok {
+			effMode = strings.TrimSpace(rec.Mode)
+		}
+	}
+	lowerMode := strings.ToLower(effMode)
+	if lowerMode == "plan" || lowerMode == "ask" {
+		return false
+	}
+	return g.runner.ApprovalPolicy().Mode != runner.ApprovalModeUnattended
+}
+
+func isBuiltInWorkflowCatalogServer(server string) bool {
+	switch strings.TrimSpace(server) {
+	case "", runner.BuiltInBrowserMCPServerName, runner.BuiltInMediaMCPServerName,
+		runner.BuiltInComputerMCPServerName, runner.BuiltInWorkflowMCPServerName:
+		return true
+	default:
+		return false
+	}
+}
+
+func inferWorkflowToolPrefix(server string, tools []string) string {
+	if len(tools) == 0 {
+		return ""
+	}
+	if appID, ok := strings.CutPrefix(strings.TrimSpace(server), "work-local-"); ok && appID != "" {
+		cand := strings.ToLower(strings.TrimSpace(appID)) + "_"
+		allMatch := true
+		for _, t := range tools {
+			if !strings.HasPrefix(strings.ToLower(t), cand) {
+				allMatch = false
+				break
+			}
+		}
+		if allMatch {
+			return cand + "*"
+		}
+	}
+	if len(tools) < 2 {
+		return ""
+	}
+	firstIdx := strings.IndexByte(tools[0], '_')
+	if firstIdx <= 0 {
+		return ""
+	}
+	prefix := tools[0][:firstIdx+1]
+	for _, t := range tools[1:] {
+		if !strings.HasPrefix(t, prefix) {
+			return ""
+		}
+	}
+	return prefix + "*"
+}
+
+func formatWorkflowAllowedSummary(
+	allowed []runner.WorkflowToolMetadata,
+	leasedActions []string,
+	mounted, unready []workflowMCPEndpoint,
+	localWorkAllowed bool,
+) (string, map[string]bool) {
+	var leasedBrowser []string
+	for _, act := range leasedActions {
+		if strings.HasPrefix(act, "browser.") {
+			leasedBrowser = append(leasedBrowser, act)
+		}
+	}
+	seen := make(map[string]bool, len(allowed))
+	var builtinEntries []string
+	byServer := make(map[string][]string)
+
+	for _, t := range allowed {
+		n := strings.TrimSpace(t.Name)
+		if n == "" || seen[n] {
+			continue
+		}
+		seen[n] = true
+		if isBuiltInWorkflowCatalogServer(t.Server) {
+			if n == runner.BuiltInBrowserMCPToolName {
+				if len(leasedBrowser) > 0 {
+					builtinEntries = append(builtinEntries, n+" (read-only: snapshot/screenshot/diagnostics/wait/network/downloads/locate; leased: "+strings.Join(leasedBrowser, ", ")+")")
+				} else {
+					builtinEntries = append(builtinEntries, n+" (read-only: snapshot/screenshot/diagnostics/wait/network/downloads/locate; controlled writes via signed browser.* Policy Lease or suspendOnApproval=true)")
+				}
+			} else {
+				builtinEntries = append(builtinEntries, n)
+			}
+			continue
+		}
+		srv := strings.TrimSpace(t.Server)
+		byServer[srv] = append(byServer[srv], n)
+	}
+
+	sort.Strings(builtinEntries)
+	entries := append([]string(nil), builtinEntries...)
+
+	serverNames := make([]string, 0, len(byServer))
+	for srv := range byServer {
+		serverNames = append(serverNames, srv)
+	}
+	sort.Strings(serverNames)
+	for _, srv := range serverNames {
+		tools := byServer[srv]
+		sort.Strings(tools)
+		if prefix := inferWorkflowToolPrefix(srv, tools); prefix != "" {
+			entries = append(entries, fmt.Sprintf("%s [%s]: %s", srv, prefix, strings.Join(tools, ", ")))
+		} else {
+			entries = append(entries, fmt.Sprintf("%s: %s", srv, strings.Join(tools, ", ")))
+		}
+	}
+
+	if localWorkAllowed && len(unready) > 0 {
+		for _, ep := range unready {
+			if !ep.IsLocalWorkServer {
+				continue
+			}
+			if _, alreadyListed := byServer[ep.ServerName]; alreadyListed {
+				continue
+			}
+			appID := strings.TrimSpace(strings.TrimPrefix(ep.ServerName, "work-local-"))
+			if appID != "" {
+				entries = append(entries, fmt.Sprintf("%s [%s_* non-destructive local tools; discovered on first call_tool]", ep.ServerName, appID))
+			} else {
+				entries = append(entries, fmt.Sprintf("%s [non-destructive local tools; discovered on first call_tool]", ep.ServerName))
+			}
+		}
+	}
+	_ = mounted
+
+	if len(entries) == 0 {
+		return "(no policy-allowed call_tool targets currently mounted in this session)", seen
+	}
+	return strings.Join(entries, "; "), seen
 }
 
 func (g *Gateway) workflowHTTPClient() *http.Client {
@@ -342,11 +495,47 @@ func (g *Gateway) listToolsFromWorkflowEndpoint(ctx context.Context, ep workflow
 		"method":  "tools/list",
 		"params":  map[string]any{},
 	})
+	type toolsListRPC struct {
+		Result struct {
+			Tools []struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+				Annotations struct {
+					ReadOnlyHint    bool     `json:"readOnlyHint"`
+					ReadOnlyActions []string `json:"readOnlyActions"`
+					DestructiveHint *bool    `json:"destructiveHint"`
+					OpenWorldHint   bool     `json:"openWorldHint"`
+				} `json:"annotations"`
+			} `json:"tools"`
+		} `json:"result"`
+		Error *workflowRPCError `json:"error"`
+	}
+	decodeRPC := func(hdr http.Header, raw []byte) (toolsListRPC, error) {
+		var rpc toolsListRPC
+		payload := extractMCPJSONBody(hdr.Get("Content-Type"), raw)
+		if err := json.Unmarshal(payload, &rpc); err != nil {
+			return rpc, err
+		}
+		return rpc, nil
+	}
+
 	status, hdr, raw, err := g.sendWorkflowEndpointRPC(ctx, ep, listBody, "")
 	if err != nil {
 		return nil, err
 	}
-	if status == http.StatusNotFound || status == http.StatusBadRequest {
+	needInit := status == http.StatusNotFound || status == http.StatusBadRequest || status == http.StatusMethodNotAllowed
+	var rpc toolsListRPC
+	if !needInit && status >= 200 && status < 300 {
+		if parsed, dErr := decodeRPC(hdr, raw); dErr == nil {
+			rpc = parsed
+			if rpc.Error != nil {
+				needInit = true
+			}
+		} else {
+			return nil, dErr
+		}
+	}
+	if needInit {
 		initBody, _ := json.Marshal(map[string]any{
 			"jsonrpc": "2.0",
 			"id":      1,
@@ -366,27 +555,19 @@ func (g *Gateway) listToolsFromWorkflowEndpoint(ctx context.Context, ep workflow
 		if err != nil {
 			return nil, err
 		}
+		if status < 200 || status >= 300 {
+			return nil, fmt.Errorf("tools/list returned HTTP %d", status)
+		}
+		rpc, err = decodeRPC(hdr, raw)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if status < 200 || status >= 300 {
 		return nil, fmt.Errorf("tools/list returned HTTP %d", status)
 	}
-	payload := extractMCPJSONBody(hdr.Get("Content-Type"), raw)
-	var rpc struct {
-		Result struct {
-			Tools []struct {
-				Name        string `json:"name"`
-				Description string `json:"description"`
-				Annotations struct {
-					ReadOnlyHint    bool     `json:"readOnlyHint"`
-					ReadOnlyActions []string `json:"readOnlyActions"`
-					DestructiveHint *bool    `json:"destructiveHint"`
-					OpenWorldHint   bool     `json:"openWorldHint"`
-				} `json:"annotations"`
-			} `json:"tools"`
-		} `json:"result"`
-	}
-	if err := json.Unmarshal(payload, &rpc); err != nil {
-		return nil, err
+	if rpc.Error != nil {
+		return nil, fmt.Errorf("tools/list JSON-RPC error (%d): %s", rpc.Error.Code, rpc.Error.Message)
 	}
 	out := make([]runner.WorkflowToolMetadata, 0, len(rpc.Result.Tools))
 	for _, t := range rpc.Result.Tools {

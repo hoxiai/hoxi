@@ -379,7 +379,8 @@ func (s *Service) decideGeminiHookCall(r *http.Request, cred hookCredential, p g
 	}
 
 	lowerTool := strings.ToLower(strings.TrimSpace(p.ToolName))
-	if isBuiltInHoxiQuestionMCPCall(p.ToolName, argsMap) {
+	if isBuiltInHoxiQuestionMCPCall(p.ToolName, argsMap) ||
+		isBuiltInHoxiPolicyStatusMCPCall(p.ToolName, argsMap) {
 		return "allow", ""
 	}
 	if isQuestionToolName(lowerTool) {

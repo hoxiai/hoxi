@@ -106,6 +106,30 @@ func isBuiltInHoxiQuestionMCPCall(toolName string, args map[string]interface{}) 
 	return false
 }
 
+// isBuiltInHoxiPolicyStatusMCPCall reports whether a PreToolUse invocation
+// targets Hoxi's built-in read-only hoxi_policy_status MCP preflight tool.
+func isBuiltInHoxiPolicyStatusMCPCall(toolName string, args map[string]interface{}) bool {
+	lower := strings.ToLower(strings.TrimSpace(toolName))
+	if lower == BuiltInPolicyStatusMCPToolName ||
+		strings.HasSuffix(lower, "__"+BuiltInPolicyStatusMCPToolName) ||
+		strings.HasSuffix(lower, "."+BuiltInPolicyStatusMCPToolName) {
+		return true
+	}
+	if (lower == "call_mcp_tool" || lower == "mcp_call_tool") && args != nil {
+		serverKeys := []string{"ServerName", "server", "server_name"}
+		toolKeys := []string{"ToolName", "tool", "tool_name", "name"}
+		if hasAnyAliasCollision(args, serverKeys...) || hasAnyAliasCollision(args, toolKeys...) {
+			return false
+		}
+		srv := strings.ToLower(strings.TrimSpace(foldedStringArg(args, serverKeys...)))
+		tn := strings.ToLower(strings.TrimSpace(foldedStringArg(args, toolKeys...)))
+		if srv == BuiltInWorkflowMCPServerName && tn == BuiltInPolicyStatusMCPToolName {
+			return true
+		}
+	}
+	return false
+}
+
 func hookToolActionWithArgs(name string, args map[string]interface{}) string {
 	if act := hookToolAction(name); act != hookActionUnknown {
 		return act
