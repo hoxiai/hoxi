@@ -92,8 +92,8 @@ type approvalGate struct {
 	sessionCreated     map[string]map[string]bool          // session -> canonical paths newly created by this session
 	checkpointPaths    map[string]map[string][]string      // session -> callID -> turn-snapshot revert relPaths
 	builtInMCPState
-	waitLimit          time.Duration
-	subagentWait       time.Duration // see agySubagentHookWait
+	waitLimit    time.Duration
+	subagentWait time.Duration // see agySubagentHookWait
 }
 
 func newApprovalGate() *approvalGate {

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCommitAndPushWorktreeFilesPreservesUnselectedAndPreStagedFiles(t *testing.T) {
@@ -426,5 +427,61 @@ func TestSelectiveCommitNestedRepoInsideParentGitRepoWithBoundSession(t *testing
 	}
 	if !strings.Contains(committedInAdmin2, "src/b.vue") {
 		t.Fatalf("expected src/b.vue in second admin commit, got:\n%s", committedInAdmin2)
+	}
+}
+
+func TestSelectiveCommitPreservesRacyIndexDetectionForUnselectedSameSizeEdit(t *testing.T) {
+	t.Parallel()
+	root := initTempGitRepo(t)
+	fileA := filepath.Join(root, "a.txt")
+	fileB := filepath.Join(root, "b.txt")
+	t0 := time.Now().Add(-3 * time.Second).Truncate(time.Second)
+
+	if err := os.WriteFile(fileA, []byte("a v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fileB, []byte("b v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(fileB, t0, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(root, "add", "-A"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(root, "commit", "-m", "init pair"); err != nil {
+		t.Fatal(err)
+	}
+	indexPath := filepath.Join(root, ".git", "index")
+	if err := os.Chtimes(indexPath, t0, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Overwrite fileB in place with the exact same byte length and same-second mtime as the index.
+	if err := os.WriteFile(fileB, []byte("b v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(fileB, t0, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fileA, []byte("a v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(root)
+	if err := mgr.UseLocalDirectory("ses_racy"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := mgr.CommitAndPushWorktreeFiles("ses_racy", "feat: commit a only", false, []string{"a.txt"})
+	if err != nil || !res.OK {
+		t.Fatalf("selective commit failed: res=%+v err=%v", res, err)
+	}
+
+	status, err := runGit(root, "status", "--porcelain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(status, "b.txt") {
+		t.Fatalf("expected unselected same-size racy edit b.txt to remain dirty in git status, got %q", status)
 	}
 }

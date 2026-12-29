@@ -365,6 +365,10 @@ func commitSelectedFilesIsolatedIndex(repoRoot, message string, relPaths []strin
 		if err := copyFileExact(index, updatedIndex, 0o600); err != nil {
 			return hash, branch, fmt.Errorf("committed %s, but failed to copy real git index: %w", hash, err)
 		}
+		// Preserve the real index's original mtime before running git reset so
+		// Git's racy-git protection still detects and smudges unrelated entries
+		// modified with the same byte length in the same second as the index.
+		_ = os.Chtimes(updatedIndex, indexInfo.ModTime(), indexInfo.ModTime())
 	}
 	syncArgs := append([]string{"reset", "-q", "HEAD", "--"}, relPaths...)
 	if _, syncErr := runGitWithScratchIndex(repoRoot, updatedIndex, syncArgs...); syncErr != nil {
@@ -375,6 +379,9 @@ func commitSelectedFilesIsolatedIndex(repoRoot, message string, relPaths []strin
 	}
 	if syncErr := copyFileDurable(updatedIndex, index, mode); syncErr != nil {
 		return hash, branch, fmt.Errorf("committed %s, but failed to sync real git index: %w", hash, syncErr)
+	}
+	if updatedInfo, statErr := os.Stat(updatedIndex); statErr == nil {
+		_ = os.Chtimes(index, updatedInfo.ModTime(), updatedInfo.ModTime())
 	}
 
 	return hash, branch, nil

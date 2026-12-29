@@ -22,17 +22,17 @@ type triggerWorkflowHost struct {
 func (h *triggerWorkflowHost) ResolveWorkspaceDirectory(projectID, directory string) (string, string, error) {
 	return projectID, directory, nil
 }
-func (h *triggerWorkflowHost) SessionExists(string) (bool, string)               { return false, "" }
-func (h *triggerWorkflowHost) IsSessionBusy(string) bool                         { return false }
+func (h *triggerWorkflowHost) SessionExists(string) (bool, string) { return false, "" }
+func (h *triggerWorkflowHost) IsSessionBusy(string) bool           { return false }
 func (h *triggerWorkflowHost) CreateSession(context.Context, CreateSessionInput) (string, error) {
 	return "ses_wf", nil
 }
 func (h *triggerWorkflowHost) RunTurn(context.Context, string, RunTurnInput) (string, error) {
 	return "OK", nil
 }
-func (h *triggerWorkflowHost) AbortSession(string)       {}
+func (h *triggerWorkflowHost) AbortSession(string)           {}
 func (h *triggerWorkflowHost) Notify(string, string, string) {}
-func (h *triggerWorkflowHost) BroadcastUpdated(string)   {}
+func (h *triggerWorkflowHost) BroadcastUpdated(string)       {}
 
 func (h *triggerWorkflowHost) RunDurableWorkflow(_ context.Context, req DurableWorkflowInput) (DurableWorkflowResult, error) {
 	h.mu.Lock()

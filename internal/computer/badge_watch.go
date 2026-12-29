@@ -9,9 +9,9 @@ import (
 )
 
 const (
-	defaultBadgePollInterval = 400 * time.Millisecond
-	minBadgeWatchInterval    = 500 * time.Millisecond
-	maxBadgeWatchInterval    = 30 * time.Second
+	defaultBadgePollInterval  = 400 * time.Millisecond
+	minBadgeWatchInterval     = 500 * time.Millisecond
+	maxBadgeWatchInterval     = 30 * time.Second
 	defaultBadgeWatchInterval = 1500 * time.Millisecond
 )
 

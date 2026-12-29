@@ -29,11 +29,11 @@ type TerminalHandler interface {
 }
 
 type nativeHostState struct {
-	termSvc        TerminalHandler
-	dataProfileSvc DataProfileHandler
-	dataProfileMgr *dataprofiles.Service
-	mcpGuard       *mcpguard.Service
-	lspMgr         *lsp.Manager
+	termSvc         TerminalHandler
+	dataProfileSvc  DataProfileHandler
+	dataProfileMgr  *dataprofiles.Service
+	mcpGuard        *mcpguard.Service
+	lspMgr          *lsp.Manager
 	browserMCP      browserMCPState
 	computerMCP     computerMCPState
 	workflowMCP     workflowMCPState

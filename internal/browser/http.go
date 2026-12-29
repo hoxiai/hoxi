@@ -16,13 +16,13 @@ import (
 )
 
 type Action struct {
-	RequestID         string   `json:"requestID,omitempty"`
-	Accept            *bool    `json:"accept,omitempty"`
-	Action            string      `json:"action"`
-	Async             bool        `json:"async,omitempty"`
-	URL               string      `json:"url,omitempty"`
-	Selector          string      `json:"selector,omitempty"`
-	TargetSelector    string      `json:"targetSelector,omitempty"`
+	RequestID         string            `json:"requestID,omitempty"`
+	Accept            *bool             `json:"accept,omitempty"`
+	Action            string            `json:"action"`
+	Async             bool              `json:"async,omitempty"`
+	URL               string            `json:"url,omitempty"`
+	Selector          string            `json:"selector,omitempty"`
+	TargetSelector    string            `json:"targetSelector,omitempty"`
 	Files             []string          `json:"files,omitempty"`
 	Steps             []BatchStep       `json:"steps,omitempty"`
 	Target            string            `json:"target,omitempty"`
@@ -30,27 +30,27 @@ type Action struct {
 	Region            *ScreenshotRegion `json:"region,omitempty"`
 	IncludeSnapshot   bool              `json:"includeSnapshot,omitempty"`
 	IncludeBody       bool              `json:"includeBody,omitempty"`
-	Text              string   `json:"text,omitempty"`
-	Key               string   `json:"key,omitempty"`
-	Clear             bool     `json:"clear,omitempty"`
-	TimeoutMs         int      `json:"timeoutMs,omitempty"`
-	State             string   `json:"state,omitempty"`
-	WaitUntil         string   `json:"waitUntil,omitempty"`
-	Annotate          bool     `json:"annotate,omitempty"`
-	ViewportOnly      bool     `json:"viewportOnly,omitempty"`
-	X                 float64  `json:"x,omitempty"`
-	Y                 float64  `json:"y,omitempty"`
-	EndX              float64  `json:"endX,omitempty"`
-	EndY              float64  `json:"endY,omitempty"`
-	DeltaX            float64  `json:"deltaX,omitempty"`
-	DeltaY            float64  `json:"deltaY,omitempty"`
-	TabID             string   `json:"tabID,omitempty"`
-	Manual            *bool    `json:"manual,omitempty"`
-	Window            *bool    `json:"window,omitempty"`
-	Background        *bool    `json:"background,omitempty"`
-	Width             *int     `json:"width,omitempty"`
-	Height            *int     `json:"height,omitempty"`
-	DeviceScaleFactor *float64 `json:"deviceScaleFactor,omitempty"`
+	Text              string            `json:"text,omitempty"`
+	Key               string            `json:"key,omitempty"`
+	Clear             bool              `json:"clear,omitempty"`
+	TimeoutMs         int               `json:"timeoutMs,omitempty"`
+	State             string            `json:"state,omitempty"`
+	WaitUntil         string            `json:"waitUntil,omitempty"`
+	Annotate          bool              `json:"annotate,omitempty"`
+	ViewportOnly      bool              `json:"viewportOnly,omitempty"`
+	X                 float64           `json:"x,omitempty"`
+	Y                 float64           `json:"y,omitempty"`
+	EndX              float64           `json:"endX,omitempty"`
+	EndY              float64           `json:"endY,omitempty"`
+	DeltaX            float64           `json:"deltaX,omitempty"`
+	DeltaY            float64           `json:"deltaY,omitempty"`
+	TabID             string            `json:"tabID,omitempty"`
+	Manual            *bool             `json:"manual,omitempty"`
+	Window            *bool             `json:"window,omitempty"`
+	Background        *bool             `json:"background,omitempty"`
+	Width             *int              `json:"width,omitempty"`
+	Height            *int              `json:"height,omitempty"`
+	DeviceScaleFactor *float64          `json:"deviceScaleFactor,omitempty"`
 	// FullPage makes resize capture the whole document: the emulated viewport
 	// height follows the page content instead of the panel height.
 	FullPage    *bool    `json:"fullPage,omitempty"`

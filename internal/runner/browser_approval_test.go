@@ -274,7 +274,7 @@ func TestHoxiBrowserFineGrainedApprovalGrading(t *testing.T) {
 	t.Setenv("HOXI_HOME", t.TempDir())
 	svc.SetBrowserDomainResolver(func(sessionID, directory string) string { return "seller.example.com" })
 	if _, err := svc.SignAutonomyLease(AutonomyLeaseInput{
-		AppID:          "shopark",
+		AppID:          "storeapp",
 		StoreID:        "store-batch",
 		AllowedDomains: []string{"seller.example.com"},
 		AllowedActions: []string{"browser.click", "browser.type"},
@@ -289,7 +289,7 @@ func TestHoxiBrowserFineGrainedApprovalGrading(t *testing.T) {
 		SessionID:    rec.ID,
 		Directory:    ws,
 		RunID:        "run_b1",
-		AppID:        "shopark",
+		AppID:        "storeapp",
 		StoreID:      "store-batch",
 		Tool:         "hoxi_browser",
 		Arguments:    safeBatch,
@@ -311,7 +311,7 @@ func TestHoxiBrowserFineGrainedApprovalGrading(t *testing.T) {
 		SessionID:    rec.ID,
 		Directory:    ws,
 		RunID:        "run_b1",
-		AppID:        "shopark",
+		AppID:        "storeapp",
 		StoreID:      "store-batch",
 		Tool:         "hoxi_browser",
 		Arguments:    twoWriteBatch,
@@ -325,7 +325,7 @@ func TestHoxiBrowserFineGrainedApprovalGrading(t *testing.T) {
 		SessionID:    rec.ID,
 		Directory:    ws,
 		RunID:        "run_b1",
-		AppID:        "shopark",
+		AppID:        "storeapp",
 		StoreID:      "store-batch",
 		Tool:         "hoxi_browser",
 		Arguments:    twoWriteBatch,

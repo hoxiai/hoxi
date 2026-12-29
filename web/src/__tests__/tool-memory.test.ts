@@ -156,18 +156,18 @@ describe("tool-memory long-session compaction & media bounds", () => {
       state: {
         status: "completed",
         input: {
-          ServerName: "shopark-mcp",
-          ToolName: "shopark_theme_private_changeset_save",
+          ServerName: "storeapp-mcp",
+          ToolName: "storeapp_theme_private_changeset_save",
           Arguments: {
             storeId: 10,
             sourceFiles: [
-              { path: "decor/sections/HgfAboutPage.vue", action: "write", content: hugeVue },
+              { path: "decor/sections/StoreAboutPage.vue", action: "write", content: hugeVue },
             ],
             previewDataUri: "data:image/png;base64," + "P".repeat(4000),
           },
         },
         output: hugeOut,
-        title: "shopark-mcp:shopark_theme_private_changeset_save",
+        title: "storeapp-mcp:storeapp_theme_private_changeset_save",
         metadata: {},
         attachments: [
           { type: "file", mime: "image/png", url: "data:image/png;base64," + "Q".repeat(2048) },

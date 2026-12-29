@@ -454,12 +454,12 @@ func (g *Gateway) executeBuiltInMediaTool(
 		snap := g.providers.GetMediaCapabilitiesSnapshot(args.Refresh)
 		kind := strings.ToLower(strings.TrimSpace(args.Kind))
 		payload := map[string]any{
-			"ok":            true,
-			"cached":        snap.Cached,
-			"hasImageModel": len(snap.ImageModels) > 0,
-			"hasVideoModel": len(snap.VideoModels) > 0,
+			"ok":             true,
+			"cached":         snap.Cached,
+			"hasImageModel":  len(snap.ImageModels) > 0,
+			"hasVideoModel":  len(snap.VideoModels) > 0,
 			"hasSpeechModel": len(snap.SpeechModels) > 0,
-			"roles":         snap.Roles,
+			"roles":          snap.Roles,
 		}
 		switch kind {
 		case "image":
