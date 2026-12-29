@@ -1,6 +1,7 @@
 import { batch, createSignal } from "solid-js";
 import { releaseMarkdownImageCache } from "./markdown-images";
 import { releaseIdleSessionMemory } from "./session-transcripts";
+import { releaseToolMemoryCaches } from "./tool-memory";
 
 const [rendererMemoryLevel, setRendererMemoryLevel] = createSignal<0 | 1 | 2>(0);
 const [isBackgroundRenderingSuspended, setBackgroundRenderingSuspended] = createSignal(false);
@@ -15,14 +16,15 @@ export function watchRendererMemory(
   page: (EventTarget & { readonly hidden: boolean; readonly documentElement?: HTMLElement }) | undefined =
     typeof document === "undefined" ? undefined : document,
 ): () => void {
-  const trim = () => {
+  const trim = (aggressive = false) => {
     if (page?.hidden) setBackgroundRenderingSuspended(true);
     releaseMarkdownImageCache();
+    releaseToolMemoryCaches(aggressive);
     releaseIdleSessionMemory();
   };
   const visibilityChanged = () => {
     if (!page?.hidden) setBackgroundRenderingSuspended(false);
-    else if (rendererMemoryLevel() > 0) trim();
+    else if (rendererMemoryLevel() > 0) trim(rendererMemoryLevel() === 2);
   };
   const handle = (event: Event) => {
     const level = (event as CustomEvent<unknown>).detail;
@@ -35,7 +37,7 @@ export function watchRendererMemory(
       }
       setRendererMemoryLevel(level);
       // A drop after unmounting rows must not recreate them in the background.
-      if (level > 0) trim();
+      if (level > 0) trim(level === 2);
     });
   };
   target.addEventListener("hoxi:renderer-memory", handle);

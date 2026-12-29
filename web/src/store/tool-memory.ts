@@ -150,6 +150,18 @@ export function forgetSessionToolOutputs(sessionIDs: Iterable<string>): void {
   }
 }
 
+export function releaseToolMemoryCaches(evictInlineMedia = false): void {
+  fullToolOutputCache.clear();
+  fullToolOutputCacheBytes = 0;
+  if (evictInlineMedia) {
+    for (const key of Array.from(inlineToolMediaRegistry.keys())) {
+      deleteInlineToolMedia(key, true);
+    }
+  }
+}
+
+const MAX_TOOL_INPUT_COMPACT_DEPTH = 6;
+
 function compactHeadString(text: string, limit: number): string {
   return detachSlicedString(text.slice(0, limit));
 }
@@ -160,18 +172,53 @@ function compactTailString(text: string, limit: number): string {
   return detachSlicedString(prefix + text.slice(text.length - tailLen));
 }
 
-function compactToolInputInPlace(input: Record<string, unknown> | undefined): void {
-  if (!input || typeof input !== "object") return;
-  for (const [k, v] of Object.entries(input)) {
-    if (EDIT_PAYLOAD_KEY_SET.has(k) || typeof v !== "string") continue;
-    if (v.startsWith("data:") && v.length > MAX_REACTIVE_INLINE_DATA_URI_CHARS) {
-      input[k] = detachSlicedString(`${v.slice(0, 128)}… [${v.length} chars data URI omitted]`);
-    } else if (v.length > MAX_REACTIVE_TOOL_INPUT_FIELD_CHARS) {
-      input[k] = detachSlicedString(
-        `${v.slice(0, MAX_REACTIVE_TOOL_INPUT_FIELD_CHARS)}\n… [${v.length - MAX_REACTIVE_TOOL_INPUT_FIELD_CHARS} chars truncated]`
-      );
+function compactInputString(v: string): string | null {
+  if (v.startsWith("data:") && v.length > MAX_REACTIVE_INLINE_DATA_URI_CHARS) {
+    return detachSlicedString(`${v.slice(0, 128)}… [${v.length} chars data URI omitted]`);
+  }
+  if (v.length > MAX_REACTIVE_TOOL_INPUT_FIELD_CHARS) {
+    return detachSlicedString(
+      `${v.slice(0, MAX_REACTIVE_TOOL_INPUT_FIELD_CHARS)}\n… [${v.length - MAX_REACTIVE_TOOL_INPUT_FIELD_CHARS} chars truncated]`
+    );
+  }
+  return null;
+}
+
+function compactNestedInputValue(
+  value: unknown,
+  depth: number,
+  seen: WeakSet<object>
+): void {
+  if (!value || typeof value !== "object" || depth > MAX_TOOL_INPUT_COMPACT_DEPTH) return;
+  if (seen.has(value)) return;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      const item = value[i];
+      if (typeof item === "string") {
+        const compacted = compactInputString(item);
+        if (compacted !== null) value[i] = compacted;
+      } else if (item && typeof item === "object") {
+        compactNestedInputValue(item, depth + 1, seen);
+      }
+    }
+    return;
+  }
+  const obj = value as Record<string, unknown>;
+  for (const [k, v] of Object.entries(obj)) {
+    if (depth === 0 && EDIT_PAYLOAD_KEY_SET.has(k)) continue;
+    if (typeof v === "string") {
+      const compacted = compactInputString(v);
+      if (compacted !== null) obj[k] = compacted;
+    } else if (v && typeof v === "object") {
+      compactNestedInputValue(v, depth + 1, seen);
     }
   }
+}
+
+function compactToolInputInPlace(input: Record<string, unknown> | undefined): void {
+  if (!input || typeof input !== "object") return;
+  compactNestedInputValue(input, 0, new WeakSet<object>());
 }
 
 function boundInlineMediaList(

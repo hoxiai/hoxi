@@ -177,6 +177,10 @@ export function releaseIdleSessionMemory(): void {
   ids.delete("__root__");
   const keep = protectedTranscripts(ids);
   evictResidentTranscriptIDs([...ids].filter((id) => !keep.has(id)), { preserveTaskPreferences: true });
+  if (!saveSessionTurnsTimer) {
+    cachedSessionTurnsBundle = null;
+    lastFlushedSessionTurnsJSON = "";
+  }
 }
 
 function evictResidentTranscriptIDs(evicted: string[], options?: { preserveTaskPreferences: boolean }): void {
