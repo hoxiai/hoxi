@@ -185,6 +185,7 @@ func (s *Service) executeAsync(ctx context.Context, cancel context.CancelFunc, s
 			ScheduleID:     sch.ID,
 			SessionID:      strings.TrimSpace(sch.SessionID),
 			Directory:      sch.Directory,
+			Mode:           sch.Execution.Mode,
 			AppID:          sch.AppID,
 			StoreID:        sch.StoreID,
 			LeaseID:        sch.Workflow.LeaseID,
@@ -193,6 +194,9 @@ func (s *Service) executeAsync(ctx context.Context, cancel context.CancelFunc, s
 			TimeoutSeconds: sch.Workflow.TimeoutSeconds,
 			ResumePolicy:   sch.Workflow.ResumePolicy,
 		})
+		if sid := strings.TrimSpace(wfRes.SessionID); sid != "" {
+			run.SessionID = sid
+		}
 		if wfErr != nil {
 			if errors.Is(wfErr, context.Canceled) || errors.Is(wfErr, ErrRunInterrupted) {
 				s.finishRun(sch.ID, run, StatusInterrupted, "", "scheduled workflow cancelled", false)

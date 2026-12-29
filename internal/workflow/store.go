@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -25,11 +26,14 @@ type storeFileDoc struct {
 // Store persists durable workflow runs, checkpoints, step caches, and
 // suspension states atomically across Hoxi restarts.
 type Store struct {
-	mu      sync.Mutex
-	path    string
-	loadErr error
-	runs    map[string]RunRecord
-	nowFn   func() time.Time
+	mu           sync.Mutex
+	writeMu      sync.Mutex
+	writeSeq     uint64
+	persistedSeq uint64
+	path         string
+	loadErr      error
+	runs         map[string]RunRecord
+	nowFn        func() time.Time
 }
 
 // NewStore opens or creates a durable workflow checkpoint store at customPath
@@ -96,7 +100,8 @@ func (s *Store) load() {
 	}
 }
 
-func (s *Store) snapshotLocked() storeFileDoc {
+func (s *Store) snapshotLocked() (uint64, storeFileDoc) {
+	s.writeSeq++
 	list := make([]RunRecord, 0, len(s.runs))
 	for _, r := range s.runs {
 		list = append(list, cloneRunRecord(r))
@@ -130,20 +135,30 @@ func (s *Store) snapshotLocked() storeFileDoc {
 		}
 		list = append(active, terminal...)
 	}
-	return storeFileDoc{
+	return s.writeSeq, storeFileDoc{
 		Version: durableWorkflowStoreVersion,
 		Runs:    list,
 	}
 }
 
-func (s *Store) persistDoc(doc storeFileDoc) error {
+// persistDocLocked writes doc atomically outside s.mu while caller holds s.writeMu.
+// Stale snapshots with seq < s.persistedSeq are skipped so out-of-order writes
+// can never regress disk state.
+func (s *Store) persistDocLocked(seq uint64, doc storeFileDoc) error {
 	if s.path == "" {
+		return nil
+	}
+	if seq < s.persistedSeq {
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
 	}
-	return hoxipaths.WriteJSONAtomic(s.path, doc, 0o600)
+	if err := hoxipaths.WriteJSONAtomic(s.path, doc, 0o600); err != nil {
+		return err
+	}
+	s.persistedSeq = seq
+	return nil
 }
 
 // Create persists a new durable workflow run in pending state.
@@ -189,6 +204,9 @@ func (s *Store) Create(in CreateRunInput) (RunRecord, error) {
 		rec.Checkpoint = map[string]any{}
 	}
 
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
 	s.mu.Lock()
 	if s.loadErr != nil {
 		err := s.loadErr
@@ -196,10 +214,10 @@ func (s *Store) Create(in CreateRunInput) (RunRecord, error) {
 		return RunRecord{}, fmt.Errorf("%w: %v", ErrStorageUnavailable, err)
 	}
 	s.runs[rec.ID] = cloneRunRecord(rec)
-	doc := s.snapshotLocked()
+	seq, doc := s.snapshotLocked()
 	s.mu.Unlock()
 
-	if err := s.persistDoc(doc); err != nil {
+	if err := s.persistDocLocked(seq, doc); err != nil {
 		s.mu.Lock()
 		delete(s.runs, rec.ID)
 		s.mu.Unlock()
@@ -267,6 +285,9 @@ func (s *Store) Update(id string, mutate func(*RunRecord) error) (RunRecord, err
 		return RunRecord{}, ErrStorageUnavailable
 	}
 	id = strings.TrimSpace(id)
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
 	s.mu.Lock()
 	if s.loadErr != nil {
 		err := s.loadErr
@@ -285,10 +306,10 @@ func (s *Store) Update(id string, mutate func(*RunRecord) error) (RunRecord, err
 	}
 	next.UpdatedAt = s.now().UnixMilli()
 	s.runs[id] = cloneRunRecord(next)
-	doc := s.snapshotLocked()
+	seq, doc := s.snapshotLocked()
 	s.mu.Unlock()
 
-	if err := s.persistDoc(doc); err != nil {
+	if err := s.persistDocLocked(seq, doc); err != nil {
 		s.mu.Lock()
 		s.runs[id] = cur
 		s.mu.Unlock()
@@ -307,6 +328,7 @@ func (s *Store) RecordStep(id string, step StepRecord) (RunRecord, error) {
 		if step.CompletedAt <= 0 {
 			step.CompletedAt = s.now().UnixMilli()
 		}
+		step.Result = cloneAnyValue(step.Result)
 		r.StepCache[step.Key] = step
 		if step.Seq >= r.NextStepSeq {
 			r.NextStepSeq = step.Seq
@@ -329,7 +351,7 @@ func (s *Store) SetCheckpoint(id, key string, val any) (RunRecord, error) {
 		if r.Checkpoint == nil {
 			r.Checkpoint = make(map[string]any)
 		}
-		r.Checkpoint[k] = val
+		r.Checkpoint[k] = cloneAnyValue(val)
 		return nil
 	})
 }
@@ -451,6 +473,9 @@ func (s *Store) CancelByStore(global bool, appID, storeID, reason string) []RunR
 		msg = "cancelled by emergency kill switch"
 	}
 
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
 	s.mu.Lock()
 	var cancelled []RunRecord
 	for id, r := range s.runs {
@@ -467,14 +492,17 @@ func (s *Store) CancelByStore(global bool, appID, storeID, reason string) []RunR
 		s.runs[id] = r
 		cancelled = append(cancelled, cloneRunRecord(r))
 	}
+	var seq uint64
 	var doc storeFileDoc
 	if len(cancelled) > 0 {
-		doc = s.snapshotLocked()
+		seq, doc = s.snapshotLocked()
 	}
 	s.mu.Unlock()
 
 	if len(cancelled) > 0 {
-		_ = s.persistDoc(doc)
+		if err := s.persistDocLocked(seq, doc); err != nil {
+			log.Printf("workflow store: persist CancelByStore failed: %v", err)
+		}
 	}
 	return cancelled
 }
@@ -498,6 +526,9 @@ func (s *Store) PlanStartupRecovery() RecoveryPlan {
 	}
 	nowMs := s.now().UnixMilli()
 	changed := false
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 
 	s.mu.Lock()
 	for id, r := range s.runs {
@@ -542,7 +573,7 @@ func (s *Store) PlanStartupRecovery() RecoveryPlan {
 				r.Suspension = &SuspensionInfo{
 					Kind:        "restart_confirm",
 					Reason:      "workflow was interrupted by Hoxi restart; confirm to resume from checkpoint",
-					ApprovalID:  "per_hoxi_wf_" + newRandomID(""),
+					ApprovalID:  "per_rnr_wf_" + newRandomID(""),
 					SuspendedAt: nowMs,
 				}
 				s.runs[id] = r
@@ -556,14 +587,17 @@ func (s *Store) PlanStartupRecovery() RecoveryPlan {
 			}
 		}
 	}
+	var seq uint64
 	var doc storeFileDoc
 	if changed {
-		doc = s.snapshotLocked()
+		seq, doc = s.snapshotLocked()
 	}
 	s.mu.Unlock()
 
 	if changed {
-		_ = s.persistDoc(doc)
+		if err := s.persistDocLocked(seq, doc); err != nil {
+			log.Printf("workflow store: persist PlanStartupRecovery failed: %v", err)
+		}
 	}
 	return plan
 }

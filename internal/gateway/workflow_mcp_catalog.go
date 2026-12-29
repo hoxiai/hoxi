@@ -377,9 +377,10 @@ func (g *Gateway) listToolsFromWorkflowEndpoint(ctx context.Context, ep workflow
 				Name        string `json:"name"`
 				Description string `json:"description"`
 				Annotations struct {
-					ReadOnlyHint    bool  `json:"readOnlyHint"`
-					DestructiveHint *bool `json:"destructiveHint"`
-					OpenWorldHint   bool  `json:"openWorldHint"`
+					ReadOnlyHint    bool     `json:"readOnlyHint"`
+					ReadOnlyActions []string `json:"readOnlyActions"`
+					DestructiveHint *bool    `json:"destructiveHint"`
+					OpenWorldHint   bool     `json:"openWorldHint"`
 				} `json:"annotations"`
 			} `json:"tools"`
 		} `json:"result"`
@@ -398,6 +399,7 @@ func (g *Gateway) listToolsFromWorkflowEndpoint(ctx context.Context, ep workflow
 			Name:               name,
 			Description:        strings.TrimSpace(t.Description),
 			ReadOnlyHint:       t.Annotations.ReadOnlyHint,
+			ReadOnlyActions:    append([]string(nil), t.Annotations.ReadOnlyActions...),
 			DestructiveHint:    t.Annotations.DestructiveHint != nil && *t.Annotations.DestructiveHint,
 			DestructiveHintSet: t.Annotations.DestructiveHint != nil,
 			OpenWorldHint:      t.Annotations.OpenWorldHint,

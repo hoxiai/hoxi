@@ -543,3 +543,28 @@ func TestDoomLoopGuardRecognizesGitWithGlobalFlagsAndMutatingSubcommands(t *test
 		t.Fatal("3rd identical git status without intervening mutation must trip doom_loop")
 	}
 }
+
+func TestDoomLoopBrowserBatchIsMutating(t *testing.T) {
+	batchInput := json.RawMessage(`{"action":"batch","steps":[{"action":"click","selector":"@e1"}]}`)
+	if !isDoomLoopMutatingCall("hoxi_browser", batchInput) {
+		t.Fatal("expected hoxi_browser action=batch to be treated as mutating")
+	}
+	// Polling/read check after batch must not trip non-consecutive no-edit loop.
+	g := newDoomLoopGuard()
+	readCmd := json.RawMessage(`{"CommandLine":"echo ok"}`)
+	if g.observe("s_batch", "turn_1", "run_command", readCmd) {
+		t.Fatal("1st read should not trip")
+	}
+	if g.observe("s_batch", "turn_1", "hoxi_browser", batchInput) {
+		t.Fatal("browser batch should not trip")
+	}
+	if g.observe("s_batch", "turn_1", "run_command", readCmd) {
+		t.Fatal("read after browser batch should not trip")
+	}
+	if g.observe("s_batch", "turn_1", "hoxi_browser", batchInput) {
+		t.Fatal("2nd browser batch should not trip")
+	}
+	if g.observe("s_batch", "turn_1", "run_command", readCmd) {
+		t.Fatal("read after 2nd browser batch should not trip because batch resets sinceEdit")
+	}
+}

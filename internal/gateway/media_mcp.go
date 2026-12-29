@@ -26,13 +26,19 @@ const (
 	mediaMCPTimeoutMs    = 300000
 )
 
+type mediaActiveCall struct {
+	cancel    context.CancelFunc
+	toolName  string
+	startedAt time.Time
+}
+
 type mediaMCPGrant struct {
 	sessionID string
 	directory string
 	runtime   string
 	mode      string
 	messageID string
-	calls     map[string]context.CancelFunc
+	calls     map[string]mediaActiveCall
 }
 
 type mediaMCPState struct {
@@ -83,7 +89,7 @@ func (g *Gateway) issueMediaMCPEntry(rec runner.SessionRecord, mode, messageID s
 		runtime:   strings.TrimSpace(rec.Runtime),
 		mode:      strings.TrimSpace(mode),
 		messageID: strings.TrimSpace(messageID),
-		calls:     make(map[string]context.CancelFunc),
+		calls:     make(map[string]mediaActiveCall),
 	}
 	g.mediaMCP.mu.Unlock()
 
@@ -114,8 +120,10 @@ func (s *mediaMCPState) revoke(key *[sha256.Size]byte, sessionID string) {
 			continue
 		}
 		delete(s.tokens, k)
-		for _, cancel := range grant.calls {
-			cancels = append(cancels, cancel)
+		for _, call := range grant.calls {
+			if call.cancel != nil {
+				cancels = append(cancels, call.cancel)
+			}
 		}
 	}
 	if s.activeCountLocked() == 0 && s.notify != nil {
@@ -128,15 +136,22 @@ func (s *mediaMCPState) revoke(key *[sha256.Size]byte, sessionID string) {
 	}
 }
 
-func (s *mediaMCPState) beginCall(parent context.Context, key [sha256.Size]byte, id string) (context.Context, func(), bool) {
+func (s *mediaMCPState) beginCall(parent context.Context, key [sha256.Size]byte, id, toolName string) (context.Context, func(), bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	grant, ok := s.tokens[key]
-	if !ok || id == "" || grant.calls[id] != nil || parent.Err() != nil {
+	if !ok || id == "" || parent.Err() != nil {
+		return nil, nil, false
+	}
+	if _, exists := grant.calls[id]; exists {
 		return nil, nil, false
 	}
 	ctx, cancel := context.WithCancel(parent)
-	grant.calls[id] = cancel
+	grant.calls[id] = mediaActiveCall{
+		cancel:    cancel,
+		toolName:  strings.TrimSpace(toolName),
+		startedAt: time.Now(),
+	}
 	return ctx, func() {
 		s.mu.Lock()
 		delete(grant.calls, id)
@@ -147,6 +162,23 @@ func (s *mediaMCPState) beginCall(parent context.Context, key [sha256.Size]byte,
 		s.mu.Unlock()
 		cancel()
 	}, true
+}
+
+func (s *mediaMCPState) cancelCall(key [sha256.Size]byte, id string) {
+	if id == "" {
+		return
+	}
+	s.mu.Lock()
+	var cancel context.CancelFunc
+	if grant, ok := s.tokens[key]; ok {
+		if call, exists := grant.calls[id]; exists {
+			cancel = call.cancel
+		}
+	}
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 func (s *mediaMCPState) activeCountLocked() int {
@@ -162,14 +194,18 @@ func (s *mediaMCPState) activeCalls() []InflightBridgeCall {
 	defer s.mu.Unlock()
 	var out []InflightBridgeCall
 	for _, g := range s.tokens {
-		for callID := range g.calls {
+		for callID, call := range g.calls {
+			tn := call.toolName
+			if tn == "" {
+				tn = runner.BuiltInMediaMCPServerName
+			}
 			out = append(out, InflightBridgeCall{
 				Kind:      "media-mcp",
 				ServerID:  runner.BuiltInMediaMCPServerName,
 				SessionID: g.sessionID,
-				ToolName:  runner.BuiltInMediaMCPServerName,
+				ToolName:  tn,
 				CallID:    callID,
-				StartedAt: time.Now(),
+				StartedAt: call.startedAt,
 			})
 		}
 	}
@@ -344,14 +380,26 @@ func (g *Gateway) handleMediaMCPMessage(
 		return mcpResponse(nil, nil, &hostMCPError{-32600, "Invalid Request"})
 	}
 	if len(req.ID) == 0 {
+		if req.Method == "notifications/cancelled" {
+			var p struct {
+				RequestID json.RawMessage `json:"requestId"`
+			}
+			if json.Unmarshal(req.Params, &p) == nil {
+				g.mediaMCP.cancelCall(key, browserMCPCallID(p.RequestID))
+			}
+		}
 		return nil
 	}
 	if !validMCPID(req.ID) {
 		return mcpResponse(nil, nil, &hostMCPError{-32600, "Invalid Request"})
 	}
 	if req.Method == "tools/call" {
+		var toolParams struct {
+			Name string `json:"name"`
+		}
+		_ = json.Unmarshal(req.Params, &toolParams)
 		callID := browserMCPCallID(req.ID)
-		ctx, endCall, ok := g.mediaMCP.beginCall(r.Context(), key, callID)
+		ctx, endCall, ok := g.mediaMCP.beginCall(r.Context(), key, callID, toolParams.Name)
 		if !ok {
 			return mcpResponse(req.ID, nil, &hostMCPError{-32600, "Duplicate or inactive media MCP call"})
 		}

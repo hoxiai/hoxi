@@ -361,3 +361,45 @@ func TestAppProtocolDelegatesRegisteredCapSubroutesAndBlocksRemote(t *testing.T)
 	g.ServeHTTP(remRec, remReq)
 	appTestStatus(t, remRec, http.StatusForbidden, "REMOTE_FORBIDDEN")
 }
+
+func TestGuardAppProtocolFromRemoteBlocksDesktopOnlyMCPAndManagementRoutes(t *testing.T) {
+	called := 0
+	guarded := GuardAppProtocolFromRemote(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called++
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	blocked := []string{
+		browserMCPPath,
+		computerMCPPath,
+		workflowMCPPath,
+		mediaMCPPath,
+		"/api/hoxi/foo/../media/mcp",
+		"/api/hoxi/permission/autonomy/leases",
+		"/api/hoxi/permission/autonomy/kill-switch",
+		"/api/hoxi/permission/autonomy/audit",
+		"/api/hoxi/workflows/runs",
+		"/api/hoxi/workflows/runs/wfr_1/resume",
+		"/api/hoxi/workflows/locks",
+		"/api/hoxi/foo/../workflows/runs",
+		"/api/hoxi/browser/handoff",
+		"/api/hoxi/browser/handoff/bhf_1/resume",
+	}
+	for _, target := range blocked {
+		rec := httptest.NewRecorder()
+		req := localRequest(http.MethodPost, target, strings.NewReader(`{}`))
+		guarded.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("GuardAppProtocolFromRemote(%s) = %d (%s), want 403", target, rec.Code, rec.Body.String())
+		}
+	}
+	if called != 0 {
+		t.Fatalf("blocked desktop-only routes reached downstream handler %d times", called)
+	}
+
+	okRec := httptest.NewRecorder()
+	guarded.ServeHTTP(okRec, localRequest(http.MethodGet, "/healthz", nil))
+	if okRec.Code != http.StatusOK || called != 1 {
+		t.Fatalf("allowed path /healthz = %d (called=%d), want 200", okRec.Code, called)
+	}
+}

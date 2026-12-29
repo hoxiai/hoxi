@@ -75,6 +75,7 @@ func (s *Service) InvalidateMediaCapabilitiesCache() {
 	s.mediaCapsCache.expiresAt = time.Time{}
 	s.mediaCapsCache.fingerprint = ""
 	s.mediaCapsCache.snapshot = MediaCapabilitiesSnapshot{}
+	s.mediaCapsCache.inflight = nil
 	s.mediaCapsCache.mu.Unlock()
 }
 

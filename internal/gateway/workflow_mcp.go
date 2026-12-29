@@ -499,9 +499,9 @@ func workflowMCPToolDefinition(allowed, approvalGated []runner.WorkflowToolMetad
 			seen[n] = true
 			if n == runner.BuiltInBrowserMCPToolName {
 				if len(leasedBrowser) > 0 {
-					names = append(names, n+" (read-only: snapshot/screenshot/diagnostics/wait; leased: "+strings.Join(leasedBrowser, ", ")+")")
+					names = append(names, n+" (read-only: snapshot/screenshot/diagnostics/wait/network/downloads/locate; leased: "+strings.Join(leasedBrowser, ", ")+")")
 				} else {
-					names = append(names, n+" (read-only: snapshot/screenshot/diagnostics/wait; controlled writes via signed browser.* Policy Lease or suspendOnApproval=true)")
+					names = append(names, n+" (read-only: snapshot/screenshot/diagnostics/wait/network/downloads/locate; controlled writes via signed browser.* Policy Lease or suspendOnApproval=true)")
 				}
 			} else {
 				names = append(names, n)
@@ -530,7 +530,7 @@ func workflowMCPToolDefinition(allowed, approvalGated []runner.WorkflowToolMetad
 		"name": runner.BuiltInWorkflowMCPToolName,
 		"description": "Execute a deterministic Python 3 workflow script with policy-gated `call_tool(_tool_name, /, **kwargs)` for batch loops, rate-limited uploads, and draft orchestration. " +
 			"Pre-injected Python globals: `call_tool(_tool_name, /, **kwargs)` or `call_tool(_tool_name, dict_args)` (returns parsed dict/list/text; raises `ToolError` with `.tool`, `.message`, `.denied` on error/denial), `ToolError`, `log(*args)`, `args` (input dict), `WORKSPACES` (authorized workspace paths). Set global `result` to return structured output. " +
-			"Enforces Hoxi's unified permission & approval policy on every call: read-only actions (including `1688_catalog_publish(action='health'|'status'|'verify')` and read-only `hoxi_browser` actions) run directly without approval; controlled browser writes/autofill/uploads (`browser.click`, `browser.type`, `browser.select`, `browser.upload`, `browser.navigate`, etc.) and low-risk publish actions execute automatically when covered by a valid desktop-signed Policy Lease (with domain & quota checks) or pause cleanly via `suspendOnApproval=true` (`status='suspended_approval'` + `approvalId`); hard redlines (delete/money/billing/shell/policy/`browser.evaluate`/secret upload) never bypass approval. " +
+			"Enforces Hoxi's unified permission & approval policy on every call: read-only actions (including MCP tools annotated with `readOnlyHint`/`readOnlyActions`, local work preflight actions `action='health'|'status'|'verify'`, and read-only `hoxi_browser` actions) run directly without approval; controlled browser writes/autofill/uploads (`browser.click`, `browser.type`, `browser.select`, `browser.upload`, `browser.navigate`, etc.) and low-risk publish actions execute automatically when covered by a valid desktop-signed Policy Lease (with domain & quota checks) or pause cleanly via `suspendOnApproval=true` (`status='suspended_approval'` + `approvalId`); hard redlines (delete/money/billing/shell/policy/`browser.evaluate`/secret upload) never bypass approval. " +
 			"For large batch jobs, keep each synchronous script under ~3 minutes (180s) and checkpoint chunked progress to disk so you can safely resume without hitting external CLI 5-minute MCP timeouts. " +
 			"Currently allowed `call_tool` targets in this session: " + allowSummary + "." + gatedSummary,
 		"inputSchema": map[string]any{

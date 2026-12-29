@@ -264,6 +264,7 @@ type DurableWorkflowInput struct {
 	ScheduleID     string
 	SessionID      string
 	Directory      string
+	Mode           string
 	AppID          string
 	StoreID        string
 	LeaseID        string
@@ -275,9 +276,10 @@ type DurableWorkflowInput struct {
 
 // DurableWorkflowResult summarizes a durable workflow execution triggered by a schedule.
 type DurableWorkflowResult struct {
-	RunID   string
-	Status  string
-	Summary string
+	RunID     string
+	SessionID string
+	Status    string
+	Summary   string
 }
 
 // DurableWorkflowRunner is optionally implemented by Host to execute declarative

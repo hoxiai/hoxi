@@ -189,6 +189,9 @@ func TestUpstreamPassthroughTokenDefenseInDepth(t *testing.T) {
 		"/api/hoxi/intake/links", "/api/hoxi/intake/tasks",
 		"/api/hoxi/collab/links", "/api/hoxi/collab/items/approve-build",
 		"/api/hoxi/work/joined-collabs", "/api/hoxi/work/joined-collabs/jcol_1/proxy/stream",
+		"/api/hoxi/permission/autonomy/leases", "/api/hoxi/permission/autonomy/kill-switch",
+		"/api/hoxi/workflows/runs", "/api/hoxi/workflows/locks",
+		"/api/hoxi/browser/handoff", "/api/hoxi/browser/handoff/bhf_1/resume",
 		"/session", "/auth/openai", "/api/hoxi/provider/credentials/openai",
 		"/api/hoxi/local-cli/quota?toolID=codex-cli",
 		"/api/session", "/global/config", "/api/hoxi/provider/config", "/api/hoxi/provider/catalog",
@@ -541,5 +544,80 @@ func TestDesktopMediaCapabilityPolicy(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestHighPrivilegeDesktopRoutesRequireGatewayTokenAndValidDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOXI_HOME", home)
+	wsDir := t.TempDir()
+	outsideDir := t.TempDir()
+
+	g := New(0, "desktop-token-routes", wsDir, nil, nil)
+	t.Cleanup(g.CloseBrowser)
+	t.Cleanup(g.closeDurableWorkflows)
+	const tok = "strict-desktop-boot-token"
+	g.SetGatewayToken(tok)
+
+	// 1. All high-privilege autonomy/workflow/handoff routes must reject missing token
+	//    even when spoofed as native Wails host/origin, and succeed with valid token.
+	for _, route := range []string{
+		"/api/hoxi/permission/autonomy/leases",
+		"/api/hoxi/permission/autonomy/kill-switch",
+		"/api/hoxi/permission/autonomy/audit",
+		"/api/hoxi/workflows/runs",
+		"/api/hoxi/workflows/locks",
+		"/api/hoxi/browser/handoff",
+	} {
+		// Unauthenticated loopback request -> 403.
+		rec := httptest.NewRecorder()
+		g.ServeHTTP(rec, localRequest(http.MethodGet, route, nil))
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("GET %s without token = %d (%s), want 403", route, rec.Code, rec.Body.String())
+		}
+		// Spoofed Host: wails without real gateway token -> still 403!
+		spoof := localRequest(http.MethodGet, route, nil)
+		spoof.Host = "wails"
+		spoof.Header.Set("Origin", "wails://wails")
+		spoofRec := httptest.NewRecorder()
+		g.ServeHTTP(spoofRec, spoof)
+		if spoofRec.Code != http.StatusForbidden {
+			t.Fatalf("GET %s spoofed Wails without token = %d (%s), want 403", route, spoofRec.Code, spoofRec.Body.String())
+		}
+		// Valid X-Hoxi-Token -> 200 OK.
+		okReq := localRequest(http.MethodGet, route, nil)
+		okReq.Header.Set(gatewayTokenHeader, tok)
+		okRec := httptest.NewRecorder()
+		g.ServeHTTP(okRec, okReq)
+		if okRec.Code != http.StatusOK {
+			t.Fatalf("GET %s with valid token = %d (%s), want 200", route, okRec.Code, okRec.Body.String())
+		}
+	}
+
+	// 2. POST /api/hoxi/workflows/runs validates Directory strictly.
+	postRun := func(dir string) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(map[string]any{
+			"directory": dir,
+			"script":    `result = {"ok": True}`,
+			"wait":      true,
+		})
+		req := localRequest(http.MethodPost, "/api/hoxi/workflows/runs", strings.NewReader(string(raw)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(gatewayTokenHeader, tok)
+		rec := httptest.NewRecorder()
+		g.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := postRun(""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("empty directory = %d (%s), want 400", rec.Code, rec.Body.String())
+	}
+	if rec := postRun("relative/dir"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("relative directory = %d (%s), want 400", rec.Code, rec.Body.String())
+	}
+	if rec := postRun(outsideDir); rec.Code != http.StatusForbidden {
+		t.Fatalf("outside workspace directory = %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+	if rec := postRun(wsDir); rec.Code != http.StatusOK {
+		t.Fatalf("registered workspace directory = %d (%s), want 200", rec.Code, rec.Body.String())
 	}
 }

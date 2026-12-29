@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -330,5 +332,183 @@ func TestAutonomyPolicyLeaseAllowQuotaDomainRedlinesAndKillSwitch(t *testing.T) 
 	mux.ServeHTTP(deskW, deskReq)
 	if deskW.Code != http.StatusOK || !strings.Contains(deskW.Body.String(), `"lease_allow"`) {
 		t.Fatalf("expected 200 desktop audit response with lease_allow, got %d: %s", deskW.Code, deskW.Body.String())
+	}
+}
+
+func TestAutonomyEvalFailsClosedOnFoldedKeyCollisions(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOXI_HOME", home)
+	wsDir := t.TempDir()
+
+	svc := NewService(wsDir, worktree.NewManager(wsDir), statusbar.NewTracker(), filepath.Join(home, "sessions"))
+	t.Cleanup(svc.CloseAll)
+
+	lease, err := svc.SignAutonomyLease(AutonomyLeaseInput{
+		AppID:          "demo-app",
+		StoreID:        "store-1",
+		AllowedDomains: []string{"*.example.com"},
+		AllowedActions: []string{"browser.navigate", "browser.click", "catalog.publish.low_risk"},
+		MaxItemsPerRun: 20,
+		MaxDailyWrites: 40,
+		ExpiresAt:      time.Now().Add(time.Hour).UnixMilli(),
+	}, "desktop")
+	if err != nil {
+		t.Fatalf("SignAutonomyLease: %v", err)
+	}
+
+	collisionCases := []struct {
+		name string
+		tool string
+		args map[string]any
+		want string
+	}{
+		{"colliding url", BuiltInBrowserMCPToolName, map[string]any{"action": "navigate", "url": "https://app.example.com", "URL": "https://evil.test"}, "cross_domain"},
+		{"colliding domain", "demo_catalog_publish", map[string]any{"domain": "app.example.com", "Domain": "evil.test"}, "cross_domain"},
+		{"colliding targetUrl", "demo_catalog_publish", map[string]any{"targetUrl": "https://app.example.com", "targeturl": "https://evil.test"}, "cross_domain"},
+		{"colliding siteUrl", "demo_catalog_publish", map[string]any{"siteUrl": "https://app.example.com", "SiteUrl": "https://evil.test"}, "cross_domain"},
+		{"colliding risk", "demo_catalog_publish", map[string]any{"risk": "low", "Risk": "high"}, "high_risk_operation"},
+		{"colliding riskLevel", "demo_catalog_publish", map[string]any{"riskLevel": "low", "RiskLevel": "critical"}, "high_risk_operation"},
+		{"colliding spend", "demo_catalog_publish", map[string]any{"spend": 0, "Spend": 50}, "money_spend"},
+		{"colliding budget", "demo_catalog_publish", map[string]any{"budget": 0, "Budget": 100}, "money_spend"},
+		{"colliding browser action", BuiltInBrowserMCPToolName, map[string]any{"action": "click", "Action": "evaluate"}, "policy_or_exec_redline"},
+	}
+	for _, tc := range collisionCases {
+		t.Run(tc.name, func(t *testing.T) {
+			dec := svc.EvaluateAutonomyAction(AutonomyActionRequest{
+				Directory: wsDir,
+				AppID:     "demo-app",
+				StoreID:   "store-1",
+				LeaseID:   lease.ID,
+				Domain:    "app.example.com",
+				Tool:      tc.tool,
+				Arguments: tc.args,
+			})
+			if dec.Allowed || dec.RedlineReason != tc.want {
+				t.Fatalf("expected fail-closed %q, got %+v", tc.want, dec)
+			}
+		})
+	}
+}
+
+func TestAutonomyLeaseCorruptDiskFailClosedAndKillSwitchHookOnPersistError(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOXI_HOME", home)
+	wsDir := t.TempDir()
+
+	// 1. Corrupt autonomy-leases.json on disk -> backed up AND fail-closed!
+	corruptPath := filepath.Join(home, autonomyLeasesFile)
+	if err := os.WriteFile(corruptPath, []byte(`{"version":1,"leases":[BROKEN`), 0o600); err != nil {
+		t.Fatalf("write corrupt file: %v", err)
+	}
+	svc := NewService(wsDir, worktree.NewManager(wsDir), statusbar.NewTracker(), filepath.Join(home, "sessions"))
+	t.Cleanup(svc.CloseAll)
+
+	matches, _ := filepath.Glob(corruptPath + ".corrupt-*")
+	if len(matches) != 1 {
+		t.Fatalf("expected corrupt file backed up to .corrupt-*, got %v", matches)
+	}
+	if engaged, _ := svc.IsAutonomyKillSwitchEngaged("demo", "store-1"); !engaged {
+		t.Fatal("expected corrupt autonomy leases store to fail closed (kill switch engaged)")
+	}
+	if _, err := svc.SignAutonomyLease(AutonomyLeaseInput{
+		AppID: "demo", StoreID: "store-1",
+		AllowedDomains: []string{"example.com"}, AllowedActions: []string{"browser.click"},
+		MaxItemsPerRun: 5, MaxDailyWrites: 10, ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
+	}, "desktop"); err == nil {
+		t.Fatal("expected SignAutonomyLease rejected on corrupt blocked store")
+	}
+	if _, err := svc.RevokeAutonomyLease("lease_any", "test"); err == nil {
+		t.Fatal("expected RevokeAutonomyLease rejected on corrupt blocked store")
+	}
+
+	// Engaging kill switch on blocked store MUST still fire the abort callback!
+	var hookCalls atomic.Int32
+	svc.SetAutonomyKillSwitchHook(func(global bool, appID, storeID, reason string) {
+		hookCalls.Add(1)
+	})
+	if _, _, err := svc.EngageAutonomyKillSwitch(true, "", "", true, "blocked emergency"); err == nil {
+		t.Fatal("expected error from EngageAutonomyKillSwitch on blocked store")
+	}
+	if hookCalls.Load() != 1 {
+		t.Fatalf("expected kill switch hook called even when store blocked, got %d", hookCalls.Load())
+	}
+
+	// 2. Healthy store whose disk write fails at kill-switch time MUST still invoke callback!
+	home2 := t.TempDir()
+	t.Setenv("HOXI_HOME", home2)
+	svc2 := NewService(wsDir, worktree.NewManager(wsDir), statusbar.NewTracker(), filepath.Join(home2, "sessions"))
+	t.Cleanup(svc2.CloseAll)
+	lease, err := svc2.SignAutonomyLease(AutonomyLeaseInput{
+		AppID: "demo", StoreID: "store-2",
+		AllowedDomains: []string{"example.com"}, AllowedActions: []string{"browser.click"},
+		MaxItemsPerRun: 5, MaxDailyWrites: 10, ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
+	}, "desktop")
+	if err != nil {
+		t.Fatalf("SignAutonomyLease healthy: %v", err)
+	}
+	// Replace leases file with a directory so WriteJSONAtomic/os.Rename fails on persistDoc.
+	leasesFile := filepath.Join(home2, autonomyLeasesFile)
+	_ = os.Remove(leasesFile)
+	if err := os.Mkdir(leasesFile, 0o700); err != nil {
+		t.Fatalf("mkdir leases path: %v", err)
+	}
+	var hookCalls2 atomic.Int32
+	svc2.SetAutonomyKillSwitchHook(func(global bool, appID, storeID, reason string) {
+		if appID == "demo" && storeID == "store-2" {
+			hookCalls2.Add(1)
+		}
+	})
+	_, revoked, ksErr := svc2.EngageAutonomyKillSwitch(false, "demo", "store-2", true, "disk full stop")
+	if ksErr == nil {
+		t.Fatal("expected persist error when leases path is a directory")
+	}
+	if hookCalls2.Load() != 1 || revoked != 1 {
+		t.Fatalf("expected hook invoked and lease %s revoked despite persist error, got hook=%d revoked=%d", lease.ID, hookCalls2.Load(), revoked)
+	}
+}
+
+func TestAutonomyConcurrentLeaseAndAuditPersistence(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOXI_HOME", home)
+	wsDir := t.TempDir()
+
+	svc := NewService(wsDir, worktree.NewManager(wsDir), statusbar.NewTracker(), filepath.Join(home, "sessions"))
+	t.Cleanup(svc.CloseAll)
+	lease, err := svc.SignAutonomyLease(AutonomyLeaseInput{
+		AppID: "demo", StoreID: "store-race",
+		AllowedDomains: []string{"example.com"}, AllowedActions: []string{"browser.click"},
+		MaxItemsPerRun: 100, MaxDailyWrites: 100, ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
+	}, "desktop")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	for i := range 12 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			dec := svc.EvaluateAutonomyAction(AutonomyActionRequest{
+				Directory: wsDir, RunID: "run_conc", AppID: "demo", StoreID: "store-race",
+				LeaseID: lease.ID, Domain: "example.com", Tool: BuiltInBrowserMCPToolName,
+				Arguments: map[string]any{"action": "click", "selector": "@e1"}, ConsumeQuota: true,
+			})
+			if dec.Allowed {
+				svc.RecordAutonomyAudit(AutonomyAuditEntry{
+					AppID: "demo", StoreID: "store-race", Tool: BuiltInBrowserMCPToolName,
+					Action: "browser.click", LeaseID: lease.ID, Decision: "lease_allow",
+				})
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	leases := svc.ListAutonomyLeases("demo", "store-race", true)
+	if len(leases) != 1 || leases[0].DailyWritesUsed != 12 {
+		t.Fatalf("expected 12 concurrent quota writes persisted, got %+v", leases)
+	}
+	audits := svc.ListAutonomyAudit(AutonomyAuditFilter{AppID: "demo", StoreID: "store-race", LeaseID: lease.ID})
+	if len(audits) < 12 {
+		t.Fatalf("expected >= 12 audit entries, got %d", len(audits))
 	}
 }

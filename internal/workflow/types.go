@@ -159,13 +159,45 @@ func newRandomID(prefix string) string {
 	return prefix + hex.EncodeToString(b[:])
 }
 
+func cloneAnyValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		return cloneAnyMap(x)
+	case map[string]string:
+		if x == nil {
+			return nil
+		}
+		out := make(map[string]string, len(x))
+		for k, val := range x {
+			out[k] = val
+		}
+		return out
+	case []any:
+		if x == nil {
+			return nil
+		}
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = cloneAnyValue(item)
+		}
+		return out
+	case []string:
+		if x == nil {
+			return nil
+		}
+		return append([]string(nil), x...)
+	default:
+		return v
+	}
+}
+
 func cloneAnyMap(in map[string]any) map[string]any {
 	if in == nil {
 		return nil
 	}
 	out := make(map[string]any, len(in))
 	for k, v := range in {
-		out[k] = v
+		out[k] = cloneAnyValue(v)
 	}
 	return out
 }
@@ -174,9 +206,11 @@ func cloneRunRecord(in RunRecord) RunRecord {
 	out := in
 	out.Args = cloneAnyMap(in.Args)
 	out.Checkpoint = cloneAnyMap(in.Checkpoint)
+	out.Result = cloneAnyValue(in.Result)
 	if in.StepCache != nil {
 		out.StepCache = make(map[string]StepRecord, len(in.StepCache))
 		for k, v := range in.StepCache {
+			v.Result = cloneAnyValue(v.Result)
 			out.StepCache[k] = v
 		}
 	}

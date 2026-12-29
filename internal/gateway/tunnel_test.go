@@ -752,3 +752,41 @@ func TestTunnelSessionPatchAllowsTitleOnly(t *testing.T) {
 		t.Fatalf("session title altered by denied PATCH: %d %s", getRec.Code, getRec.Body.String())
 	}
 }
+
+func TestTunnelJSONDirectoryGuardFailClosed(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("HOXI_HOME", filepath.Join(home, ".hoxi"))
+	ws, outside := t.TempDir(), t.TempDir()
+	g := New(0, "test", ws, nil, nil)
+	defer g.CloseBrowser()
+
+	wsJSON, _ := json.Marshal(ws)
+	outJSON, _ := json.Marshal(outside)
+	denied := []struct{ name, body string }{
+		{"non-string sessionID with outside dir", `{"sessionID":1,"directory":` + string(outJSON) + `}`},
+		{"trailing token after JSON object", `{"directory":` + string(outJSON) + `} 0`},
+		{"malformed JSON body", `{"directory":` + string(outJSON)},
+		{"case-colliding directory key", `{"directory":` + string(wsJSON) + `,"Directory":` + string(outJSON) + `}`},
+		{"duplicate directory key", `{"directory":` + string(wsJSON) + `,"directory":` + string(outJSON) + `}`},
+		{"non-string directory value", `{"directory":["` + ws + `"]}`},
+	}
+	for _, tc := range denied {
+		t.Run(tc.name, func(t *testing.T) {
+			r := localRequest(http.MethodPost, "/api/hoxi/sessions", strings.NewReader(tc.body))
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			g.serveTunnelRequest(w, r)
+			if w.Code != http.StatusForbidden {
+				t.Fatalf("body %s: HTTP %d (%s), want 403", tc.body, w.Code, w.Body.String())
+			}
+		})
+	}
+	okReq := localRequest(http.MethodPost, "/api/hoxi/sessions", strings.NewReader(`{"title":"ok","directory":`+string(wsJSON)+`,"sandboxMode":"local"}`))
+	okReq.Header.Set("Content-Type", "application/json")
+	okW := httptest.NewRecorder()
+	g.serveTunnelRequest(okW, okReq)
+	if okW.Code == http.StatusForbidden {
+		t.Fatalf("valid workspace JSON was rejected: HTTP %d %s", okW.Code, okW.Body.String())
+	}
+}

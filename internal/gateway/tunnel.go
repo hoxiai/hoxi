@@ -615,17 +615,15 @@ func (g *Gateway) tunnelRequestDirectoriesAllowed(r *http.Request) bool {
 				dirs = append(dirs, mpDir)
 			}
 		} else {
-			var body struct {
-				SessionID string `json:"sessionID"`
-				Directory string `json:"directory"`
+			bodySession, bodyDir, validJSON := parseTunnelDirectoryJSON(raw)
+			if !validJSON {
+				return false
 			}
-			if len(bytes.TrimSpace(raw)) > 0 && json.Unmarshal(raw, &body) == nil {
-				if sessionID == "" && strings.TrimSpace(body.SessionID) != "" {
-					sessionID = strings.TrimSpace(body.SessionID)
-				}
-				if strings.TrimSpace(body.Directory) != "" {
-					dirs = append(dirs, strings.TrimSpace(body.Directory))
-				}
+			if sessionID == "" && bodySession != "" {
+				sessionID = bodySession
+			}
+			if bodyDir != "" {
+				dirs = append(dirs, bodyDir)
 			}
 		}
 	}

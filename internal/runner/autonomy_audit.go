@@ -56,10 +56,29 @@ type autonomyAuditFileDoc struct {
 }
 
 type autonomyAuditStore struct {
-	mu      sync.Mutex
-	path    string
-	blocked error
-	entries []AutonomyAuditEntry
+	mu           sync.Mutex
+	writeMu      sync.Mutex
+	writeSeq     uint64
+	persistedSeq uint64
+	path         string
+	blocked      error
+	entries      []AutonomyAuditEntry
+}
+
+func (s *autonomyAuditStore) persistDoc(seq uint64, doc autonomyAuditFileDoc) error {
+	if s.path == "" {
+		return nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if seq < s.persistedSeq {
+		return nil
+	}
+	if err := hoxipaths.WriteJSONAtomic(s.path, doc, 0o600); err != nil {
+		return err
+	}
+	s.persistedSeq = seq
+	return nil
 }
 
 func newAutonomyAuditStore(customStorePath string) *autonomyAuditStore {
@@ -180,17 +199,16 @@ func (s *Service) RecordAutonomyAudit(e AutonomyAuditEntry) {
 	if len(st.entries) > maxAutonomyAuditEntries {
 		st.entries = st.entries[:maxAutonomyAuditEntries]
 	}
+	st.writeSeq++
+	seq := st.writeSeq
 	snapshot := make([]AutonomyAuditEntry, len(st.entries))
 	copy(snapshot, st.entries)
-	path := st.path
 	st.mu.Unlock()
 
-	if path != "" {
-		_ = hoxipaths.WriteJSONAtomic(path, autonomyAuditFileDoc{
-			Version: 1,
-			Entries: snapshot,
-		}, 0o600)
-	}
+	_ = st.persistDoc(seq, autonomyAuditFileDoc{
+		Version: 1,
+		Entries: snapshot,
+	})
 }
 
 // ListAutonomyAudit queries structured autonomy audit entries (newest first).

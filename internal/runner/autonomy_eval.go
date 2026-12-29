@@ -82,7 +82,7 @@ func MatchesAllowedDomain(rawHostOrURL string, patterns []string) bool {
 				continue
 			}
 			// Must be a strict subdomain (<sub.><suffix>) or exact apex when dot-bounded;
-			// reject suffix lookalikes such as evil1688.com or 1688.com.evil.com.
+			// reject suffix lookalikes such as evilexample.com or example.com.evil.com.
 			if host == suffix || strings.HasSuffix(host, "."+suffix) {
 				return true
 			}
@@ -107,12 +107,17 @@ func ClassifyAutonomyHardRedline(tool, action string, args map[string]any, destr
 		"hoxi_schedule", "autonomy_lease", "autonomy_kill_switch", "approval_policy":
 		return true, "policy_or_exec_redline"
 	}
-	if lowerAction == "browser.evaluate" || lowerAction == "evaluate" ||
-		strings.HasPrefix(lowerAction, "policy.") || strings.HasPrefix(lowerAction, "security.") ||
+	if lowerAction == "browser.evaluate" || lowerAction == "evaluate" {
+		return true, "policy_or_exec_redline"
+	}
+	if strings.HasPrefix(lowerAction, "policy.") || strings.HasPrefix(lowerAction, "security.") ||
 		strings.HasPrefix(lowerAction, "lease.") || strings.HasPrefix(lowerAction, "kill_switch.") {
 		return true, "policy_modification"
 	}
 	if lowerTool == BuiltInBrowserMCPToolName {
+		if hasFoldedKeyCollision(args, "action") {
+			return true, "policy_or_exec_redline"
+		}
 		act := strings.ToLower(strings.TrimSpace(foldedStringArg(args, "action")))
 		if act == "evaluate" {
 			return true, "policy_or_exec_redline"
@@ -137,8 +142,16 @@ func ClassifyAutonomyHardRedline(tool, action string, args map[string]any, destr
 	}
 	if args != nil {
 		for _, k := range []string{"spend", "adSpend", "ad_spend", "budget", "paymentAmount", "chargeAmount", "amountCents"} {
+			if hasFoldedKeyCollision(args, k) {
+				return true, "money_spend"
+			}
 			if raw, ok := foldedArg(args, k); ok && isPositiveNumericValue(raw) {
 				return true, "money_spend"
+			}
+		}
+		for _, rk := range []string{"risk", "riskLevel", "risk_level"} {
+			if hasFoldedKeyCollision(args, rk) {
+				return true, "high_risk_operation"
 			}
 		}
 		if risk := strings.ToLower(strings.TrimSpace(foldedStringArg(args, "risk", "riskLevel", "risk_level"))); risk == "high" || risk == "critical" {
@@ -248,6 +261,9 @@ func actionListContainsAny(allowedActions, candidates []string) (string, bool) {
 func (s *Service) resolveLiveAutonomyDomain(req AutonomyActionRequest) string {
 	lowerTool := strings.ToLower(strings.TrimSpace(req.Tool))
 	if lowerTool == BuiltInBrowserMCPToolName {
+		if hasFoldedKeyCollision(req.Arguments, "action") || hasFoldedKeyCollision(req.Arguments, "url") {
+			return ""
+		}
 		act := strings.ToLower(strings.TrimSpace(foldedStringArg(req.Arguments, "action")))
 		if (act == "navigate" || act == "tab_new") && req.Arguments != nil {
 			if rawURL := strings.TrimSpace(foldedStringArg(req.Arguments, "url")); rawURL != "" {
@@ -270,6 +286,9 @@ func (s *Service) resolveLiveAutonomyDomain(req AutonomyActionRequest) string {
 	}
 	if req.Arguments != nil {
 		for _, k := range []string{"domain", "url", "targetUrl", "siteUrl"} {
+			if hasFoldedKeyCollision(req.Arguments, k) {
+				return ""
+			}
 			if raw := strings.TrimSpace(foldedStringArg(req.Arguments, k)); raw != "" {
 				if host := NormalizeDomainHost(raw); host != "" {
 					return host
@@ -333,6 +352,18 @@ func (s *Service) EvaluateAutonomyAction(req AutonomyActionRequest) AutonomyDeci
 			Action:        primaryAction,
 			RedlineReason: redlineCode,
 			Reason:        fmt.Sprintf("action %q hits hard redline (%s) and always requires explicit approval", primaryAction, redlineCode),
+		}
+	}
+
+	// 2b. Fail closed on case-colliding domain/URL parameters across all tools.
+	for _, dk := range []string{"url", "domain", "targetUrl", "siteUrl"} {
+		if hasFoldedKeyCollision(req.Arguments, dk) {
+			return AutonomyDecision{
+				Allowed:       false,
+				Action:        primaryAction,
+				RedlineReason: "cross_domain",
+				Reason:        fmt.Sprintf("ambiguous colliding %q argument fails closed and requires explicit approval", dk),
+			}
 		}
 	}
 
@@ -561,6 +592,7 @@ func (s *Service) EvaluateAutonomyAction(req AutonomyActionRequest) AutonomyDeci
 		runKey = chosen.ID + "\x00" + rid
 		runUsed = st.runUsage[runKey]
 	}
+	var persistSeq uint64
 	var docToPersist *autonomyLeaseFileDoc
 	if req.ConsumeQuota {
 		dailyUsed += writeCost
@@ -578,13 +610,14 @@ func (s *Service) EvaluateAutonomyAction(req AutonomyActionRequest) AutonomyDeci
 			runUsed += writeCost
 			st.runUsage[runKey] = runUsed
 		}
-		doc := st.snapshotLocked()
+		seq, doc := st.snapshotLocked()
+		persistSeq = seq
 		docToPersist = &doc
 	}
 	st.mu.Unlock()
 
 	if docToPersist != nil {
-		_ = st.persistDoc(*docToPersist)
+		_ = st.persistDoc(persistSeq, *docToPersist)
 	}
 	return AutonomyDecision{
 		Allowed:         true,

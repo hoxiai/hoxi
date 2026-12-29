@@ -200,7 +200,8 @@ func isTokenProtectedHoxiHostPath(requestPath string) bool {
 		"/api/hoxi/provider/disconnect",
 		"/api/hoxi/local-cli/quota",
 		"/api/hoxi/local-cli/disconnect",
-		"/api/hoxi/work/joined-collabs":
+		"/api/hoxi/work/joined-collabs",
+		"/api/hoxi/browser/handoff":
 		return true
 	}
 	if strings.HasPrefix(requestPath, "/api/hoxi/intake/") &&
@@ -213,6 +214,9 @@ func isTokenProtectedHoxiHostPath(requestPath string) bool {
 	}
 	return strings.HasPrefix(requestPath, "/api/hoxi/pty/") ||
 		strings.HasPrefix(requestPath, "/api/hoxi/schedules/") ||
+		strings.HasPrefix(requestPath, "/api/hoxi/permission/autonomy/") ||
+		strings.HasPrefix(requestPath, "/api/hoxi/workflows/") ||
+		strings.HasPrefix(requestPath, "/api/hoxi/browser/handoff/") ||
 		strings.HasPrefix(requestPath, "/api/hoxi/provider/credentials/") ||
 		strings.HasPrefix(requestPath, "/api/hoxi/provider/oauth/") ||
 		strings.HasPrefix(requestPath, "/api/hoxi/work/joined-collabs/")

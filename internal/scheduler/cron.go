@@ -69,6 +69,9 @@ func PreviewNextRuns(spec TriggerSpec, now time.Time, count int) PreviewResponse
 		if err != nil {
 			return PreviewResponse{Valid: false, Error: err.Error()}
 		}
+		if next.IsZero() {
+			break
+		}
 		out = append(out, next.UnixMilli())
 		cursor = next
 	}

@@ -48,22 +48,45 @@ func denyRemoteAppProtocol(w http.ResponseWriter, requestPath string) bool {
 // host listener, which intentionally rewrites remote Host to loopback.
 func GuardAppProtocolFromRemote(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if path.Clean(r.URL.Path) == browserMCPPath || r.URL.Path == browserMCPPath {
+		raw := r.URL.Path
+		clean := path.Clean(raw)
+		if clean == browserMCPPath || raw == browserMCPPath {
 			writeJSONError(w, http.StatusForbidden, "browser MCP is desktop-only")
 			return
 		}
-		if path.Clean(r.URL.Path) == computerMCPPath || r.URL.Path == computerMCPPath {
+		if clean == computerMCPPath || raw == computerMCPPath {
 			writeJSONError(w, http.StatusForbidden, "computer MCP is desktop-only")
 			return
 		}
-		if path.Clean(r.URL.Path) == workflowMCPPath || r.URL.Path == workflowMCPPath {
+		if clean == workflowMCPPath || raw == workflowMCPPath {
 			writeJSONError(w, http.StatusForbidden, "workflow MCP is desktop-only")
 			return
 		}
-		if !denyRemoteAppProtocol(w, r.URL.Path) {
+		if clean == mediaMCPPath || raw == mediaMCPPath {
+			writeJSONError(w, http.StatusForbidden, "media MCP is desktop-only")
+			return
+		}
+		if isDesktopOnlyManagementPath(raw) || isDesktopOnlyManagementPath(clean) {
+			writeJSONError(w, http.StatusForbidden, "desktop-only management route is forbidden from remote hosts")
+			return
+		}
+		if !denyRemoteAppProtocol(w, raw) {
 			next.ServeHTTP(w, r)
 		}
 	})
+}
+
+func isDesktopOnlyManagementPath(p string) bool {
+	if p == "/api/hoxi/browser/handoff" || strings.HasPrefix(p, "/api/hoxi/browser/handoff/") {
+		return true
+	}
+	if p == "/api/hoxi/permission/autonomy" || strings.HasPrefix(p, "/api/hoxi/permission/autonomy/") {
+		return true
+	}
+	if p == "/api/hoxi/workflows" || strings.HasPrefix(p, "/api/hoxi/workflows/") {
+		return true
+	}
+	return false
 }
 
 func (g *Gateway) AppBridge() *appbridge.Service { return g.appBridge }

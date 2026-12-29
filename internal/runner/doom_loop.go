@@ -301,7 +301,7 @@ func isDoomLoopMutatingCall(tool string, input json.RawMessage) bool {
 	case "hoxi_browser":
 		switch extractDoomLoopToolAction(input) {
 		case "click", "type", "navigate", "back", "forward", "reload", "drag", "select", "key",
-			"dialog", "upload", "evaluate", "tab_new", "tab_select", "tab_close", "close":
+			"dialog", "upload", "evaluate", "batch", "tab_new", "tab_select", "tab_close", "close":
 			return true
 		}
 	}

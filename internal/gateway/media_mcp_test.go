@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -177,5 +179,130 @@ func TestMediaMCPProtocolToolsAndStructuredMissingCapability(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(ws, "out", "mug.png")); err != nil {
 		t.Fatalf("expected generated image written to workspace out/mug.png: %v", err)
+	}
+}
+
+func TestMediaMCPActiveCallsStartedAtAndCancelledNotification(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOXI_HOME", home)
+	ws := t.TempDir()
+
+	inFlight := make(chan struct{})
+	cancelledUpstream := make(chan struct{})
+	testDone := make(chan struct{})
+	var inFlightOnce, cancelOnce sync.Once
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Drain request body so net/http starts background read to detect client disconnect.
+		_, _ = io.Copy(io.Discard, r.Body)
+		inFlightOnce.Do(func() { close(inFlight) })
+		select {
+		case <-r.Context().Done():
+			cancelOnce.Do(func() { close(cancelledUpstream) })
+		case <-testDone:
+		}
+	}))
+	defer func() {
+		close(testDone)
+		upstream.Close()
+	}()
+
+	modelsJSON := `{
+  "provider": {
+    "local-img": {
+      "options": {
+        "baseURL": "` + upstream.URL + `/v1",
+        "apiKey": "sk-test-cancel"
+      },
+      "models": {
+        "gpt-image-1": {"name": "GPT Image 1", "modality": "image"}
+      }
+    }
+  }
+}`
+	if err := os.WriteFile(filepath.Join(home, "models.json"), []byte(modelsJSON), 0o600); err != nil {
+		t.Fatalf("write models.json: %v", err)
+	}
+
+	runnerSvc := runner.NewService(ws, worktree.NewManager(ws), statusbar.NewTracker(), filepath.Join(home, "sessions"))
+	t.Cleanup(runnerSvc.CloseAll)
+	provSvc := provider.NewService(0, "", ws, nil)
+	gw := NewExtensionTestGateway(ws, runnerSvc, nil)
+	gw.providers = provSvc
+	gw.SetWSBaseURL("ws://127.0.0.1:5499")
+	gw.registerMediaRoutes()
+
+	info, _, err := runnerSvc.CreateSession(runner.CreateSessionRequest{
+		Title: "Media MCP Cancel Test", Directory: ws, Runtime: string(runner.RuntimeAntigravity),
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, _ := runnerSvc.Store().Meta(info.ID)
+	entry, cleanup := gw.issueMediaMCPEntry(rec, "build", "msg_media_cancel")
+	defer cleanup()
+	authHdr := entry["headers"].(map[string]string)["Authorization"]
+
+	postMCP := func(body any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5499"+mediaMCPPath, strings.NewReader(string(raw)))
+		req.Host = "127.0.0.1:5499"
+		req.RemoteAddr = "127.0.0.1:22334"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Authorization", authHdr)
+		w := httptest.NewRecorder()
+		gw.mux.ServeHTTP(w, req)
+		return w
+	}
+
+	doneCall := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		doneCall <- postMCP(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      99,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name":      runner.BuiltInMediaImageToolName,
+				"arguments": map[string]any{"prompt": "slow image"},
+			},
+		})
+	}()
+
+	select {
+	case <-inFlight:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for media MCP call to reach upstream")
+	}
+
+	// Verify activeCalls() preserves the original startedAt timestamp and tool name.
+	snap1 := gw.mediaMCP.activeCalls()
+	if len(snap1) != 1 || snap1[0].ToolName != runner.BuiltInMediaImageToolName || snap1[0].StartedAt.IsZero() {
+		t.Fatalf("unexpected activeCalls snapshot #1: %+v", snap1)
+	}
+	time.Sleep(35 * time.Millisecond)
+	snap2 := gw.mediaMCP.activeCalls()
+	if len(snap2) != 1 || !snap2[0].StartedAt.Equal(snap1[0].StartedAt) {
+		t.Fatalf("expected stable StartedAt across polls: %v vs %v", snap1[0].StartedAt, snap2[0].StartedAt)
+	}
+
+	// Send notifications/cancelled for requestId=99 and verify the in-flight call cancels promptly!
+	cancelW := postMCP(map[string]any{
+		"jsonrpc": "2.0",
+		"method":  "notifications/cancelled",
+		"params":  map[string]any{"requestId": 99},
+	})
+	if cancelW.Code != http.StatusAccepted {
+		t.Fatalf("notifications/cancelled HTTP %d: %s", cancelW.Code, cancelW.Body.String())
+	}
+
+	select {
+	case <-cancelledUpstream:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected notifications/cancelled to cancel in-flight upstream media request")
+	}
+	select {
+	case <-doneCall:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected cancelled media MCP call to finish promptly")
 	}
 }

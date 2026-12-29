@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -146,4 +147,74 @@ func TestMediaCapabilitiesSnapshotFastCacheAndInvalidation(t *testing.T) {
 	if !hitAfterReload.Cached {
 		t.Fatal("expected subsequent call after reload to hit cache with Cached=true")
 	}
+}
+
+func TestMediaCapabilitiesInvalidationDetachesInflight(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOXI_HOME", home)
+	ws := t.TempDir()
+
+	// OpenCode server blocks the first probe long enough for invalidation to occur mid-flight,
+	// while the second probe responds immediately so post-invalidation callers don't coalesce onto flight #1!
+	probeEntered := make(chan struct{}, 2)
+	releaseFirst := make(chan struct{})
+	var callNum atomic.Int32
+	ocSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if callNum.Add(1) == 1 {
+			probeEntered <- struct{}{}
+			<-releaseFirst
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"all":[]}`))
+	}))
+	defer ocSrv.Close()
+	u, _ := url.Parse(ocSrv.URL)
+	port, _ := strconv.Atoi(u.Port())
+
+	writeModel := func(modelID string) {
+		t.Helper()
+		raw := `{"provider":{"demo":{"options":{"baseURL":"https://api.example.com/v1","apiKey":"sk-123"},"models":{"` + modelID + `":{"name":"` + modelID + `","modality":"image"}}}}}`
+		if err := os.WriteFile(filepath.Join(home, "models.json"), []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeModel("old-image-model")
+	svc := NewService(port, "", ws, nil)
+
+	firstDone := make(chan MediaCapabilitiesSnapshot, 1)
+	go func() {
+		firstDone <- svc.GetMediaCapabilitiesSnapshot(false)
+	}()
+
+	select {
+	case <-probeEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for first media caps flight to enter OpenCode probe")
+	}
+
+	// Update models.json and invalidate WHILE flight #1 is still in flight.
+	writeModel("new-image-model")
+	svc.InvalidateMediaCapabilitiesCache()
+
+	// Post-invalidation caller MUST NOT coalesce onto flight #1 (which is still blocked and holds old-image-model).
+	secondDone := make(chan MediaCapabilitiesSnapshot, 1)
+	go func() {
+		secondDone <- svc.GetMediaCapabilitiesSnapshot(false)
+	}()
+
+	select {
+	case snap2 := <-secondDone:
+		if snap2.Cached {
+			t.Fatalf("post-invalidation caller should have started a fresh flight, got Cached=true: %+v", snap2)
+		}
+		if len(snap2.ImageModels) != 1 || snap2.ImageModels[0].ModelID != "new-image-model" {
+			t.Fatalf("expected post-invalidation caller to observe new-image-model, got %+v", snap2.ImageModels)
+		}
+	case <-time.After(2 * time.Second):
+		close(releaseFirst)
+		t.Fatal("post-invalidation caller coalesced onto pre-invalidation flight and deadlocked")
+	}
+
+	close(releaseFirst)
+	<-firstDone
 }

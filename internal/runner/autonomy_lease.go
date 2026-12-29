@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -100,6 +101,9 @@ type autonomyLeaseFileDoc struct {
 
 type autonomyLeaseStore struct {
 	mu               sync.Mutex
+	writeMu          sync.Mutex
+	writeSeq         uint64
+	persistedSeq     uint64
 	path             string
 	blocked          error
 	leases           map[string]AutonomyPolicyLease
@@ -116,6 +120,7 @@ type autonomyState struct {
 	autonomyAudit         *autonomyAuditStore
 	onAutonomyKillSwitch  func(global bool, appID, storeID, reason string)
 	browserDomainResolver func(sessionID, directory string) string
+	autonomyRouteGuard    func(*http.Request) error
 }
 
 func (s *Service) initAutonomy(customStorePath string) {
@@ -173,7 +178,10 @@ func (s *autonomyLeaseStore) load() {
 		backup := fmt.Sprintf("%s.corrupt-%s", s.path, time.Now().UTC().Format("20060102T150405.000000000"))
 		if renameErr := os.Rename(s.path, backup); renameErr != nil {
 			s.blocked = fmt.Errorf("autonomy leases file is corrupt and could not be backed up: %w", renameErr)
-			return
+		} else {
+			// Fail closed even after backup so a corrupted file cannot silently disarm
+			// a previously engaged kill switch.
+			s.blocked = fmt.Errorf("autonomy leases file was corrupt and backed up to %s: %w", backup, err)
 		}
 		return
 	}
@@ -196,7 +204,8 @@ func (s *autonomyLeaseStore) load() {
 	}
 }
 
-func (s *autonomyLeaseStore) snapshotLocked() autonomyLeaseFileDoc {
+func (s *autonomyLeaseStore) snapshotLocked() (uint64, autonomyLeaseFileDoc) {
+	s.writeSeq++
 	leases := make([]AutonomyPolicyLease, 0, len(s.leases))
 	for _, l := range s.leases {
 		leases = append(leases, cloneAutonomyLease(l))
@@ -213,7 +222,7 @@ func (s *autonomyLeaseStore) snapshotLocked() autonomyLeaseFileDoc {
 			stores[autonomyStoreDisplayKey(rec.AppID, rec.StoreID)] = rec
 		}
 	}
-	return autonomyLeaseFileDoc{
+	return s.writeSeq, autonomyLeaseFileDoc{
 		Version:          autonomyLeasesVersion,
 		Leases:           leases,
 		GlobalKillSwitch: s.globalKillSwitch,
@@ -221,11 +230,20 @@ func (s *autonomyLeaseStore) snapshotLocked() autonomyLeaseFileDoc {
 	}
 }
 
-func (s *autonomyLeaseStore) persistDoc(doc autonomyLeaseFileDoc) error {
+func (s *autonomyLeaseStore) persistDoc(seq uint64, doc autonomyLeaseFileDoc) error {
 	if s.path == "" {
 		return nil
 	}
-	return hoxipaths.WriteJSONAtomic(s.path, doc, 0o600)
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if seq < s.persistedSeq {
+		return nil
+	}
+	if err := hoxipaths.WriteJSONAtomic(s.path, doc, 0o600); err != nil {
+		return err
+	}
+	s.persistedSeq = seq
+	return nil
 }
 
 func cloneAutonomyLease(in AutonomyPolicyLease) AutonomyPolicyLease {
@@ -237,129 +255,6 @@ func cloneAutonomyLease(in AutonomyPolicyLease) AutonomyPolicyLease {
 		out.AllowedActions = append([]string(nil), in.AllowedActions...)
 	}
 	return out
-}
-
-func validateAutonomyDomainPattern(raw string) (string, error) {
-	dom := strings.ToLower(strings.TrimSpace(raw))
-	if dom == "" {
-		return "", errors.New("allowedDomains contains an empty domain")
-	}
-	if strings.ContainsAny(dom, " \t\r\n/:?#@\\") {
-		return "", fmt.Errorf("invalid domain pattern %q: must be a bare host or wildcard subdomain", raw)
-	}
-	if dom == "*" || dom == "*." {
-		return "", errors.New("wildcard '*' is forbidden in allowedDomains")
-	}
-	if strings.HasPrefix(dom, "*.") {
-		base := strings.TrimPrefix(dom, "*.")
-		if base == "" || strings.Contains(base, "*") || strings.HasPrefix(base, ".") || strings.HasSuffix(base, ".") {
-			return "", fmt.Errorf("invalid wildcard domain %q", raw)
-		}
-		labels := strings.Split(base, ".")
-		if len(labels) < 2 {
-			return "", fmt.Errorf("wildcard domain %q must specify at least a second-level domain (e.g. *.example.com)", raw)
-		}
-		for _, lbl := range labels {
-			if lbl == "" {
-				return "", fmt.Errorf("invalid wildcard domain %q", raw)
-			}
-		}
-		return dom, nil
-	}
-	if strings.Contains(dom, "*") {
-		return "", fmt.Errorf("invalid wildcard placement in domain %q", raw)
-	}
-	if strings.HasPrefix(dom, ".") || strings.HasSuffix(dom, ".") || !strings.Contains(dom, ".") {
-		return "", fmt.Errorf("domain %q must be a valid hostname", raw)
-	}
-	return dom, nil
-}
-
-func validateAutonomyActionPattern(raw string) (string, error) {
-	act := strings.ToLower(strings.TrimSpace(raw))
-	if act == "" || strings.Contains(act, "*") {
-		return "", fmt.Errorf("invalid allowedAction %q: wildcards and empty actions are forbidden", raw)
-	}
-	if !autonomyActionNameRe.MatchString(act) {
-		return "", fmt.Errorf("invalid allowedAction %q", raw)
-	}
-	if blocked, reason := ClassifyAutonomyHardRedline(act, act, nil, false); blocked {
-		return "", fmt.Errorf("allowedAction %q violates hard redline (%s) and cannot be leased", raw, reason)
-	}
-	return act, nil
-}
-
-func validateAutonomyLeaseInput(in AutonomyLeaseInput, now time.Time) (AutonomyPolicyLease, error) {
-	appID := strings.TrimSpace(in.AppID)
-	storeID := strings.TrimSpace(in.StoreID)
-	if !autonomyScopeIDRe.MatchString(appID) {
-		return AutonomyPolicyLease{}, errors.New("valid appId is required")
-	}
-	if !autonomyScopeIDRe.MatchString(storeID) {
-		return AutonomyPolicyLease{}, errors.New("valid storeId is required")
-	}
-	if len(in.AllowedDomains) == 0 {
-		return AutonomyPolicyLease{}, errors.New("at least one allowedDomains entry is required")
-	}
-	domSeen := make(map[string]bool, len(in.AllowedDomains))
-	domains := make([]string, 0, len(in.AllowedDomains))
-	for _, rawDom := range in.AllowedDomains {
-		norm, err := validateAutonomyDomainPattern(rawDom)
-		if err != nil {
-			return AutonomyPolicyLease{}, err
-		}
-		if !domSeen[norm] {
-			domSeen[norm] = true
-			domains = append(domains, norm)
-		}
-	}
-	if len(in.AllowedActions) == 0 {
-		return AutonomyPolicyLease{}, errors.New("at least one allowedActions entry is required")
-	}
-	actSeen := make(map[string]bool, len(in.AllowedActions))
-	actions := make([]string, 0, len(in.AllowedActions))
-	for _, rawAct := range in.AllowedActions {
-		norm, err := validateAutonomyActionPattern(rawAct)
-		if err != nil {
-			return AutonomyPolicyLease{}, err
-		}
-		if !actSeen[norm] {
-			actSeen[norm] = true
-			actions = append(actions, norm)
-		}
-	}
-	if in.MaxItemsPerRun <= 0 || in.MaxItemsPerRun > maxAutonomyItemsPerRun {
-		return AutonomyPolicyLease{}, fmt.Errorf("maxItemsPerRun must be between 1 and %d", maxAutonomyItemsPerRun)
-	}
-	if in.MaxDailyWrites <= 0 || in.MaxDailyWrites > maxAutonomyDailyWrites {
-		return AutonomyPolicyLease{}, fmt.Errorf("maxDailyWrites must be between 1 and %d", maxAutonomyDailyWrites)
-	}
-	nowMs := now.UnixMilli()
-	expiresAt := in.ExpiresAt
-	if expiresAt <= 0 && in.TTLSeconds > 0 {
-		expiresAt = now.Add(time.Duration(in.TTLSeconds) * time.Second).UnixMilli()
-	}
-	if expiresAt <= nowMs {
-		return AutonomyPolicyLease{}, errors.New("expiresAt must be in the future")
-	}
-	maxExp := now.Add(maxAutonomyLeaseTTL).UnixMilli()
-	if expiresAt > maxExp {
-		return AutonomyPolicyLease{}, errors.New("lease duration cannot exceed 30 days")
-	}
-	return AutonomyPolicyLease{
-		ID:             "lease_" + randomHex(8),
-		AppID:          appID,
-		StoreID:        storeID,
-		AllowedDomains: domains,
-		AllowedActions: actions,
-		MaxItemsPerRun: in.MaxItemsPerRun,
-		MaxDailyWrites: in.MaxDailyWrites,
-		ExpiresAt:      expiresAt,
-		SignedBy:       "desktop",
-		SignedAt:       nowMs,
-		DailyUsageDate: now.UTC().Format("2006-01-02"),
-		Note:           redactApprovalText(in.Note, 200),
-	}, nil
 }
 
 // SignAutonomyLease validates and persists a user-signed Policy Lease.
@@ -400,10 +295,10 @@ func (s *Service) SignAutonomyLease(in AutonomyLeaseInput, signedBy string) (Aut
 		return AutonomyPolicyLease{}, errors.New("maximum number of autonomy policy leases reached")
 	}
 	st.leases[lease.ID] = cloneAutonomyLease(lease)
-	doc := st.snapshotLocked()
+	seq, doc := st.snapshotLocked()
 	st.mu.Unlock()
 
-	if err := st.persistDoc(doc); err != nil {
+	if err := st.persistDoc(seq, doc); err != nil {
 		st.mu.Lock()
 		delete(st.leases, lease.ID)
 		st.mu.Unlock()
@@ -480,6 +375,11 @@ func (s *Service) RevokeAutonomyLease(leaseID, reason string) (AutonomyPolicyLea
 	nowMs := st.now().UnixMilli()
 
 	st.mu.Lock()
+	if st.blocked != nil {
+		bErr := st.blocked
+		st.mu.Unlock()
+		return AutonomyPolicyLease{}, bErr
+	}
 	lease, ok := st.leases[id]
 	if !ok {
 		st.mu.Unlock()
@@ -489,10 +389,10 @@ func (s *Service) RevokeAutonomyLease(leaseID, reason string) (AutonomyPolicyLea
 	lease.RevokedAt = nowMs
 	lease.RevokeReason = firstNonEmptyStr(redactApprovalText(reason, 160), "revoked by user")
 	st.leases[id] = lease
-	doc := st.snapshotLocked()
+	seq, doc := st.snapshotLocked()
 	st.mu.Unlock()
 
-	if err := st.persistDoc(doc); err != nil {
+	if err := st.persistDoc(seq, doc); err != nil {
 		return AutonomyPolicyLease{}, err
 	}
 	s.RecordAutonomyAudit(AutonomyAuditEntry{
@@ -525,10 +425,23 @@ func (s *Service) EngageAutonomyKillSwitch(global bool, appID, storeID string, e
 	nowMs := st.now().UnixMilli()
 	revokedCount := 0
 
+	invokeKillSwitchHook := func() {
+		if !engaged {
+			return
+		}
+		s.mu.Lock()
+		cb := s.onAutonomyKillSwitch
+		s.mu.Unlock()
+		if cb != nil {
+			cb(global, appID, storeID, reason)
+		}
+	}
+
 	st.mu.Lock()
 	if st.blocked != nil {
 		bErr := st.blocked
 		st.mu.Unlock()
+		invokeKillSwitchHook()
 		return AutonomyKillSwitchSnapshot{}, 0, bErr
 	}
 	if global {
@@ -571,16 +484,14 @@ func (s *Service) EngageAutonomyKillSwitch(global bool, appID, storeID string, e
 			delete(st.storeKillSwitch, key)
 		}
 	}
-	doc := st.snapshotLocked()
+	seq, doc := st.snapshotLocked()
 	snap := AutonomyKillSwitchSnapshot{
 		Global: st.globalKillSwitch,
 		Stores: doc.StoreKillSwitch,
 	}
 	st.mu.Unlock()
 
-	if err := st.persistDoc(doc); err != nil {
-		return AutonomyKillSwitchSnapshot{}, 0, err
-	}
+	persistErr := st.persistDoc(seq, doc)
 	s.RecordAutonomyAudit(AutonomyAuditEntry{
 		TraceID:     "kill-switch-" + randomHex(6),
 		AppID:       firstNonEmptyStr(appID, "*"),
@@ -591,13 +502,11 @@ func (s *Service) EngageAutonomyKillSwitch(global bool, appID, storeID string, e
 		Decision:    "kill_switch",
 		Reason:      reason,
 	})
-	if engaged {
-		s.mu.Lock()
-		cb := s.onAutonomyKillSwitch
-		s.mu.Unlock()
-		if cb != nil {
-			cb(global, appID, storeID, reason)
-		}
+	// Always halt running tasks when engaging the emergency kill switch, even if
+	// disk persistence failed.
+	invokeKillSwitchHook()
+	if persistErr != nil {
+		return snap, revokedCount, persistErr
 	}
 	return snap, revokedCount, nil
 }
@@ -609,15 +518,17 @@ func (s *Service) AutonomyKillSwitchStatus() AutonomyKillSwitchSnapshot {
 	}
 	st := s.autonomyLeases
 	st.mu.Lock()
-	doc := st.snapshotLocked()
+	stores := make(map[string]AutonomyKillSwitchRecord, len(st.storeKillSwitch))
+	for _, rec := range st.storeKillSwitch {
+		if rec.Engaged {
+			stores[autonomyStoreDisplayKey(rec.AppID, rec.StoreID)] = rec
+		}
+	}
 	snap := AutonomyKillSwitchSnapshot{
 		Global: st.globalKillSwitch,
-		Stores: doc.StoreKillSwitch,
+		Stores: stores,
 	}
 	st.mu.Unlock()
-	if snap.Stores == nil {
-		snap.Stores = map[string]AutonomyKillSwitchRecord{}
-	}
 	return snap
 }
 
@@ -630,6 +541,9 @@ func (s *Service) IsAutonomyKillSwitchEngaged(appID, storeID string) (bool, stri
 	st := s.autonomyLeases
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	if st.blocked != nil {
+		return true, st.blocked.Error()
+	}
 	if st.globalKillSwitch.Engaged {
 		return true, firstNonEmptyStr(st.globalKillSwitch.Reason, "global kill switch engaged")
 	}
@@ -639,6 +553,17 @@ func (s *Service) IsAutonomyKillSwitchEngaged(appID, storeID string) (bool, stri
 		}
 	}
 	return false, ""
+}
+
+// SetAutonomyRouteGuard installs an optional host request guard (e.g. desktop
+// gateway token verification) on /api/hoxi/permission/autonomy/* endpoints.
+func (s *Service) SetAutonomyRouteGuard(fn func(*http.Request) error) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.autonomyRouteGuard = fn
+	s.mu.Unlock()
 }
 
 // SetAutonomyKillSwitchHook registers a host callback triggered whenever the

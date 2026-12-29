@@ -13,6 +13,7 @@ import (
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 	"github.com/hoxiai/hoxi/internal/runner"
 	"github.com/hoxiai/hoxi/internal/scheduler"
+	"github.com/hoxiai/hoxi/internal/statusbar"
 	"github.com/hoxiai/hoxi/internal/workflow"
 )
 
@@ -265,6 +266,7 @@ func (h *gatewaySchedulerHost) RunDurableWorkflow(ctx context.Context, req sched
 	if h.g == nil {
 		return scheduler.DurableWorkflowResult{}, errors.New("gateway unavailable")
 	}
+	mode := firstNonEmptyGateway(req.Mode, "build")
 	sessionID := strings.TrimSpace(req.SessionID)
 	if sessionID == "" && h.g.runner != nil {
 		info, _, err := h.g.runner.CreateSession(runner.CreateSessionRequest{
@@ -272,7 +274,7 @@ func (h *gatewaySchedulerHost) RunDurableWorkflow(ctx context.Context, req sched
 			Directory:  req.Directory,
 			ScheduleID: req.ScheduleID,
 			Runtime:    string(runner.RuntimeNative),
-			Mode:       "build",
+			Mode:       mode,
 		}, req.Directory)
 		if err != nil {
 			return scheduler.DurableWorkflowResult{}, err
@@ -282,6 +284,7 @@ func (h *gatewaySchedulerHost) RunDurableWorkflow(ctx context.Context, req sched
 	run, err := h.g.StartDurableWorkflow(ctx, workflow.CreateRunInput{
 		SessionID:      sessionID,
 		Directory:      req.Directory,
+		Mode:           mode,
 		ScheduleID:     req.ScheduleID,
 		AppID:          req.AppID,
 		StoreID:        req.StoreID,
@@ -294,12 +297,13 @@ func (h *gatewaySchedulerHost) RunDurableWorkflow(ctx context.Context, req sched
 	if err != nil {
 		if errors.Is(err, workflow.ErrStoreLockBusy) {
 			return scheduler.DurableWorkflowResult{
-				RunID:   run.ID,
-				Status:  scheduler.StatusSkippedBusy,
-				Summary: "Skipped because store profile lock is held by another task",
+				RunID:     run.ID,
+				SessionID: sessionID,
+				Status:    scheduler.StatusSkippedBusy,
+				Summary:   "Skipped because store profile lock is held by another task",
 			}, nil
 		}
-		return scheduler.DurableWorkflowResult{RunID: run.ID, Status: scheduler.StatusError}, err
+		return scheduler.DurableWorkflowResult{RunID: run.ID, SessionID: sessionID, Status: scheduler.StatusError}, err
 	}
 	switch run.Status {
 	case workflow.StatusCompleted:
@@ -309,22 +313,24 @@ func (h *gatewaySchedulerHost) RunDurableWorkflow(ctx context.Context, req sched
 				summary = string(raw)
 			}
 		}
-		return scheduler.DurableWorkflowResult{RunID: run.ID, Status: scheduler.StatusOK, Summary: summary}, nil
+		return scheduler.DurableWorkflowResult{RunID: run.ID, SessionID: sessionID, Status: scheduler.StatusOK, Summary: summary}, nil
 	case workflow.StatusSuspendedApproval, workflow.StatusSuspendedHandoff:
 		reason := "awaiting user action"
 		if run.Suspension != nil && strings.TrimSpace(run.Suspension.Reason) != "" {
 			reason = run.Suspension.Reason
 		}
 		return scheduler.DurableWorkflowResult{
-			RunID:   run.ID,
-			Status:  scheduler.StatusBlocked,
-			Summary: fmt.Sprintf("Workflow %s suspended (%s): %s", run.ID, run.Status, reason),
+			RunID:     run.ID,
+			SessionID: sessionID,
+			Status:    scheduler.StatusBlocked,
+			Summary:   fmt.Sprintf("Workflow %s suspended (%s): %s", run.ID, run.Status, reason),
 		}, nil
 	default:
 		return scheduler.DurableWorkflowResult{
-			RunID:   run.ID,
-			Status:  scheduler.StatusError,
-			Summary: run.Error,
+			RunID:     run.ID,
+			SessionID: sessionID,
+			Status:    scheduler.StatusError,
+			Summary:   run.Error,
 		}, errors.New(firstNonEmptyGateway(run.Error, "durable workflow failed"))
 	}
 }
@@ -335,12 +341,11 @@ func (h *gatewaySchedulerHost) NotifyMobileSummary(sessionID, scheduleID, status
 	if h.g == nil || h.g.tunnel == nil {
 		return
 	}
-	_ = h.g.tunnel.Notify(map[string]any{
-		"kind":      "summary",
-		"category":  "schedule",
-		"status":    strings.TrimSpace(status),
-		"sessionID": strings.TrimSpace(sessionID),
-		"count":     1,
+	_ = h.g.tunnel.Notify(statusbar.ApprovalNotice{
+		Kind:      "summary",
+		RequestID: strings.TrimSpace(scheduleID),
+		SessionID: strings.TrimSpace(sessionID),
+		Status:    strings.TrimSpace(status),
 	})
 }
 

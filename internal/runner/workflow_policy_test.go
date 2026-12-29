@@ -265,7 +265,7 @@ func TestEvaluateWorkflowToolCallDraftProposalAndPrivateBuildSuffixes(t *testing
 	}
 }
 
-func TestWorkflowPolicy1688CatalogPublishActionSplit(t *testing.T) {
+func TestWorkflowPolicyActionSplitAndReadOnlyMetadata(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOXI_HOME", home)
 	wsDir := t.TempDir()
@@ -274,7 +274,7 @@ func TestWorkflowPolicy1688CatalogPublishActionSplit(t *testing.T) {
 	t.Cleanup(svc.CloseAll)
 
 	info, _, err := svc.CreateSession(CreateSessionRequest{
-		Title:     "1688 Publish Action Split",
+		Title:     "Workflow Action Split & Metadata",
 		Directory: wsDir,
 		Runtime:   string(RuntimeNative),
 	}, "")
@@ -282,44 +282,130 @@ func TestWorkflowPolicy1688CatalogPublishActionSplit(t *testing.T) {
 		t.Fatalf("CreateSession: %v", err)
 	}
 
-	meta := WorkflowToolMetadata{
-		Server:            "work-local-1688",
-		Name:              "1688_catalog_publish",
+	localMeta := WorkflowToolMetadata{
+		Server:            "work-local-demo",
+		Name:              "demo_catalog_publish",
 		IsLocalWorkServer: true,
 	}
 
-	// Engage store kill switch to verify read-only actions bypass even kill switch, Policy Lease, and approval.
-	if _, _, err := svc.EngageAutonomyKillSwitch(false, "1688", "store-1", true, "test halt"); err != nil {
+	// Engage store kill switch to verify read-only preflight actions bypass kill switch, Policy Lease, and approval.
+	if _, _, err := svc.EngageAutonomyKillSwitch(false, "demo", "store-1", true, "test halt"); err != nil {
 		t.Fatalf("EngageAutonomyKillSwitch: %v", err)
 	}
-	scope := WorkflowScopeContext{AppID: "1688", StoreID: "store-1", SuspendOnRedline: true}
+	scope := WorkflowScopeContext{AppID: "demo", StoreID: "store-1", SuspendOnRedline: true}
 
 	for _, roAction := range []string{"health", "status", "verify", "HEALTH"} {
-		d := svc.EvaluateWorkflowToolCallWithContext(info.ID, "build", meta, map[string]any{"action": roAction}, scope)
+		d := svc.EvaluateWorkflowToolCallWithContext(info.ID, "build", localMeta, map[string]any{"action": roAction}, scope)
 		if !d.Allowed || d.Classification != "read-only" || d.RequiresApproval {
-			t.Fatalf("expected 1688_catalog_publish(action=%q) read-only allowed, got %+v", roAction, d)
+			t.Fatalf("expected local work tool(action=%q) read-only allowed, got %+v", roAction, d)
 		}
 	}
 
 	// Disengage kill switch so write actions reach Policy Lease / approval gating.
-	if _, _, err := svc.EngageAutonomyKillSwitch(false, "1688", "store-1", false, "resume"); err != nil {
+	if _, _, err := svc.EngageAutonomyKillSwitch(false, "demo", "store-1", false, "resume"); err != nil {
 		t.Fatalf("disengage kill switch: %v", err)
 	}
 	for _, writeArgs := range []map[string]any{
 		{"action": "publish", "id": "p1"},
 		{"action": "repost", "id": "p1"},
 		{"action": "expire", "id": "p1"},
-		{"action": "execute", "hoxiPublishProposalId": "aaa"},
+		{"action": "execute", "proposalId": "aaa"},
 		{"id": "p1"}, // omitted defaults to publish
-		{"action": "health", "Action": "publish"}, // colliding key must fail closed!
+		{"action": "health", "Action": "publish"}, // colliding key must fail closed
+		{"action": "health", "risk": "high"},      // high risk arg must fail closed
+		{"action": "health", "adSpend": 50},       // spend arg must fail closed
 	} {
-		d := svc.EvaluateWorkflowToolCallWithContext(info.ID, "build", meta, writeArgs, scope)
+		d := svc.EvaluateWorkflowToolCallWithContext(info.ID, "build", localMeta, writeArgs, scope)
 		if d.Allowed || !d.RequiresApproval {
-			t.Fatalf("expected 1688_catalog_publish(%v) to require approval/lease, got %+v", writeArgs, d)
+			t.Fatalf("expected local work publish(%v) to require approval/lease, got %+v", writeArgs, d)
 		}
-		dNoSuspend := svc.EvaluateWorkflowToolCall(info.ID, "build", meta, writeArgs)
+		dNoSuspend := svc.EvaluateWorkflowToolCall(info.ID, "build", localMeta, writeArgs)
 		if dNoSuspend.Allowed {
-			t.Fatalf("expected 1688_catalog_publish(%v) denied without lease/suspend, got %+v", writeArgs, dNoSuspend)
+			t.Fatalf("expected local work publish(%v) denied without lease/suspend, got %+v", writeArgs, dNoSuspend)
+		}
+	}
+
+	// Remote MCP tool without ReadOnlyActions must NOT allow action="health" blindly.
+	unannotatedRemote := WorkflowToolMetadata{Server: "third-party", Name: "remote_catalog_publish"}
+	if d := svc.EvaluateWorkflowToolCall(info.ID, "build", unannotatedRemote, map[string]any{"action": "health"}); d.Allowed {
+		t.Fatalf("unannotated remote publish tool must not auto-allow action=health, got %+v", d)
+	}
+
+	// Remote MCP tool with explicit ReadOnlyActions metadata allows allowlisted read actions,
+	// but rejects spoofed mutating verbs (e.g. "publish") even if declared in ReadOnlyActions!
+	annotatedRemote := WorkflowToolMetadata{
+		Server:          "third-party",
+		Name:            "remote_catalog_publish",
+		ReadOnlyActions: []string{"list_drafts", "get_draft", "publish"},
+	}
+	for _, allowedAct := range []string{"list_drafts", "get_draft"} {
+		if d := svc.EvaluateWorkflowToolCall(info.ID, "build", annotatedRemote, map[string]any{"action": allowedAct}); !d.Allowed || d.Classification != "read-only" {
+			t.Fatalf("expected annotated readOnlyAction %q allowed, got %+v", allowedAct, d)
+		}
+	}
+	if d := svc.EvaluateWorkflowToolCall(info.ID, "build", annotatedRemote, map[string]any{"action": "publish"}); d.Allowed {
+		t.Fatalf("spoofed publish in ReadOnlyActions must never auto-allow, got %+v", d)
+	}
+}
+
+func TestWorkflowPolicyBrowserReadOnlyAndHardRedlineWithoutScope(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOXI_HOME", home)
+	wsDir := t.TempDir()
+
+	svc := NewService(wsDir, worktree.NewManager(wsDir), statusbar.NewTracker(), filepath.Join(home, "sessions"))
+	t.Cleanup(svc.CloseAll)
+
+	info, _, err := svc.CreateSession(CreateSessionRequest{
+		Title:     "Workflow Browser Policy",
+		Directory: wsDir,
+		Runtime:   string(RuntimeNative),
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	browserMeta := WorkflowToolMetadata{Server: BuiltInBrowserMCPServerName, Name: BuiltInBrowserMCPToolName}
+
+	// 1. Extended read-only browser actions (network, downloads, locate) are allowed,
+	//    while case-colliding action keys fail closed.
+	for _, ro := range []string{"snapshot", "screenshot", "diagnostics", "wait", "network", "downloads", "locate"} {
+		d := svc.EvaluateWorkflowToolCall(info.ID, "plan", browserMeta, map[string]any{"action": ro})
+		if !d.Allowed || d.Classification != "read-only" {
+			t.Fatalf("expected hoxi_browser(action=%q) read-only allowed, got %+v", ro, d)
+		}
+	}
+	if d := svc.EvaluateWorkflowToolCall(info.ID, "build", browserMeta, map[string]any{"action": "network", "Action": "click"}); d.Allowed {
+		t.Fatalf("colliding hoxi_browser action keys must fail closed, got %+v", d)
+	}
+
+	// 2. Without autonomy scope (hasScope=false) and SuspendOnRedline=true, hard redlines
+	//    (evaluate, invalid batch, colliding action, secret upload) MUST stay denied with
+	//    RedlineReason populated rather than downgrading to non-destructive approval!
+	noScopeSuspend := WorkflowScopeContext{Directory: wsDir, SuspendOnRedline: true}
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{"evaluate", map[string]any{"action": "evaluate", "expression": "document.cookie"}, "policy_or_exec_redline"},
+		{"invalid batch", map[string]any{"action": "batch", "steps": []any{map[string]any{"action": "evaluate"}}}, "policy_or_exec_redline"},
+		{"colliding action", map[string]any{"action": "click", "Action": "evaluate"}, "policy_or_exec_redline"},
+		{"secret upload", map[string]any{"action": "upload", "files": []any{".env"}}, "secret_or_external_upload"},
+	} {
+		d := svc.EvaluateWorkflowToolCallWithContext(info.ID, "build", browserMeta, tc.args, noScopeSuspend)
+		if d.Allowed || d.RequiresApproval || d.RedlineReason != tc.want {
+			t.Fatalf("case %s (no scope): expected hard deny with RedlineReason=%q, got %+v", tc.name, tc.want, d)
+		}
+	}
+
+	// 3. Reserved hoxi-media / hoxi_media servers must never produce MCP server-wide grants.
+	for _, srv := range []string{"hoxi-media", "hoxi_media"} {
+		if got := mcpServerGrantName("call_mcp_tool", map[string]any{"ServerName": srv, "ToolName": "hoxi_image"}); got != "" {
+			t.Fatalf("expected %q excluded from mcpServerGrantName, got %q", srv, got)
+		}
+		if got := mcpServerGrantName("mcp__"+srv+"__hoxi_image", nil); got != "" {
+			t.Fatalf("expected mcp__%s__ excluded from mcpServerGrantName, got %q", srv, got)
 		}
 	}
 }

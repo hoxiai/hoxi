@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -20,9 +22,36 @@ func (g *Gateway) registerDurableWorkflowRoutes() {
 	g.mux.HandleFunc("/api/hoxi/workflows/locks", g.handleDurableWorkflowLocks)
 }
 
+func (g *Gateway) validateDurableWorkflowDirectory(rawDir, sessionID string) (string, int, error) {
+	dir := strings.TrimSpace(rawDir)
+	if dir == "" {
+		return "", http.StatusBadRequest, errors.New("directory is required")
+	}
+	if !filepath.IsAbs(dir) {
+		return "", http.StatusBadRequest, errors.New("directory must be an absolute path")
+	}
+	fi, err := os.Stat(dir)
+	if err != nil || !fi.IsDir() {
+		return "", http.StatusBadRequest, errors.New("directory does not exist")
+	}
+	allowed := g.tunnelFilePathAllowed(dir, sessionID)
+	if !allowed && strings.TrimSpace(sessionID) != "" && g.runner != nil && g.runner.Store() != nil {
+		if rec, ok := g.runner.Store().Meta(strings.TrimSpace(sessionID)); ok {
+			if (rec.WorktreePath != "" && isPathWithinDir(rec.WorktreePath, dir)) ||
+				(rec.ProjectDir != "" && isPathWithinDir(rec.ProjectDir, dir)) {
+				allowed = true
+			}
+		}
+	}
+	if !allowed {
+		return "", http.StatusForbidden, errors.New("directory is outside registered workspaces")
+	}
+	return filepath.Clean(dir), http.StatusOK, nil
+}
+
 func (g *Gateway) handleDurableWorkflowRuns(w http.ResponseWriter, r *http.Request) {
-	if isRemoteRequest(r) {
-		writeJSONError(w, http.StatusForbidden, "durable workflow management is desktop-only")
+	if err := g.verifyStrictDesktopTokenRequest("Durable workflow management")(r); err != nil {
+		writeJSONError(w, http.StatusForbidden, err.Error())
 		return
 	}
 	switch r.Method {
@@ -63,9 +92,14 @@ func (g *Gateway) handleDurableWorkflowRuns(w http.ResponseWriter, r *http.Reque
 			writeJSONError(w, http.StatusBadRequest, "invalid durable workflow payload")
 			return
 		}
+		validDir, code, dirErr := g.validateDurableWorkflowDirectory(body.Directory, body.SessionID)
+		if dirErr != nil {
+			writeJSONError(w, code, dirErr.Error())
+			return
+		}
 		run, err := g.StartDurableWorkflow(r.Context(), workflow.CreateRunInput{
 			SessionID:      body.SessionID,
-			Directory:      body.Directory,
+			Directory:      validDir,
 			Runtime:        body.Runtime,
 			Mode:           body.Mode,
 			MessageID:      body.MessageID,
@@ -93,8 +127,8 @@ func (g *Gateway) handleDurableWorkflowRuns(w http.ResponseWriter, r *http.Reque
 }
 
 func (g *Gateway) handleDurableWorkflowRunItem(w http.ResponseWriter, r *http.Request) {
-	if isRemoteRequest(r) {
-		writeJSONError(w, http.StatusForbidden, "durable workflow management is desktop-only")
+	if err := g.verifyStrictDesktopTokenRequest("Durable workflow management")(r); err != nil {
+		writeJSONError(w, http.StatusForbidden, err.Error())
 		return
 	}
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/hoxi/workflows/runs/"), "/")
@@ -158,8 +192,8 @@ func (g *Gateway) handleDurableWorkflowRunItem(w http.ResponseWriter, r *http.Re
 }
 
 func (g *Gateway) handleDurableWorkflowLocks(w http.ResponseWriter, r *http.Request) {
-	if isRemoteRequest(r) {
-		writeJSONError(w, http.StatusForbidden, "durable workflow locks are desktop-only")
+	if err := g.verifyStrictDesktopTokenRequest("Durable workflow locks")(r); err != nil {
+		writeJSONError(w, http.StatusForbidden, err.Error())
 		return
 	}
 	if r.Method != http.MethodGet {

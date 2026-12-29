@@ -52,6 +52,7 @@ func (g *Gateway) initDurableWorkflows() {
 
 	if g.runner != nil {
 		g.runner.SetAutonomyKillSwitchHook(g.handleAutonomyKillSwitch)
+		g.runner.SetAutonomyRouteGuard(g.verifyStrictDesktopTokenRequest("Autonomy policy management"))
 	}
 }
 
@@ -303,6 +304,8 @@ func (g *Gateway) executeDurableRunSync(ctx context.Context, runID string) (work
 	g.durableWorkflow.runDone[runID] = doneCh
 	g.durableWorkflow.mu.Unlock()
 
+	var enteredRunning bool
+	var relaunch bool
 	defer func() {
 		cancel()
 		g.durableWorkflow.mu.Lock()
@@ -310,8 +313,19 @@ func (g *Gateway) executeDurableRunSync(ctx context.Context, runID string) (work
 		if ch := g.durableWorkflow.runDone[runID]; ch == doneCh {
 			delete(g.durableWorkflow.runDone, runID)
 		}
+		closed := g.durableWorkflow.closed
 		g.durableWorkflow.mu.Unlock()
 		close(doneCh)
+		if enteredRunning && !closed {
+			if !relaunch {
+				if cur, exists := st.Get(runID); exists && cur.Status == workflow.StatusPending {
+					relaunch = true
+				}
+			}
+			if relaunch {
+				g.launchDurableRunAsync(runID)
+			}
+		}
 	}()
 
 	// Acquire (appId, storeId) store lock before touching store browser or writes.
@@ -332,6 +346,7 @@ func (g *Gateway) executeDurableRunSync(ctx context.Context, runID string) (work
 	if err != nil {
 		return workflow.RunRecord{}, err
 	}
+	enteredRunning = true
 	if g.runner != nil {
 		g.runner.BroadcastEvent(run.SessionID, "workflow.run.updated", map[string]any{"run": run})
 	}
@@ -359,10 +374,15 @@ func (g *Gateway) executeDurableRunSync(ctx context.Context, runID string) (work
 	}
 	payload, _ := g.executeWorkflowCore(runCtx, grant, opts, nil)
 
-	// Re-fetch latest persisted state (may already have transitioned to suspended_* or cancelled).
+	// Re-fetch latest persisted state (may already have transitioned to suspended_*,
+	// pending after fast approval/handoff resolution, or cancelled).
 	latest, ok := st.Get(runID)
 	if !ok {
 		return run, nil
+	}
+	if latest.Status == workflow.StatusPending {
+		relaunch = true
+		return latest, nil
 	}
 	if latest.Status == workflow.StatusSuspendedApproval ||
 		latest.Status == workflow.StatusSuspendedHandoff ||
@@ -380,6 +400,10 @@ func (g *Gateway) executeDurableRunSync(ctx context.Context, runID string) (work
 		if r.Status.IsTerminal() || r.Status == workflow.StatusSuspendedApproval || r.Status == workflow.StatusSuspendedHandoff {
 			return nil
 		}
+		if r.Status == workflow.StatusPending {
+			relaunch = true
+			return nil
+		}
 		r.Logs = logs
 		r.Result = payload["result"]
 		r.CompletedAt = time.Now().UnixMilli()
@@ -392,6 +416,9 @@ func (g *Gateway) executeDurableRunSync(ctx context.Context, runID string) (work
 		}
 		return nil
 	})
+	if relaunch {
+		return finalRec, nil
+	}
 	if g.runner != nil {
 		g.runner.BroadcastEvent(finalRec.SessionID, "workflow.run.updated", map[string]any{"run": finalRec})
 	}

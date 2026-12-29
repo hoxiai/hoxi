@@ -700,8 +700,8 @@ func TestWorkflowBatchUpdateApprovalOnceAndHardDenyInvariant(t *testing.T) {
 		t.Fatalf("unexpected tools/list description: %s", listW.Body.String())
 	}
 
-	// 2. Approve "once" on the first store_product_update call; all 3 batch updates in
-	//    the same workflow run proceed with only ONE approval prompt, while publish stays hard-denied.
+	// 2. Approve "always" (session grant) on the first store_product_update call; all 3 batch updates
+	//    with distinct arguments proceed with only ONE approval prompt, while publish stays hard-denied.
 	events, unsub := runnerSvc.Subscribe(rec.ID)
 	defer unsub()
 
@@ -721,7 +721,7 @@ func TestWorkflowBatchUpdateApprovalOnceAndHardDenyInvariant(t *testing.T) {
 					continue
 				}
 				promptCount.Add(1)
-				replyReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5494/api/hoxi/permission/"+pid+"/reply", strings.NewReader(`{"reply":"once"}`))
+				replyReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5494/api/hoxi/permission/"+pid+"/reply", strings.NewReader(`{"reply":"always"}`))
 				replyReq.Header.Set("Content-Type", "application/json")
 				replyW := httptest.NewRecorder()
 				g.mux.ServeHTTP(replyW, replyReq)

@@ -19,16 +19,27 @@ func (s *Service) registerAutonomyRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/hoxi/permission/autonomy/session-scope", s.handleAutonomySessionScope)
 }
 
-func denyRemoteAutonomyRoute(w http.ResponseWriter, r *http.Request) bool {
+func (s *Service) denyRemoteAutonomyRoute(w http.ResponseWriter, r *http.Request) bool {
 	if isRemoteApprovalSource(requestApprovalSource(r)) {
 		writeJSONError(w, http.StatusForbidden, "autonomy policy management is desktop-only")
 		return true
+	}
+	if s != nil {
+		s.mu.Lock()
+		guard := s.autonomyRouteGuard
+		s.mu.Unlock()
+		if guard != nil {
+			if err := guard(r); err != nil {
+				writeJSONError(w, http.StatusForbidden, err.Error())
+				return true
+			}
+		}
 	}
 	return false
 }
 
 func (s *Service) handleAutonomyLeases(w http.ResponseWriter, r *http.Request) {
-	if denyRemoteAutonomyRoute(w, r) {
+	if s.denyRemoteAutonomyRoute(w, r) {
 		return
 	}
 	switch r.Method {
@@ -57,7 +68,7 @@ func (s *Service) handleAutonomyLeases(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleAutonomyLeaseItem(w http.ResponseWriter, r *http.Request) {
-	if denyRemoteAutonomyRoute(w, r) {
+	if s.denyRemoteAutonomyRoute(w, r) {
 		return
 	}
 	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/hoxi/permission/autonomy/leases/"), "/")
@@ -79,7 +90,7 @@ func (s *Service) handleAutonomyLeaseItem(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Service) handleAutonomyKillSwitch(w http.ResponseWriter, r *http.Request) {
-	if denyRemoteAutonomyRoute(w, r) {
+	if s.denyRemoteAutonomyRoute(w, r) {
 		return
 	}
 	switch r.Method {
@@ -117,7 +128,7 @@ func (s *Service) handleAutonomyKillSwitch(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Service) handleAutonomyAudit(w http.ResponseWriter, r *http.Request) {
-	if denyRemoteAutonomyRoute(w, r) {
+	if s.denyRemoteAutonomyRoute(w, r) {
 		return
 	}
 	if r.Method != http.MethodGet {
@@ -143,7 +154,7 @@ func (s *Service) handleAutonomyAudit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleAutonomySessionScope(w http.ResponseWriter, r *http.Request) {
-	if denyRemoteAutonomyRoute(w, r) {
+	if s.denyRemoteAutonomyRoute(w, r) {
 		return
 	}
 	switch r.Method {

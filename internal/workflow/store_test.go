@@ -2,7 +2,9 @@ package workflow
 
 import (
 	"context"
+	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -159,5 +161,71 @@ func TestStoreLockManagerMutualExclusionAndWait(t *testing.T) {
 		l.Release()
 	case <-time.After(1 * time.Second):
 		t.Fatal("timed out waiting for Acquire after lease1 release")
+	}
+}
+
+func TestDurableWorkflowStoreDeepCloneAndConcurrentUpdatesNoRace(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "durable-workflows.json")
+	st := NewStore(storePath)
+
+	nested := map[string]any{
+		"nested": map[string]any{"k": "v1"},
+		"list":   []any{map[string]any{"a": 1}},
+	}
+	run, err := st.Create(CreateRunInput{
+		SessionID:  "ses_clone",
+		Directory:  "/tmp/ws",
+		Script:     `result = {"ok": True}`,
+		Args:       nested,
+		Checkpoint: nested,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	// Mutate caller's original nested maps/slices AND returned RunRecord's nested values.
+	nested["nested"].(map[string]any)["k"] = "mutated_input"
+	nested["list"].([]any)[0].(map[string]any)["a"] = 999
+	run.Args["nested"].(map[string]any)["k"] = "mutated_returned"
+
+	got, ok := st.Get(run.ID)
+	if !ok {
+		t.Fatal("expected run in store")
+	}
+	if got.Args["nested"].(map[string]any)["k"] != "v1" || got.Checkpoint["list"].([]any)[0].(map[string]any)["a"] != 1 {
+		t.Fatalf("deep clone failed; caller mutation leaked into store: %+v", got)
+	}
+
+	// Concurrent checkpoints, step records, and reads under -race must never data-race or drop writes.
+	var wg sync.WaitGroup
+	for i := range 10 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, err := st.SetCheckpoint(run.ID, "nested", map[string]any{"idx": idx, "arr": []any{idx, idx + 1}})
+			if err != nil {
+				t.Errorf("SetCheckpoint(%d): %v", idx, err)
+			}
+			_, _ = st.Get(run.ID)
+			_ = st.List(RunFilter{SessionID: "ses_clone"})
+		}(i)
+	}
+	wg.Wait()
+
+	// Persist failure must roll back cleanly without corrupting memory.
+	_ = os.Remove(storePath)
+	if err := os.Mkdir(storePath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	beforeFail, _ := st.Get(run.ID)
+	if _, err := st.SetCheckpoint(run.ID, "should_rollback", "bad"); err == nil {
+		t.Fatal("expected persist error when store path is a directory")
+	}
+	afterFail, _ := st.Get(run.ID)
+	if _, exists := afterFail.Checkpoint["should_rollback"]; exists {
+		t.Fatalf("expected failed Update to roll back in-memory state, got %+v", afterFail.Checkpoint)
+	}
+	if afterFail.UpdatedAt != beforeFail.UpdatedAt {
+		t.Fatalf("expected UpdatedAt rolled back to %d, got %d", beforeFail.UpdatedAt, afterFail.UpdatedAt)
 	}
 }

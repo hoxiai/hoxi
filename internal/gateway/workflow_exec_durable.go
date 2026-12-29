@@ -2,7 +2,11 @@ package gateway
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -21,6 +25,7 @@ type workflowRunOptions struct {
 	AppID             string
 	StoreID           string
 	LeaseID           string
+	UntrustedScope    bool
 	Durable           bool
 	SuspendOnApproval bool
 	DurableRunID      string
@@ -83,24 +88,37 @@ func (g *Gateway) resolveSessionWorkScope(sessionID, directory string) (string, 
 	return foundApp, foundStore
 }
 
-func (g *Gateway) resolveWorkflowScope(grant *workflowMCPGrant, opts workflowRunOptions) (appID, storeID, leaseID string) {
-	appID = strings.TrimSpace(opts.AppID)
-	storeID = strings.TrimSpace(opts.StoreID)
-	leaseID = strings.TrimSpace(opts.LeaseID)
-	if (appID == "" || storeID == "") && g != nil && g.runner != nil && grant != nil && grant.sessionID != "" {
-		if bound, ok := g.runner.SessionAutonomyScope(grant.sessionID); ok {
-			if appID == "" {
-				appID = bound.AppID
-			}
-			if storeID == "" {
-				storeID = bound.StoreID
-			}
-			if leaseID == "" {
-				leaseID = bound.LeaseID
-			}
+func randomWorkflowHex(nBytes int) string {
+	b := make([]byte, nBytes)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func workflowCanonicalArgsDigest(args map[string]any) string {
+	if len(args) == 0 {
+		sum := sha256.Sum256([]byte("{}"))
+		return hex.EncodeToString(sum[:])
+	}
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func (g *Gateway) resolveAuthoritativeSessionScope(grant *workflowMCPGrant) (appID, storeID, leaseID string, bound bool) {
+	if g == nil || grant == nil || strings.TrimSpace(grant.sessionID) == "" {
+		return "", "", "", false
+	}
+	if g.runner != nil {
+		if scope, ok := g.runner.SessionAutonomyScope(grant.sessionID); ok {
+			appID = strings.TrimSpace(scope.AppID)
+			storeID = strings.TrimSpace(scope.StoreID)
+			leaseID = strings.TrimSpace(scope.LeaseID)
 		}
 	}
-	if (appID == "" || storeID == "") && g != nil && grant != nil && grant.sessionID != "" {
+	if appID == "" || storeID == "" {
 		if wApp, wStore := g.resolveSessionWorkScope(grant.sessionID, grant.directory); wApp != "" {
 			if appID == "" {
 				appID = wApp
@@ -110,7 +128,71 @@ func (g *Gateway) resolveWorkflowScope(grant *workflowMCPGrant, opts workflowRun
 			}
 		}
 	}
-	return appID, storeID, leaseID
+	return appID, storeID, leaseID, appID != "" && storeID != ""
+}
+
+// resolveUntrustedWorkflowScope validates LLM-supplied appId/storeId/leaseId
+// against the session's authoritative autonomy/work scope. When the session
+// has a bound scope, any conflicting LLM-supplied scope is rejected. When the
+// session has no bound scope, LLM-supplied values are ignored so an unbound
+// session can never claim another store's lease or store lock.
+func (g *Gateway) resolveUntrustedWorkflowScope(
+	grant *workflowMCPGrant,
+	reqAppID, reqStoreID, reqLeaseID string,
+) (appID, storeID, leaseID string, err error) {
+	reqAppID = strings.TrimSpace(reqAppID)
+	reqStoreID = strings.TrimSpace(reqStoreID)
+	reqLeaseID = strings.TrimSpace(reqLeaseID)
+	boundApp, boundStore, boundLease, bound := g.resolveAuthoritativeSessionScope(grant)
+	if !bound {
+		return "", "", "", nil
+	}
+	if reqAppID != "" && !strings.EqualFold(reqAppID, boundApp) {
+		return "", "", "", fmt.Errorf("appId %q conflicts with session autonomy scope %q", reqAppID, boundApp)
+	}
+	if reqStoreID != "" && !strings.EqualFold(reqStoreID, boundStore) {
+		return "", "", "", fmt.Errorf("storeId %q conflicts with session autonomy scope %q", reqStoreID, boundStore)
+	}
+	if boundLease != "" && reqLeaseID != "" && reqLeaseID != boundLease {
+		return "", "", "", fmt.Errorf("leaseId %q conflicts with session pinned lease %q", reqLeaseID, boundLease)
+	}
+	return boundApp, boundStore, firstNonEmptyGateway(boundLease, reqLeaseID), nil
+}
+
+func (g *Gateway) validateWorkflowMCPResume(grant *workflowMCPGrant, runID string) error {
+	if g == nil || grant == nil {
+		return errors.New("workflow session unavailable")
+	}
+	run, ok := g.DurableWorkflowStore().Get(runID)
+	if !ok {
+		return workflow.ErrRunNotFound
+	}
+	effMode := strings.TrimSpace(grant.mode)
+	if effMode == "" && g.runner != nil && g.runner.Store() != nil {
+		if rec, found := g.runner.Store().Meta(grant.sessionID); found {
+			effMode = strings.TrimSpace(rec.Mode)
+		}
+	}
+	if lowerMode := strings.ToLower(effMode); lowerMode == "plan" || lowerMode == "ask" {
+		return fmt.Errorf("resuming durable workflows is denied in %s mode", effMode)
+	}
+	if strings.TrimSpace(grant.sessionID) == "" || strings.TrimSpace(run.SessionID) != strings.TrimSpace(grant.sessionID) {
+		return errors.New("workflow run belongs to a different session")
+	}
+	if strings.TrimSpace(run.Directory) != "" && strings.TrimSpace(grant.directory) != "" && !sameDirectory(run.Directory, grant.directory) {
+		return errors.New("workflow run directory does not match current session")
+	}
+	return nil
+}
+
+func (g *Gateway) resolveWorkflowScope(grant *workflowMCPGrant, opts workflowRunOptions) (appID, storeID, leaseID string) {
+	if boundApp, boundStore, boundLease, bound := g.resolveAuthoritativeSessionScope(grant); bound {
+		return boundApp, boundStore, firstNonEmptyGateway(boundLease, strings.TrimSpace(opts.LeaseID))
+	}
+	if opts.UntrustedScope {
+		return "", "", ""
+	}
+	return strings.TrimSpace(opts.AppID), strings.TrimSpace(opts.StoreID), strings.TrimSpace(opts.LeaseID)
 }
 
 func (g *Gateway) durableReplayStep(runID, stepKey string) (any, bool) {
@@ -156,6 +238,7 @@ func (g *Gateway) suspendDurableForApproval(
 			payload: map[string]any{"ok": false, "denied": true, "error": decision.Reason},
 		}
 	}
+	approvalID := runner.NewDurableWorkflowApprovalID()
 	susp := workflow.SuspensionInfo{
 		Kind:        "approval",
 		Reason:      decision.Reason,
@@ -165,17 +248,11 @@ func (g *Gateway) suspendDurableForApproval(
 		Arguments:   callArgs,
 		Domain:      decision.Domain,
 		Redline:     decision.RedlineReason,
+		ApprovalID:  approvalID,
 		SuspendedAt: time.Now().UnixMilli(),
 	}
-	approvalID, err := g.registerDurableApprovalWaiter(run, susp)
-	if err != nil {
-		return durableCallOutcome{
-			handled: true,
-			status:  http.StatusForbidden,
-			payload: map[string]any{"ok": false, "denied": true, "error": err.Error()},
-		}
-	}
-	susp.ApprovalID = approvalID
+	// Persist suspended_approval BEFORE publishing the approval card so an
+	// immediate user reply can never race ahead of the persisted SuspensionInfo.
 	if _, err := st.Suspend(run.ID, susp); err != nil {
 		return durableCallOutcome{
 			handled: true,
@@ -183,6 +260,24 @@ func (g *Gateway) suspendDurableForApproval(
 			payload: map[string]any{"ok": false, "error": err.Error()},
 		}
 	}
+	registeredID, err := g.registerDurableApprovalWaiter(run, susp)
+	if err != nil {
+		_, _ = st.Update(run.ID, func(r *workflow.RunRecord) error {
+			if r.Status == workflow.StatusSuspendedApproval && r.Suspension != nil && r.Suspension.ApprovalID == approvalID {
+				r.Status = workflow.StatusFailed
+				r.Error = err.Error()
+				r.Suspension = nil
+				r.CompletedAt = time.Now().UnixMilli()
+			}
+			return nil
+		})
+		return durableCallOutcome{
+			handled: true,
+			status:  http.StatusForbidden,
+			payload: map[string]any{"ok": false, "denied": true, "error": err.Error()},
+		}
+	}
+	approvalID = registeredID
 	appID, storeID, _ := g.resolveWorkflowScope(grant, opts)
 	if g.runner != nil && appID != "" && storeID != "" {
 		g.runner.RecordAutonomyAudit(runner.AutonomyAuditEntry{
@@ -232,20 +327,10 @@ func (g *Gateway) handleWorkflowBrowserHandoff(
 		return nil, false, nil
 	}
 	appID, storeID, _ := g.resolveWorkflowScope(grant, opts)
-	handoffRec, doneCh := g.browser.TriggerHandoff(browser.HandoffRequest{
-		SessionID:     grant.sessionID,
-		Directory:     grant.directory,
-		AppID:         appID,
-		StoreID:       storeID,
-		WorkflowRunID: opts.DurableRunID,
-		Reason:        sig.Reason,
-		URL:           sig.URL,
-		Title:         sig.Title,
-		Detail:        sig.Detail,
-	})
-
-	// Durable mode: persist suspended_handoff cleanly, release store lock, and resume when user returns control.
+	// Durable mode: persist suspended_handoff BEFORE publishing the browser handoff
+	// so an immediate resume/cancel can never race ahead of persisted SuspensionInfo.
 	if opts.DurableRunID != "" {
+		handoffID := "bhf_" + randomWorkflowHex(8)
 		susp := workflow.SuspensionInfo{
 			Kind:        "handoff",
 			Reason:      sig.Reason,
@@ -254,10 +339,29 @@ func (g *Gateway) handleWorkflowBrowserHandoff(
 			Server:      entry.Meta.Server,
 			Arguments:   callArgs,
 			Domain:      sig.URL,
-			HandoffID:   handoffRec.ID,
+			HandoffID:   handoffID,
 			SuspendedAt: time.Now().UnixMilli(),
 		}
-		_, _ = g.DurableWorkflowStore().Suspend(opts.DurableRunID, susp)
+		if _, sErr := g.DurableWorkflowStore().Suspend(opts.DurableRunID, susp); sErr != nil {
+			out := durableCallOutcome{
+				handled: true,
+				status:  http.StatusInternalServerError,
+				payload: map[string]any{"ok": false, "error": sErr.Error()},
+			}
+			return &out, false, nil
+		}
+		handoffRec, _ := g.browser.TriggerHandoff(browser.HandoffRequest{
+			HandoffID:     handoffID,
+			SessionID:     grant.sessionID,
+			Directory:     grant.directory,
+			AppID:         appID,
+			StoreID:       storeID,
+			WorkflowRunID: opts.DurableRunID,
+			Reason:        sig.Reason,
+			URL:           sig.URL,
+			Title:         sig.Title,
+			Detail:        sig.Detail,
+		})
 		out := durableCallOutcome{
 			handled: true,
 			status:  http.StatusAccepted,
@@ -276,6 +380,19 @@ func (g *Gateway) handleWorkflowBrowserHandoff(
 		}
 		return &out, false, nil
 	}
+
+	handoffRec, doneCh := g.browser.TriggerHandoff(browser.HandoffRequest{
+		SessionID:     grant.sessionID,
+		Directory:     grant.directory,
+		AppID:         appID,
+		StoreID:       storeID,
+		WorkflowRunID: opts.DurableRunID,
+		Reason:        sig.Reason,
+		URL:           sig.URL,
+		Title:         sig.Title,
+		Detail:        sig.Detail,
+	})
+	_ = handoffRec
 
 	// Synchronous non-durable mode: pause execution budget while user logs in / verifies,
 	// then retry this step in-place once control is returned.

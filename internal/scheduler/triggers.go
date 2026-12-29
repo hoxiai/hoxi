@@ -151,6 +151,8 @@ func advanceTriggerAfterFire(spec *TriggerSpec, now time.Time) (int64, error) {
 
 // UpsertDeclarative registers or idempotently updates a Work App declarative
 // trigger keyed by (appId, storeId, triggerKey). Returns (schedule, created, err).
+// Uniqueness of (appId, storeId, triggerKey) is enforced atomically under s.mu
+// so concurrent upserts never create duplicate schedules.
 func (s *Service) UpsertDeclarative(in UpsertInput) (Schedule, bool, error) {
 	if s == nil {
 		return Schedule{}, false, ErrStorageUnavailable
@@ -171,65 +173,200 @@ func (s *Service) UpsertDeclarative(in UpsertInput) (Schedule, bool, error) {
 		s.mu.Unlock()
 		return Schedule{}, false, fmt.Errorf("%w: %v", ErrStorageUnavailable, err)
 	}
-	var existingID string
-	for id, sch := range s.schedules {
+	var seedExisting *Schedule
+	for _, sch := range s.schedules {
 		if sch.AppID == appID && sch.StoreID == storeID && sch.TriggerKey == triggerKey {
-			existingID = id
+			cp := cloneSchedule(sch)
+			seedExisting = &cp
 			break
 		}
 	}
 	s.mu.Unlock()
 
-	if existingID == "" {
-		created, err := s.Create(in)
-		return created, err == nil, err
+	now := s.now()
+	nowMs := now.UnixMilli()
+
+	enabled := true
+	if seedExisting != nil {
+		enabled = seedExisting.Enabled
+	}
+	if in.Enabled != nil {
+		enabled = *in.Enabled
+	}
+	injectSummary := true
+	if seedExisting != nil {
+		injectSummary = seedExisting.InjectLastSummary
+	}
+	if in.InjectLastSummary != nil {
+		injectSummary = *in.InjectLastSummary
+	}
+	maxFails := DefaultMaxFails
+	if seedExisting != nil {
+		maxFails = seedExisting.MaxConsecutiveFails
+	}
+	if in.MaxConsecutiveFails != nil {
+		maxFails = *in.MaxConsecutiveFails
+	}
+	dir := in.Directory
+	if strings.TrimSpace(dir) == "" && seedExisting != nil {
+		dir = seedExisting.Directory
+	}
+	proj := in.ProjectID
+	if strings.TrimSpace(proj) == "" && seedExisting != nil {
+		proj = seedExisting.ProjectID
+	}
+	skill := cloneSkillRef(in.SkillSelection)
+	if skill == nil && seedExisting != nil {
+		skill = cloneSkillRef(seedExisting.SkillSelection)
 	}
 
-	// Idempotent update preserving runtime state and pending condition timestamps.
-	s.mu.Lock()
-	existing, ok := s.schedules[existingID]
-	s.mu.Unlock()
-	if !ok {
-		created, err := s.Create(in)
-		return created, err == nil, err
-	}
-
-	trig := in.Trigger
-	if trig.LastDataSyncAt == 0 && existing.Trigger.LastDataSyncAt > 0 {
-		trig.LastDataSyncAt = existing.Trigger.LastDataSyncAt
-	}
-	if len(trig.PendingFireTimes) == 0 && len(existing.Trigger.PendingFireTimes) > 0 {
-		trig.PendingFireTimes = append([]int64(nil), existing.Trigger.PendingFireTimes...)
-	}
-
-	name := in.Name
-	prompt := in.Prompt
-	notifyOn := in.NotifyOn
-	notifyMobile := in.NotifyMobile
-	exec := in.Execution
-	patch := PatchInput{
-		Name:                &name,
-		Enabled:             in.Enabled,
-		Trigger:             &trig,
-		Execution:           &exec,
-		SkillSelection:      in.SkillSelection,
-		Prompt:              &prompt,
-		InjectLastSummary:   in.InjectLastSummary,
-		NotifyOn:            &notifyOn,
-		NotifyMobile:        &notifyMobile,
-		MaxConsecutiveFails: in.MaxConsecutiveFails,
+	candidate := Schedule{
+		ID:                  newRandomID(ScheduleIDPrefix),
+		Name:                in.Name,
+		Enabled:             enabled,
+		ProjectID:           proj,
+		Directory:           dir,
+		SessionID:           in.SessionID,
+		SourceSessionID:     in.SourceSessionID,
+		AppID:               appID,
+		StoreID:             storeID,
+		TriggerKey:          triggerKey,
+		Trigger:             in.Trigger,
+		Execution:           in.Execution,
 		Workflow:            cloneWorkflowTarget(in.Workflow),
+		SkillSelection:      skill,
+		Prompt:              in.Prompt,
+		InjectLastSummary:   injectSummary,
+		NotifyOn:            in.NotifyOn,
+		NotifyMobile:        in.NotifyMobile,
+		MaxConsecutiveFails: maxFails,
+		CreatedAt:           nowMs,
+		UpdatedAt:           nowMs,
 	}
-	if strings.TrimSpace(in.Directory) != "" {
-		dir := in.Directory
-		patch.Directory = &dir
+	if err := s.resolveBindings(&candidate); err != nil {
+		return Schedule{}, false, err
 	}
-	if strings.TrimSpace(in.ProjectID) != "" {
-		proj := in.ProjectID
-		patch.ProjectID = &proj
+	if err := normalizeScheduleFields(&candidate); err != nil {
+		return Schedule{}, false, err
 	}
-	updated, err := s.Update(existingID, patch)
-	return updated, false, err
+	if err := s.resolveSkillBinding(&candidate); err != nil {
+		return Schedule{}, false, err
+	}
+	if err := validateModelSelection(candidate); err != nil {
+		return Schedule{}, false, err
+	}
+
+	patch := PatchInput{Enabled: in.Enabled}
+	var (
+		created  bool
+		prevCopy Schedule
+		hadPrev  bool
+		finalSch Schedule
+		seq      uint64
+		doc      storeDoc
+	)
+
+	s.mu.Lock()
+	if s.loadErr != nil {
+		err := s.loadErr
+		s.mu.Unlock()
+		return Schedule{}, false, fmt.Errorf("%w: %v", ErrStorageUnavailable, err)
+	}
+	var curExisting *Schedule
+	for _, sch := range s.schedules {
+		if sch.AppID == appID && sch.StoreID == storeID && sch.TriggerKey == triggerKey {
+			cp := cloneSchedule(sch)
+			curExisting = &cp
+			break
+		}
+	}
+	if curExisting != nil {
+		created = false
+		hadPrev = true
+		prevCopy = *curExisting
+		candidate.ID = curExisting.ID
+		candidate.CreatedAt = curExisting.CreatedAt
+		if in.Enabled == nil {
+			candidate.Enabled = curExisting.Enabled
+		}
+		if in.InjectLastSummary == nil {
+			candidate.InjectLastSummary = curExisting.InjectLastSummary
+		}
+		if in.MaxConsecutiveFails == nil {
+			candidate.MaxConsecutiveFails = curExisting.MaxConsecutiveFails
+		}
+		if in.SkillSelection == nil {
+			candidate.SkillSelection = cloneSkillRef(curExisting.SkillSelection)
+		}
+		if candidate.Trigger.LastDataSyncAt == 0 && curExisting.Trigger.LastDataSyncAt > 0 {
+			candidate.Trigger.LastDataSyncAt = curExisting.Trigger.LastDataSyncAt
+		}
+		if len(candidate.Trigger.PendingFireTimes) == 0 && len(curExisting.Trigger.PendingFireTimes) > 0 {
+			candidate.Trigger.PendingFireTimes = append([]int64(nil), curExisting.Trigger.PendingFireTimes...)
+		}
+		if in.Enabled != nil && *in.Enabled {
+			candidate.PausedReason = ""
+			candidate.ConsecutiveFails = 0
+		}
+		carryRuntimeState(&candidate, *curExisting, *curExisting, patch)
+		if candidate.Enabled {
+			if curExisting.Enabled && triggersEqual(curExisting.Trigger, candidate.Trigger) && curExisting.NextRunAt > nowMs {
+				candidate.NextRunAt = curExisting.NextRunAt
+			} else {
+				next, err := NextFireTime(candidate.Trigger, now)
+				if err != nil {
+					s.mu.Unlock()
+					return Schedule{}, false, fmt.Errorf("%w: %v", ErrInvalidSchedule, err)
+				}
+				if !next.IsZero() {
+					candidate.NextRunAt = next.UnixMilli()
+				} else {
+					candidate.NextRunAt = 0
+				}
+			}
+		} else {
+			candidate.NextRunAt = 0
+		}
+	} else {
+		if len(s.schedules) >= MaxTotalSchedules {
+			s.mu.Unlock()
+			return Schedule{}, false, ErrTooManySchedules
+		}
+		created = true
+		if candidate.Enabled {
+			next, err := NextFireTime(candidate.Trigger, now)
+			if err != nil {
+				s.mu.Unlock()
+				return Schedule{}, false, fmt.Errorf("%w: %v", ErrInvalidSchedule, err)
+			}
+			if !next.IsZero() {
+				candidate.NextRunAt = next.UnixMilli()
+			}
+		}
+	}
+	candidate.UpdatedAt = nowMs
+	finalSch = cloneSchedule(candidate)
+	s.schedules[finalSch.ID] = cloneSchedule(finalSch)
+	seq, doc = s.snapshotLocked()
+	s.mu.Unlock()
+
+	if err := s.store.saveSnapshot(seq, doc); err != nil {
+		s.mu.Lock()
+		if cur, ok := s.schedules[finalSch.ID]; ok && cur.UpdatedAt == nowMs {
+			if hadPrev {
+				s.schedules[finalSch.ID] = prevCopy
+			} else {
+				delete(s.schedules, finalSch.ID)
+			}
+		}
+		s.mu.Unlock()
+		return Schedule{}, false, err
+	}
+	s.signalWakeup()
+	if s.host != nil {
+		s.host.BroadcastUpdated(finalSch.ID)
+	}
+	return finalSch, created, nil
 }
 
 // RecordDomainEvent ingests a Work App business event (e.g. data_synced,
@@ -253,6 +390,7 @@ func (s *Service) RecordDomainEvent(ev DomainEventInput) ([]Schedule, error) {
 	}
 
 	var matched []Schedule
+	prevByID := make(map[string]Schedule)
 	var seq uint64
 	var doc storeDoc
 
@@ -262,10 +400,11 @@ func (s *Service) RecordDomainEvent(ev DomainEventInput) ([]Schedule, error) {
 		s.mu.Unlock()
 		return nil, fmt.Errorf("%w: %v", ErrStorageUnavailable, err)
 	}
-	for id, sch := range s.schedules {
-		if sch.AppID != appID || sch.StoreID != storeID || !sch.Enabled {
+	for id, orig := range s.schedules {
+		if orig.AppID != appID || orig.StoreID != storeID || !orig.Enabled {
 			continue
 		}
+		sch := cloneSchedule(orig)
 		changed := false
 		switch sch.Trigger.Kind {
 		case TriggerKindDataStale:
@@ -314,6 +453,7 @@ func (s *Service) RecordDomainEvent(ev DomainEventInput) ([]Schedule, error) {
 			}
 		}
 		if changed {
+			prevByID[id] = cloneSchedule(orig)
 			sch.UpdatedAt = nowMs
 			s.schedules[id] = cloneSchedule(sch)
 			matched = append(matched, cloneSchedule(sch))
@@ -326,6 +466,13 @@ func (s *Service) RecordDomainEvent(ev DomainEventInput) ([]Schedule, error) {
 
 	if len(matched) > 0 {
 		if err := s.store.saveSnapshot(seq, doc); err != nil {
+			s.mu.Lock()
+			for id, prev := range prevByID {
+				if cur, ok := s.schedules[id]; ok && cur.UpdatedAt == nowMs {
+					s.schedules[id] = prev
+				}
+			}
+			s.mu.Unlock()
 			return nil, err
 		}
 		s.signalWakeup()

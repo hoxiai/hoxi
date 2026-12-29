@@ -350,6 +350,7 @@ result = {"url": nav["url"], "clicked": clk["clicked"]}
 	// User completes login in visible browser, then clicks "交回控制权" (POST /api/hoxi/browser/handoff/{id}/resume)!
 	loggedIn.Store(true)
 	resumeReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5483/api/hoxi/browser/handoff/"+handoffID+"/resume", nil)
+	resumeReq.Header.Set(gatewayTokenHeader, "tok_handoff")
 	resumeW := httptest.NewRecorder()
 	gw.mux.ServeHTTP(resumeW, resumeReq)
 	if resumeW.Code != http.StatusOK {
@@ -487,6 +488,7 @@ func TestDurableWorkflowStoreLockMutualExclusionAndKillSwitch(t *testing.T) {
 	killReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5484/api/hoxi/permission/autonomy/kill-switch",
 		strings.NewReader(`{"appId":"1688","storeId":"store-1688-lock","reason":"emergency stop"}`))
 	killReq.Header.Set("Content-Type", "application/json")
+	killReq.Header.Set(gatewayTokenHeader, "tok_lock_kill")
 	killW := httptest.NewRecorder()
 	gw.mux.ServeHTTP(killW, killReq)
 	if killW.Code != http.StatusOK {

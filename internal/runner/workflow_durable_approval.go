@@ -41,6 +41,13 @@ type DurableWorkflowApprovalDecision struct {
 	Message    string
 }
 
+// NewDurableWorkflowApprovalID allocates a runner-owned durable workflow
+// approval ID so callers can persist SuspensionInfo before registering the
+// interactive approval waiter (eliminating reply-before-persist races).
+func NewDurableWorkflowApprovalID() string {
+	return runnerPermissionID + "wf_" + randomHex(10)
+}
+
 // StartDurableWorkflowApproval registers a pending permission card (with an
 // optional deterministic ApprovalID so restarts can re-hydrate the exact same
 // card ID) and invokes onDecision asynchronously when answered or timed out.

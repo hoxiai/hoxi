@@ -4,9 +4,11 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -43,9 +45,10 @@ func (h *triggerWorkflowHost) RunDurableWorkflow(_ context.Context, req DurableW
 		st = StatusOK
 	}
 	return DurableWorkflowResult{
-		RunID:   "wfr_test_1",
-		Status:  st,
-		Summary: firstNonEmpty(h.wfSummary, "synced 12 offers"),
+		RunID:     "wfr_test_1",
+		SessionID: firstNonEmpty(req.SessionID, "ses_wf_created"),
+		Status:    st,
+		Summary:   firstNonEmpty(h.wfSummary, "synced 12 offers"),
 	}, nil
 }
 
@@ -211,5 +214,117 @@ func TestDeclarativeTriggersDataStaleDelayedEventAndDurableWorkflow(t *testing.T
 		if w.Code != http.StatusForbidden {
 			t.Fatalf("expected 403 for remote %s, got %d", path, w.Code)
 		}
+	}
+}
+
+func TestPreviewNextRunsBreaksOnZeroNextTime(t *testing.T) {
+	now := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	emptyDelayed := TriggerSpec{
+		Kind:         TriggerKindDelayedEvent,
+		EventType:    "product_modified",
+		FollowupDays: []int{7},
+	}
+	resEmpty := PreviewNextRuns(emptyDelayed, now, 5)
+	if !resEmpty.Valid || len(resEmpty.NextRuns) != 0 {
+		t.Fatalf("expected valid empty NextRuns for delayed_event without pending times, got %+v", resEmpty)
+	}
+
+	t1 := now.Add(24 * time.Hour).UnixMilli()
+	t2 := now.Add(48 * time.Hour).UnixMilli()
+	twoDelayed := TriggerSpec{
+		Kind:             TriggerKindDelayedEvent,
+		EventType:        "product_modified",
+		FollowupDays:     []int{1, 2},
+		PendingFireTimes: []int64{t1, t2},
+	}
+	resTwo := PreviewNextRuns(twoDelayed, now, 5)
+	if !resTwo.Valid || len(resTwo.NextRuns) != 2 || resTwo.NextRuns[0] != t1 || resTwo.NextRuns[1] != t2 {
+		t.Fatalf("expected exactly 2 NextRuns [%d, %d], got %+v", t1, t2, resTwo)
+	}
+}
+
+func TestUpsertDeclarativeConcurrentNoDuplicatesAndRecordDomainEventRollback(t *testing.T) {
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "schedules.json")
+	host := &triggerWorkflowHost{}
+	svc := NewService(storePath, filepath.Join(dir, "runs"), host)
+	defer svc.Stop()
+
+	// 1. 10 concurrent UpsertDeclarative calls for same (appId, storeId, triggerKey) produce 1 schedule.
+	var createdCount atomic.Int32
+	var wg sync.WaitGroup
+	for i := range 10 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, created, err := svc.UpsertDeclarative(UpsertInput{
+				Name:       "Concurrent Trigger",
+				Directory:  dir,
+				AppID:      "demo",
+				StoreID:    "store-conc",
+				TriggerKey: "unique_key",
+				Execution:  ExecutionSpec{Mode: "plan"},
+				Trigger: TriggerSpec{
+					Kind:         TriggerKindDelayedEvent,
+					EventType:    "item_changed",
+					FollowupDays: []int{7},
+				},
+				Workflow: &WorkflowTargetSpec{Script: `result = {"ok": True}`},
+			})
+			if err != nil {
+				t.Errorf("UpsertDeclarative(%d): %v", idx, err)
+				return
+			}
+			if created {
+				createdCount.Add(1)
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	all := svc.List("", "")
+	if len(all) != 1 || createdCount.Load() != 1 {
+		t.Fatalf("expected exactly 1 schedule and 1 created=true, got schedules=%d created=%d", len(all), createdCount.Load())
+	}
+
+	// 2. Verify Mode="plan" propagates to DurableWorkflowInput and SessionID is recorded on RunRecord & Schedule.
+	if _, err := svc.RunNow(all[0].ID); err != nil {
+		t.Fatalf("RunNow: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if latest, ok := svc.Get(all[0].ID); ok && !latest.Running && latest.LastOutcome != "" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	host.mu.Lock()
+	if len(host.wfCalls) != 1 || host.wfCalls[0].Mode != "plan" {
+		t.Fatalf("expected DurableWorkflowInput.Mode='plan', got %+v", host.wfCalls)
+	}
+	host.mu.Unlock()
+	gotSch, _ := svc.Get(all[0].ID)
+	if gotSch.LastSessionID != "ses_wf_created" {
+		t.Fatalf("expected Schedule.LastSessionID='ses_wf_created', got %q", gotSch.LastSessionID)
+	}
+	runs, _ := svc.History(all[0].ID)
+	if len(runs) == 0 || runs[0].SessionID != "ses_wf_created" {
+		t.Fatalf("expected RunRecord.SessionID='ses_wf_created', got %+v", runs)
+	}
+
+	// 3. RecordDomainEvent rolls back in-memory mutations when saveSnapshot fails!
+	_ = os.Remove(storePath)
+	if err := os.Mkdir(storePath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := svc.Get(all[0].ID)
+	if _, err := svc.RecordDomainEvent(DomainEventInput{
+		AppID: "demo", StoreID: "store-conc", EventType: "item_changed", EntityID: "ent_fail",
+	}); err == nil {
+		t.Fatal("expected persist error from RecordDomainEvent when store path is a directory")
+	}
+	after, _ := svc.Get(all[0].ID)
+	if len(after.Trigger.PendingFireTimes) != len(before.Trigger.PendingFireTimes) || after.NextRunAt != before.NextRunAt {
+		t.Fatalf("expected RecordDomainEvent rollback on persist error: before=%+v after=%+v", before.Trigger, after.Trigger)
 	}
 }

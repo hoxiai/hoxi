@@ -8,6 +8,7 @@ import (
 
 	"github.com/hoxiai/hoxi/internal/browser"
 	"github.com/hoxiai/hoxi/internal/runner"
+	"github.com/hoxiai/hoxi/internal/statusbar"
 )
 
 func (g *Gateway) initBrowserHandoff() {
@@ -76,11 +77,13 @@ func (g *Gateway) notifyBrowserHandoffRequired(rec browser.HandoffRecord) {
 	}
 	// Remote APNs push carries ONLY sanitized status/counts (never URLs, cookies, or page content).
 	if g.tunnel != nil {
-		_ = g.tunnel.Notify(map[string]any{
-			"kind":      "handoff",
-			"reason":    rec.Reason,
-			"sessionID": rec.SessionID,
-			"count":     1,
+		_ = g.tunnel.Notify(statusbar.ApprovalNotice{
+			Kind:       "approval",
+			RequestID:  strings.TrimSpace(rec.ID),
+			SessionID:  strings.TrimSpace(rec.SessionID),
+			Permission: "browser_handoff",
+			Pending:    1,
+			Status:     strings.TrimSpace(rec.Reason),
 		})
 	}
 }
@@ -128,8 +131,8 @@ func (g *Gateway) registerBrowserHandoffRoutes() {
 }
 
 func (g *Gateway) handleBrowserHandoffList(w http.ResponseWriter, r *http.Request) {
-	if isRemoteRequest(r) {
-		writeJSONError(w, http.StatusForbidden, "browser handoff controls are desktop-only")
+	if err := g.verifyStrictDesktopTokenRequest("Browser handoff controls")(r); err != nil {
+		writeJSONError(w, http.StatusForbidden, err.Error())
 		return
 	}
 	if r.Method != http.MethodGet {
@@ -152,8 +155,8 @@ func (g *Gateway) handleBrowserHandoffList(w http.ResponseWriter, r *http.Reques
 }
 
 func (g *Gateway) handleBrowserHandoffAction(w http.ResponseWriter, r *http.Request) {
-	if isRemoteRequest(r) {
-		writeJSONError(w, http.StatusForbidden, "browser handoff controls are desktop-only")
+	if err := g.verifyStrictDesktopTokenRequest("Browser handoff controls")(r); err != nil {
+		writeJSONError(w, http.StatusForbidden, err.Error())
 		return
 	}
 	if g.browser == nil {

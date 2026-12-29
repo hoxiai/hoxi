@@ -33,6 +33,7 @@ type WorkflowToolMetadata struct {
 	Name               string
 	Description        string
 	ReadOnlyHint       bool
+	ReadOnlyActions    []string
 	DestructiveHint    bool
 	DestructiveHintSet bool
 	OpenWorldHint      bool
@@ -228,9 +229,10 @@ func (s *Service) EvaluateWorkflowToolCallWithContext(
 		}
 	}
 
-	// Tool-level read-only action calls (e.g. 1688_catalog_publish(action="health"|"status"|"verify"),
-	// hoxi_browser read-only actions) bypass kill switch, Policy Lease, and approval gates.
-	if isWorkflowReadOnlyActionCall(lowerName, args) {
+	// Tool-level read-only action calls (e.g. MCP readOnlyActions metadata,
+	// local work preflight actions health/status/verify, and read-only
+	// hoxi_browser actions) bypass kill switch, Policy Lease, and approval gates.
+	if isWorkflowReadOnlyActionCall(meta, args) {
 		return WorkflowToolDecision{Allowed: true, Classification: "read-only"}
 	}
 
@@ -285,6 +287,44 @@ func (s *Service) EvaluateWorkflowToolCallWithContext(
 				Reason:         "hoxi_browser mutating action is denied in " + firstNonEmptyStr(effMode, string(policyMode)) + " mode",
 			}
 		}
+		browserAct := "browser." + strings.ToLower(strings.TrimSpace(foldedStringArg(args, "action")))
+		if isRedline, redlineCode := ClassifyAutonomyHardRedline(toolName, browserAct, args, meta.DestructiveHint); isRedline {
+			if redlineCode == "policy_or_exec_redline" || redlineCode == "policy_modification" {
+				return WorkflowToolDecision{
+					Allowed:        false,
+					Classification: "denied",
+					RedlineReason:  redlineCode,
+					Action:         browserAct,
+					Reason:         "hoxi_browser action hits hard redline (" + redlineCode + ") and is denied inside workflow",
+				}
+			}
+			if scope.SuspendOnRedline {
+				return WorkflowToolDecision{
+					Allowed:          false,
+					RequiresApproval: true,
+					Classification:   "approval-required",
+					RedlineReason:    redlineCode,
+					Action:           browserAct,
+					Reason:           "hoxi_browser action hits hard redline (" + redlineCode + ") and requires explicit Hoxi approval",
+				}
+			}
+			return WorkflowToolDecision{
+				Allowed:        false,
+				Classification: "denied",
+				RedlineReason:  redlineCode,
+				Action:         browserAct,
+				Reason:         "hoxi_browser action hits hard redline (" + redlineCode + ") and is denied inside workflow",
+			}
+		}
+		if isHoxiBrowserUploadSecret(s, sessionID, scope.Directory, args) {
+			return WorkflowToolDecision{
+				Allowed:        false,
+				Classification: "denied",
+				RedlineReason:  "secret_or_external_upload",
+				Action:         browserAct,
+				Reason:         "browser upload targets a secret, protected, or out-of-workspace path and is denied inside workflow",
+			}
+		}
 		if dec, checked := tryLease(); checked {
 			if dec.Allowed {
 				return WorkflowToolDecision{
@@ -295,7 +335,8 @@ func (s *Service) EvaluateWorkflowToolCallWithContext(
 					Domain:         dec.Domain,
 				}
 			}
-			if dec.RedlineReason == "kill_switch_active" || dec.RedlineReason == "secret_or_external_upload" || dec.RedlineReason == "policy_or_exec_redline" {
+			if dec.RedlineReason == "kill_switch_active" || dec.RedlineReason == "secret_or_external_upload" ||
+				dec.RedlineReason == "policy_or_exec_redline" || dec.RedlineReason == "policy_modification" {
 				return WorkflowToolDecision{
 					Allowed:        false,
 					Classification: "denied",
@@ -319,23 +360,23 @@ func (s *Service) EvaluateWorkflowToolCallWithContext(
 				}
 			}
 		}
-		if scope.SuspendOnRedline && !isHoxiBrowserUploadSecret(s, sessionID, scope.Directory, args) {
+		if scope.SuspendOnRedline {
 			return WorkflowToolDecision{
 				Allowed:          false,
 				RequiresApproval: true,
 				Classification:   "approval-required",
-				Action:           "browser." + strings.ToLower(strings.TrimSpace(foldedStringArg(args, "action"))),
+				Action:           browserAct,
 				Reason:           "hoxi_browser write action requires explicit Hoxi approval",
 			}
 		}
 		return WorkflowToolDecision{
 			Allowed:        false,
 			Classification: "denied",
-			Reason:         "hoxi_browser inside run_workflow only permits read-only actions (snapshot, screenshot, diagnostics, wait)",
+			Reason:         "hoxi_browser inside run_workflow only permits read-only actions (snapshot, screenshot, diagnostics, wait, network, downloads, locate)",
 		}
 	}
 
-	if meta.DestructiveHint || isWorkflowHardDeniedTool(lowerName, args) {
+	if meta.DestructiveHint || isWorkflowHardDeniedTool(meta, args) {
 		if dec, checked := tryLease(); checked {
 			if dec.Allowed {
 				return WorkflowToolDecision{

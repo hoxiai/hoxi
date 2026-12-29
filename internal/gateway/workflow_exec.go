@@ -75,8 +75,11 @@ func (g *Gateway) executeWorkflowMCPTool(
 	if err := json.Unmarshal(rawArgs, &params); err != nil {
 		return workflowMCPTextResult(map[string]any{"ok": false, "error": "invalid workflow arguments"}, true), nil
 	}
-	if strings.TrimSpace(params.RunID) != "" {
-		run, err := g.ResumeDurableWorkflow(r.Context(), strings.TrimSpace(params.RunID), true)
+	if runID := strings.TrimSpace(params.RunID); runID != "" {
+		if err := g.validateWorkflowMCPResume(grant, runID); err != nil {
+			return workflowMCPTextResult(map[string]any{"ok": false, "denied": true, "error": err.Error()}, true), nil
+		}
+		run, err := g.ResumeDurableWorkflow(r.Context(), runID, true)
 		if err != nil {
 			return workflowMCPTextResult(map[string]any{"ok": false, "error": err.Error()}, true), nil
 		}
@@ -89,10 +92,11 @@ func (g *Gateway) executeWorkflowMCPTool(
 	if len(params.Script) > workflowMaxScriptBytes {
 		return workflowMCPTextResult(map[string]any{"ok": false, "error": "workflow script exceeds 64 KiB limit"}, true), nil
 	}
+	appID, storeID, leaseID, scopeErr := g.resolveUntrustedWorkflowScope(grant, params.AppID, params.StoreID, params.LeaseID)
+	if scopeErr != nil {
+		return workflowMCPTextResult(map[string]any{"ok": false, "denied": true, "error": scopeErr.Error()}, true), nil
+	}
 	if params.Durable || params.SuspendOnApproval {
-		appID, storeID, leaseID := g.resolveWorkflowScope(grant, workflowRunOptions{
-			AppID: params.AppID, StoreID: params.StoreID, LeaseID: params.LeaseID,
-		})
 		run, err := g.StartDurableWorkflow(r.Context(), workflow.CreateRunInput{
 			SessionID:      grant.sessionID,
 			Directory:      grant.directory,
@@ -119,9 +123,10 @@ func (g *Gateway) executeWorkflowMCPTool(
 		Script:         params.Script,
 		Args:           params.Args,
 		TimeoutSeconds: params.TimeoutSeconds,
-		AppID:          params.AppID,
-		StoreID:        params.StoreID,
-		LeaseID:        params.LeaseID,
+		AppID:          appID,
+		StoreID:        storeID,
+		LeaseID:        leaseID,
+		UntrustedScope: true,
 	}, progress)
 	return workflowMCPTextResult(payload, failed), nil
 }
@@ -392,12 +397,14 @@ func (g *Gateway) executeWorkflowCore(
 				return
 			} else {
 				runKey := strings.ToLower(strings.TrimSpace(entry.Meta.Server)) + "\x00" + strings.ToLower(toolName)
+				argsDigest := workflowCanonicalArgsDigest(callReq.Arguments)
+				onceKey := runKey + "\x00" + argsDigest
 				// Serialize interactive approval prompts per (server, tool) within this run
 				// so concurrent call_tool invocations do not pop duplicate approval dialogs.
 				rkMu := getApprovalLock(runKey)
 				rkMu.Lock()
 				auditMu.Lock()
-				alreadyApprovedInRun := approvedInRun[runKey]
+				alreadyApprovedInRun := approvedInRun[runKey] || (argsDigest != "" && approvedInRun[onceKey])
 				auditMu.Unlock()
 				if !alreadyApprovedInRun {
 					// Re-check policy in case a prior serialized caller acquired an "always" grant.
@@ -438,7 +445,11 @@ func (g *Gateway) executeWorkflowCore(
 						}
 						if outcome.Approved {
 							auditMu.Lock()
-							approvedInRun[runKey] = true
+							if outcome.SessionGranted {
+								approvedInRun[runKey] = true
+							} else if argsDigest != "" {
+								approvedInRun[onceKey] = true
+							}
 							auditMu.Unlock()
 						} else {
 							rkMu.Unlock()
