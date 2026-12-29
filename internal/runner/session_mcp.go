@@ -355,10 +355,11 @@ func (s *Service) prepareSessionMCPForTurnWithMode(
 	extRaw := s.resolveSessionMCPServers(rec.ID, rec.WorktreePath)
 	browserEntry, cleanupBrowser := s.resolveBrowserMCPEntry(rec, mode, asstMsgID)
 	workflowEntry, cleanupWorkflow := s.resolveWorkflowMCPEntry(rec, mode, asstMsgID)
+	mediaEntry, cleanupMedia := s.resolveMediaMCPEntry(rec, mode, asstMsgID)
 
 	var raw map[string]any
-	if len(extRaw) > 0 || len(browserEntry) > 0 || len(workflowEntry) > 0 {
-		raw = make(map[string]any, len(extRaw)+2)
+	if len(extRaw) > 0 || len(browserEntry) > 0 || len(workflowEntry) > 0 || len(mediaEntry) > 0 {
+		raw = make(map[string]any, len(extRaw)+3)
 		for k, v := range extRaw {
 			raw[k] = v
 		}
@@ -368,9 +369,13 @@ func (s *Service) prepareSessionMCPForTurnWithMode(
 		if len(workflowEntry) > 0 {
 			raw[BuiltInWorkflowMCPServerName] = workflowEntry
 		}
+		if len(mediaEntry) > 0 {
+			raw[BuiltInMediaMCPServerName] = mediaEntry
+		}
 	}
 
 	cleanupBuiltins := func() {
+		cleanupMedia()
 		cleanupWorkflow()
 		cleanupBrowser()
 	}

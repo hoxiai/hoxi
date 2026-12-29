@@ -3,6 +3,8 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -33,7 +35,7 @@ func (g *Gateway) workflowSessionEndpoints(sessionID, directory string) []workfl
 	sort.Strings(names)
 	var out []workflowMCPEndpoint
 	for _, name := range names {
-		if name == runner.BuiltInWorkflowMCPServerName || name == runner.BuiltInBrowserMCPServerName {
+		if name == runner.BuiltInWorkflowMCPServerName || name == runner.BuiltInBrowserMCPServerName || name == runner.BuiltInMediaMCPServerName {
 			continue
 		}
 		cfg, ok := merged[name].(map[string]any)
@@ -226,11 +228,22 @@ func (g *Gateway) discoverWorkflowCatalog(ctx context.Context, grant *workflowMC
 			Meta: runner.WorkflowToolMetadata{
 				Server:       runner.BuiltInBrowserMCPServerName,
 				Name:         runner.BuiltInBrowserMCPToolName,
-				Description:  "Read-only session browser inspection (snapshot, screenshot, diagnostics, wait)",
+				Description:  "Session browser automation (read-only always allowed; mutations via policy lease or durable approval)",
 				ReadOnlyHint: false, // action-gated in EvaluateWorkflowToolCall
 			},
 		})
 		seen[runner.BuiltInBrowserMCPToolName] = true
+	}
+	if g.providers != nil {
+		for _, meta := range []runner.WorkflowToolMetadata{
+			{Server: runner.BuiltInMediaMCPServerName, Name: runner.BuiltInMediaImageToolName, Description: "Generate or edit images via Hoxi configured image models"},
+			{Server: runner.BuiltInMediaMCPServerName, Name: runner.BuiltInMediaVideoToolName, Description: "Generate videos via Hoxi configured video models"},
+			{Server: runner.BuiltInMediaMCPServerName, Name: runner.BuiltInMediaSpeechToolName, Description: "Synthesize speech via Hoxi configured TTS models"},
+			{Server: runner.BuiltInMediaMCPServerName, Name: runner.BuiltInMediaModelsToolName, Description: "List configured Hoxi media models", ReadOnlyHint: true},
+		} {
+			catalog = append(catalog, workflowToolEntry{Meta: meta})
+			seen[meta.Name] = true
+		}
 	}
 	for i, ep := range endpoints {
 		for _, t := range perEndpoint[i] {
@@ -320,4 +333,113 @@ func (g *Gateway) sendWorkflowEndpointRPC(
 	defer resp.Body.Close()
 	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	return resp.StatusCode, resp.Header, raw, readErr
+}
+
+func (g *Gateway) listToolsFromWorkflowEndpoint(ctx context.Context, ep workflowMCPEndpoint) ([]runner.WorkflowToolMetadata, error) {
+	listBody, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/list",
+		"params":  map[string]any{},
+	})
+	status, hdr, raw, err := g.sendWorkflowEndpointRPC(ctx, ep, listBody, "")
+	if err != nil {
+		return nil, err
+	}
+	if status == http.StatusNotFound || status == http.StatusBadRequest {
+		initBody, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "initialize",
+			"params": map[string]any{
+				"protocolVersion": hostMCPVersion,
+				"capabilities":    map[string]any{},
+				"clientInfo":      map[string]any{"name": "hoxi-workflow", "version": "1.0.0"},
+			},
+		})
+		initStatus, initHdr, _, initErr := g.sendWorkflowEndpointRPC(ctx, ep, initBody, "")
+		if initErr != nil || initStatus < 200 || initStatus >= 300 {
+			return nil, fmt.Errorf("initialize failed (%d)", initStatus)
+		}
+		sid := strings.TrimSpace(initHdr.Get("Mcp-Session-Id"))
+		status, hdr, raw, err = g.sendWorkflowEndpointRPC(ctx, ep, listBody, sid)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if status < 200 || status >= 300 {
+		return nil, fmt.Errorf("tools/list returned HTTP %d", status)
+	}
+	payload := extractMCPJSONBody(hdr.Get("Content-Type"), raw)
+	var rpc struct {
+		Result struct {
+			Tools []struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+				Annotations struct {
+					ReadOnlyHint    bool  `json:"readOnlyHint"`
+					DestructiveHint *bool `json:"destructiveHint"`
+					OpenWorldHint   bool  `json:"openWorldHint"`
+				} `json:"annotations"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(payload, &rpc); err != nil {
+		return nil, err
+	}
+	out := make([]runner.WorkflowToolMetadata, 0, len(rpc.Result.Tools))
+	for _, t := range rpc.Result.Tools {
+		name := strings.TrimSpace(t.Name)
+		if name == "" {
+			continue
+		}
+		out = append(out, runner.WorkflowToolMetadata{
+			Server:             ep.ServerName,
+			Name:               name,
+			Description:        strings.TrimSpace(t.Description),
+			ReadOnlyHint:       t.Annotations.ReadOnlyHint,
+			DestructiveHint:    t.Annotations.DestructiveHint != nil && *t.Annotations.DestructiveHint,
+			DestructiveHintSet: t.Annotations.DestructiveHint != nil,
+			OpenWorldHint:      t.Annotations.OpenWorldHint,
+			IsLocalWorkServer:  ep.IsLocalWorkServer,
+		})
+	}
+	return out, nil
+}
+
+func extractMCPJSONBody(contentType string, raw []byte) []byte {
+	trimmed := bytes.TrimSpace(raw)
+	if !strings.Contains(strings.ToLower(contentType), "text/event-stream") &&
+		!bytes.HasPrefix(trimmed, []byte("event:")) &&
+		!bytes.HasPrefix(trimmed, []byte("data:")) {
+		return trimmed
+	}
+	lines := bytes.Split(trimmed, []byte("\n"))
+	var cur [][]byte
+	var last []byte
+	flush := func() {
+		if len(cur) == 0 {
+			return
+		}
+		joined := bytes.TrimSpace(bytes.Join(cur, []byte("\n")))
+		if len(joined) > 0 && json.Valid(joined) {
+			last = joined
+		}
+		cur = nil
+	}
+	for _, line := range lines {
+		t := bytes.TrimRight(line, "\r")
+		if len(t) == 0 {
+			flush()
+			continue
+		}
+		if bytes.HasPrefix(t, []byte("data:")) {
+			cur = append(cur, bytes.TrimSpace(t[len("data:"):]))
+		}
+	}
+	flush()
+	if len(last) > 0 {
+		return last
+	}
+	return trimmed
 }

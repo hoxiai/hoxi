@@ -1,0 +1,163 @@
+package workflow
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestDurableWorkflowStoreCheckpointPersistenceAndRestartRecovery(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "durable-workflows.json")
+	st1 := NewStore(storePath)
+
+	// 1. Create a run, record step 1 + checkpoint, then suspend for approval.
+	runA, err := st1.Create(CreateRunInput{
+		SessionID:    "ses_1",
+		Directory:    "/tmp/ws",
+		AppID:        "1688",
+		StoreID:      "store-1688-default",
+		Script:       `call_tool("read"); call_tool("write")`,
+		ResumePolicy: ResumePolicyAuto,
+	})
+	if err != nil {
+		t.Fatalf("Create runA: %v", err)
+	}
+	if _, err := st1.RecordStep(runA.ID, StepRecord{
+		Seq: 1, Key: "step:1:read", Tool: "read", Status: "completed", Result: map[string]any{"items": 5},
+	}); err != nil {
+		t.Fatalf("RecordStep: %v", err)
+	}
+	if _, err := st1.SetCheckpoint(runA.ID, "cursor", "page_2"); err != nil {
+		t.Fatalf("SetCheckpoint: %v", err)
+	}
+	if _, err := st1.Suspend(runA.ID, SuspensionInfo{
+		Kind:       "approval",
+		StepKey:    "step:2:write",
+		Tool:       "1688_catalog_publish",
+		ApprovalID: "per_hoxi_wf_123",
+		Reason:     "over quota",
+	}); err != nil {
+		t.Fatalf("Suspend: %v", err)
+	}
+
+	// 2. Create a second running run with ResumePolicyAuto and a third with ResumePolicyConfirm.
+	runAuto, err := st1.Create(CreateRunInput{
+		SessionID:    "ses_2",
+		Directory:    "/tmp/ws",
+		AppID:        "1688",
+		StoreID:      "store-1688-default",
+		Script:       `result = "ok"`,
+		ResumePolicy: ResumePolicyAuto,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = st1.Update(runAuto.ID, func(r *RunRecord) error { r.Status = StatusRunning; return nil })
+
+	runConfirm, err := st1.Create(CreateRunInput{
+		SessionID:    "ses_3",
+		Directory:    "/tmp/ws",
+		AppID:        "1688",
+		StoreID:      "store-1688-default",
+		Script:       `result = "confirm"`,
+		ResumePolicy: ResumePolicyConfirm,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = st1.Update(runConfirm.ID, func(r *RunRecord) error { r.Status = StatusRunning; return nil })
+
+	// 3. Simulate full process restart by loading a fresh Store from disk!
+	st2 := NewStore(storePath)
+	if st2.LoadErr() != nil {
+		t.Fatalf("unexpected load error after restart: %v", st2.LoadErr())
+	}
+	reloadedA, ok := st2.Get(runA.ID)
+	if !ok {
+		t.Fatalf("runA missing after restart")
+	}
+	if reloadedA.Checkpoint["cursor"] != "page_2" || reloadedA.StepCache["step:1:read"].Tool != "read" {
+		t.Fatalf("checkpoint/stepCache lost after restart: %+v", reloadedA)
+	}
+
+	plan := st2.PlanStartupRecovery()
+	if len(plan.PendingApproval) != 1 || plan.PendingApproval[0].ID != runA.ID {
+		t.Fatalf("expected runA in PendingApproval, got %+v", plan.PendingApproval)
+	}
+	if len(plan.AutoResume) != 1 || plan.AutoResume[0].ID != runAuto.ID || plan.AutoResume[0].RestartCount != 1 {
+		t.Fatalf("expected runAuto in AutoResume with RestartCount=1, got %+v", plan.AutoResume)
+	}
+	if len(plan.NeedsConfirm) != 1 || plan.NeedsConfirm[0].ID != runConfirm.ID || plan.NeedsConfirm[0].Suspension == nil || plan.NeedsConfirm[0].Suspension.Kind != "restart_confirm" {
+		t.Fatalf("expected runConfirm in NeedsConfirm, got %+v", plan.NeedsConfirm)
+	}
+
+	// 4. Approve runA after restart -> marks step approved and transitions back to pending.
+	resumedA, found, err := st2.MarkApprovalResolved("per_hoxi_wf_123", true, "")
+	if err != nil || !found {
+		t.Fatalf("MarkApprovalResolved: found=%v err=%v", found, err)
+	}
+	if resumedA.Status != StatusPending || !resumedA.ApprovedSteps["step:2:write"] {
+		t.Fatalf("expected runA pending with step:2:write approved, got %+v", resumedA)
+	}
+
+	// 5. Kill switch cancels all non-terminal runs for the store.
+	cancelled := st2.CancelByStore(false, "1688", "store-1688-default", "emergency stop")
+	if len(cancelled) != 3 {
+		t.Fatalf("expected 3 runs cancelled by store kill switch, got %d", len(cancelled))
+	}
+}
+
+func TestStoreLockManagerMutualExclusionAndWait(t *testing.T) {
+	mgr := NewStoreLockManager()
+
+	// Acquire lock for (1688, store-a).
+	lease1, holder, ok := mgr.TryAcquire("1688", "store-a", "sched_1", "schedule", "daily inspection")
+	if !ok || lease1 == nil || holder != nil {
+		t.Fatalf("expected first TryAcquire to succeed, ok=%v holder=%+v", ok, holder)
+	}
+
+	// Concurrent caller on same (1688, store-a) is rejected by TryAcquire with holder metadata.
+	lease2, holder2, ok2 := mgr.TryAcquire("1688", "store-a", "chat_1", "chat", "foreground edit")
+	if ok2 || lease2 != nil || holder2 == nil || holder2.OwnerID != "sched_1" {
+		t.Fatalf("expected contention with holder sched_1, got ok=%v holder=%+v", ok2, holder2)
+	}
+
+	// Different store (1688, store-b) succeeds concurrently!
+	leaseOther, _, okOther := mgr.TryAcquire("1688", "store-b", "chat_2", "chat", "other store")
+	if !okOther || leaseOther == nil {
+		t.Fatal("expected different store lock to acquire concurrently")
+	}
+	defer leaseOther.Release()
+
+	// Blocking Acquire waits until lease1 releases.
+	waitCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	acquiredCh := make(chan *StoreLockLease, 1)
+	go func() {
+		l, err := mgr.Acquire(waitCtx, "1688", "store-a", "chat_1", "chat", "foreground edit")
+		if err == nil {
+			acquiredCh <- l
+		}
+	}()
+	time.Sleep(40 * time.Millisecond)
+	select {
+	case <-acquiredCh:
+		t.Fatal("Acquire should not succeed before lease1 releases")
+	default:
+	}
+	lease1.Release()
+	select {
+	case l := <-acquiredCh:
+		if l == nil {
+			t.Fatal("expected non-nil acquired lease")
+		}
+		h, held := mgr.Holder("1688", "store-a")
+		if !held || h.OwnerID != "chat_1" {
+			t.Fatalf("expected chat_1 as new holder, got held=%v holder=%+v", held, h)
+		}
+		l.Release()
+	case <-time.After(1 * time.Second):
+		t.Fatal("timed out waiting for Acquire after lease1 release")
+	}
+}

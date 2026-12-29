@@ -54,8 +54,8 @@ func (s *Service) tickOnce(ctx context.Context) time.Duration {
 		if !sch.Enabled {
 			continue
 		}
-		if sch.NextRunAt <= 0 {
-			if next, err := NextFireTime(sch.Trigger, now); err == nil {
+		if sch.NextRunAt <= 0 && sch.Trigger.Kind != TriggerKindDelayedEvent {
+			if next, err := NextFireTime(sch.Trigger, now); err == nil && !next.IsZero() {
 				sch.NextRunAt = next.UnixMilli()
 				s.schedules[id] = sch
 				dirty = true
@@ -63,7 +63,8 @@ func (s *Service) tickOnce(ctx context.Context) time.Duration {
 		}
 		if sch.NextRunAt > 0 && sch.NextRunAt <= nowMs {
 			overdue := time.Duration(nowMs-sch.NextRunAt) * time.Millisecond
-			next, err := NextFireTime(sch.Trigger, now)
+			shouldFire := isDataStaleDueNow(sch.Trigger, now)
+			nextMs, err := advanceTriggerAfterFire(&sch.Trigger, now)
 			if err != nil {
 				sch.Enabled = false
 				sch.PausedReason = "invalid schedule trigger: " + err.Error()
@@ -73,15 +74,17 @@ func (s *Service) tickOnce(ctx context.Context) time.Duration {
 				dirty = true
 				continue
 			}
-			sch.NextRunAt = next.UnixMilli()
+			sch.NextRunAt = nextMs
 			sch.UpdatedAt = nowMs
 			s.schedules[id] = sch
 			dirty = true
 
-			if overdue > misfireGraceWindow && sch.Trigger.Misfire != MisfireCoalesce {
-				// Misfire skip: machine was likely asleep/offline; advance silently.
-			} else {
-				due = append(due, dueJob{id: id})
+			if shouldFire {
+				if overdue > misfireGraceWindow && sch.Trigger.Misfire != MisfireCoalesce && sch.Trigger.Kind != TriggerKindDelayedEvent && sch.Trigger.Kind != TriggerKindDataStale {
+					// Misfire skip: machine was likely asleep/offline; advance silently.
+				} else {
+					due = append(due, dueJob{id: id})
+				}
 			}
 		}
 		if sch.NextRunAt > nowMs && (earliestMs == 0 || sch.NextRunAt < earliestMs) {
@@ -168,6 +171,41 @@ func (s *Service) executeAsync(ctx context.Context, cancel context.CancelFunc, s
 
 	if s.host == nil {
 		s.finishRun(sch.ID, run, StatusError, "", "scheduler host is unavailable", false)
+		return
+	}
+
+	// Deterministic Durable Workflow target (Work App declarative/conditional triggers).
+	if sch.Workflow != nil && strings.TrimSpace(sch.Workflow.Script) != "" {
+		wfRunner, ok := s.host.(DurableWorkflowRunner)
+		if !ok {
+			s.finishRun(sch.ID, run, StatusError, "", "durable workflow runner is unavailable", false)
+			return
+		}
+		wfRes, wfErr := wfRunner.RunDurableWorkflow(ctx, DurableWorkflowInput{
+			ScheduleID:     sch.ID,
+			SessionID:      strings.TrimSpace(sch.SessionID),
+			Directory:      sch.Directory,
+			AppID:          sch.AppID,
+			StoreID:        sch.StoreID,
+			LeaseID:        sch.Workflow.LeaseID,
+			Script:         sch.Workflow.Script,
+			Args:           sch.Workflow.Args,
+			TimeoutSeconds: sch.Workflow.TimeoutSeconds,
+			ResumePolicy:   sch.Workflow.ResumePolicy,
+		})
+		if wfErr != nil {
+			if errors.Is(wfErr, context.Canceled) || errors.Is(wfErr, ErrRunInterrupted) {
+				s.finishRun(sch.ID, run, StatusInterrupted, "", "scheduled workflow cancelled", false)
+				return
+			}
+			s.finishRun(sch.ID, run, StatusError, wfRes.Summary, diagnostics.RedactSecrets(wfErr.Error()), false)
+			return
+		}
+		status := strings.TrimSpace(wfRes.Status)
+		if status == "" {
+			status = StatusOK
+		}
+		s.finishRun(sch.ID, run, status, truncateRunes(wfRes.Summary, MaxSummaryRunes), "", false)
 		return
 	}
 
@@ -260,6 +298,7 @@ func (s *Service) finishRun(scheduleID string, run RunRecord, status, summary, e
 	s.recordRun(run)
 
 	var notifyTitle, notifyBody, notifySession string
+	var notifyMobile bool
 	s.mu.Lock()
 	if sch, ok := s.schedules[scheduleID]; ok {
 		shouldNotify := false
@@ -269,6 +308,7 @@ func (s *Service) finishRun(scheduleID string, run RunRecord, status, summary, e
 		case NotifyAlertOrError:
 			shouldNotify = status == StatusAlert || status == StatusBlocked || status == StatusError
 		}
+		notifyMobile = sch.NotifyMobile && (shouldNotify || status == StatusOK) && status != StatusSkippedBusy
 		if shouldNotify {
 			notifySession = run.SessionID
 			switch status {
@@ -292,6 +332,11 @@ func (s *Service) finishRun(scheduleID string, run RunRecord, status, summary, e
 	if notifyTitle != "" && s.host != nil {
 		s.host.Notify(notifyTitle, notifyBody, notifySession)
 	}
+	if notifyMobile && s.host != nil {
+		if mobileNotifier, ok := s.host.(MobileSummaryNotifier); ok {
+			mobileNotifier.NotifyMobileSummary(run.SessionID, scheduleID, status)
+		}
+	}
 
 	var seq uint64
 	var doc storeDoc
@@ -312,6 +357,10 @@ func (s *Service) finishRun(scheduleID string, run RunRecord, status, summary, e
 		switch status {
 		case StatusOK:
 			sch.ConsecutiveFails = 0
+			if sch.Trigger.Kind == TriggerKindDataStale {
+				sch.Trigger.LastDataSyncAt = nowMs
+				sch.NextRunAt = time.UnixMilli(nowMs).Add(time.Duration(sch.Trigger.StaleAfterHours) * time.Hour).UnixMilli()
+			}
 		case StatusAlert, StatusBlocked:
 			sch.ConsecutiveFails = 0
 			sch.AlertUnseen = true

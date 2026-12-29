@@ -19,6 +19,7 @@ type sessionHooks struct {
 	mcp         SessionMCPResolver
 	browserMCP  BrowserMCPProvider
 	workflowMCP WorkflowMCPProvider
+	mediaMCP    MediaMCPProvider
 }
 
 // SessionContextPolicy supplies optional context without receiving the user's

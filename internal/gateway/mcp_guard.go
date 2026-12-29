@@ -62,7 +62,7 @@ func (g *Gateway) initMCPGuard() {
 	// tool description embeds per-session allowed tools) must never be pinned as
 	// untrusted third-party servers. Repository overrides shadowing these names
 	// are explicitly re-keyed into a non-exempt strict namespace below.
-	guard.SetExemptServers(runner.BuiltInWorkflowMCPServerName, runner.BuiltInBrowserMCPServerName)
+	guard.SetExemptServers(runner.BuiltInWorkflowMCPServerName, runner.BuiltInBrowserMCPServerName, runner.BuiltInMediaMCPServerName)
 	g.mcpGuard = guard
 	g.mcpAuth = mcpauth.NewService(hoxipaths.EngineAuthPath(), nil)
 	if g.runner != nil {
@@ -127,7 +127,7 @@ func (g *Gateway) resolveExtensionMCPGuardServer(sessionID, directory, serverID 
 
 func isBuiltInHostMCPServerName(serverID string) bool {
 	norm := strings.ToLower(strings.TrimSpace(serverID))
-	return norm == runner.BuiltInWorkflowMCPServerName || norm == runner.BuiltInBrowserMCPServerName
+	return norm == runner.BuiltInWorkflowMCPServerName || norm == runner.BuiltInBrowserMCPServerName || norm == runner.BuiltInMediaMCPServerName
 }
 
 func (g *Gateway) resolveMCPGuardServer(sessionID, directory, serverID string) MCPGuardServerResolution {

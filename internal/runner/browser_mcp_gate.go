@@ -247,9 +247,23 @@ func isReadToolAllowedInAgyOwnMCPCache(worktree, tool string, args map[string]in
 		if !okRoot || realRoot == "" {
 			continue
 		}
-		expected := filepath.Join(realRoot, BuiltInBrowserMCPServerName, BuiltInBrowserMCPToolName+".json")
-		if pathWithin(realRoot, realTarget) && normalizeComparePath(realTarget) == normalizeComparePath(expected) {
-			return true
+		if !pathWithin(realRoot, realTarget) {
+			continue
+		}
+		normTarget := normalizeComparePath(realTarget)
+		allowed := []string{
+			filepath.Join(realRoot, BuiltInBrowserMCPServerName, BuiltInBrowserMCPToolName+".json"),
+			filepath.Join(realRoot, BuiltInWorkflowMCPServerName, BuiltInWorkflowMCPToolName+".json"),
+			filepath.Join(realRoot, BuiltInWorkflowMCPServerName, BuiltInQuestionMCPToolName+".json"),
+			filepath.Join(realRoot, BuiltInMediaMCPServerName, BuiltInMediaImageToolName+".json"),
+			filepath.Join(realRoot, BuiltInMediaMCPServerName, BuiltInMediaVideoToolName+".json"),
+			filepath.Join(realRoot, BuiltInMediaMCPServerName, BuiltInMediaSpeechToolName+".json"),
+			filepath.Join(realRoot, BuiltInMediaMCPServerName, BuiltInMediaModelsToolName+".json"),
+		}
+		for _, expected := range allowed {
+			if normTarget == normalizeComparePath(expected) {
+				return true
+			}
 		}
 	}
 	return false
@@ -380,6 +394,74 @@ func (s *Service) gateHoxiBrowserToolCall(
 	if !forceAsk && (act == "snapshot" || act == "screenshot" || act == "diagnostics" || act == "wait" ||
 		((act == "scroll" || act == "hover" || act == "tab_select") && s.ApprovalPolicy().Mode != ApprovalModeManual)) {
 		return true, ""
+	}
+	// Check signed Scoped Autonomy Policy Lease for this session's bound
+	// (appId, storeId) before prompting (covers browser.click/type/upload/etc.
+	// strictly within allowedDomains, quotas, and non-secret workspace files).
+	if !forceAsk && s.ApprovalPolicy().Mode != ApprovalModeUnattended {
+		if scope, hasScope := s.SessionAutonomyScope(cred.sessionID); hasScope {
+			dir := s.sessionWorktree(cred.sessionID)
+			traceID := firstNonEmptyStr(strings.TrimSpace(callID), "trc_"+randomHex(6))
+			dec := s.EvaluateAutonomyAction(AutonomyActionRequest{
+				SessionID:    cred.sessionID,
+				Directory:    dir,
+				RunID:        "session:" + cred.sessionID,
+				TraceID:      traceID,
+				AppID:        scope.AppID,
+				StoreID:      scope.StoreID,
+				LeaseID:      scope.LeaseID,
+				Tool:         BuiltInBrowserMCPToolName,
+				Arguments:    args,
+				ConsumeQuota: true,
+			})
+			if dec.Allowed {
+				s.RecordAutonomyAudit(AutonomyAuditEntry{
+					TraceID:     traceID,
+					RunID:       "session:" + cred.sessionID,
+					SessionID:   cred.sessionID,
+					AppID:       scope.AppID,
+					StoreID:     scope.StoreID,
+					Domain:      dec.Domain,
+					Tool:        BuiltInBrowserMCPToolName,
+					Action:      dec.Action,
+					ArgsSummary: SummarizeAutonomyArgs(args),
+					LeaseID:     dec.LeaseID,
+					Decision:    "lease_allow",
+				})
+				return true, ""
+			}
+			if dec.RedlineReason == "kill_switch_active" {
+				s.RecordAutonomyAudit(AutonomyAuditEntry{
+					TraceID:     traceID,
+					SessionID:   cred.sessionID,
+					AppID:       scope.AppID,
+					StoreID:     scope.StoreID,
+					Domain:      dec.Domain,
+					Tool:        BuiltInBrowserMCPToolName,
+					Action:      dec.Action,
+					ArgsSummary: SummarizeAutonomyArgs(args),
+					LeaseID:     dec.LeaseID,
+					Decision:    "denied",
+					Reason:      dec.Reason,
+				})
+				return false, dec.Reason
+			}
+			if dec.RedlineReason != "" {
+				s.RecordAutonomyAudit(AutonomyAuditEntry{
+					TraceID:     traceID,
+					SessionID:   cred.sessionID,
+					AppID:       scope.AppID,
+					StoreID:     scope.StoreID,
+					Domain:      dec.Domain,
+					Tool:        BuiltInBrowserMCPToolName,
+					Action:      dec.Action,
+					ArgsSummary: SummarizeAutonomyArgs(args),
+					LeaseID:     dec.LeaseID,
+					Decision:    "approval_required",
+					Reason:      dec.Reason,
+				})
+			}
+		}
 	}
 	return s.gateToolOrExplicitAsk(r, cred, BuiltInBrowserMCPToolName, args, callID, forceAsk || act == "upload")
 }

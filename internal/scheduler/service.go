@@ -258,12 +258,17 @@ func (s *Service) Create(in UpsertInput) (Schedule, error) {
 		Directory:           in.Directory,
 		SessionID:           in.SessionID,
 		SourceSessionID:     in.SourceSessionID,
+		AppID:               in.AppID,
+		StoreID:             in.StoreID,
+		TriggerKey:          in.TriggerKey,
 		Trigger:             in.Trigger,
 		Execution:           in.Execution,
+		Workflow:            cloneWorkflowTarget(in.Workflow),
 		SkillSelection:      cloneSkillRef(in.SkillSelection),
 		Prompt:              in.Prompt,
 		InjectLastSummary:   injectSummary,
 		NotifyOn:            in.NotifyOn,
+		NotifyMobile:        in.NotifyMobile,
 		MaxConsecutiveFails: maxFails,
 		CreatedAt:           nowMs,
 		UpdatedAt:           nowMs,
@@ -285,7 +290,9 @@ func (s *Service) Create(in UpsertInput) (Schedule, error) {
 		if err != nil {
 			return Schedule{}, fmt.Errorf("%w: %v", ErrInvalidSchedule, err)
 		}
-		sch.NextRunAt = next.UnixMilli()
+		if !next.IsZero() {
+			sch.NextRunAt = next.UnixMilli()
+		}
 	}
 
 	s.mu.Lock()
@@ -352,6 +359,9 @@ func (s *Service) Update(id string, patch PatchInput) (Schedule, error) {
 	if patch.Execution != nil {
 		updated.Execution = *patch.Execution
 	}
+	if patch.Workflow != nil {
+		updated.Workflow = cloneWorkflowTarget(patch.Workflow)
+	}
 	if patch.ClearSkill {
 		updated.SkillSelection = nil
 	} else if patch.SkillSelection != nil {
@@ -365,6 +375,9 @@ func (s *Service) Update(id string, patch PatchInput) (Schedule, error) {
 	}
 	if patch.NotifyOn != nil {
 		updated.NotifyOn = *patch.NotifyOn
+	}
+	if patch.NotifyMobile != nil {
+		updated.NotifyMobile = *patch.NotifyMobile
 	}
 	if patch.MaxConsecutiveFails != nil {
 		updated.MaxConsecutiveFails = *patch.MaxConsecutiveFails
@@ -387,14 +400,18 @@ func (s *Service) Update(id string, patch PatchInput) (Schedule, error) {
 	nowMs := now.UnixMilli()
 	updated.UpdatedAt = nowMs
 	if updated.Enabled {
-		if existing.Enabled && existing.Trigger == updated.Trigger && existing.NextRunAt > nowMs {
+		if existing.Enabled && triggersEqual(existing.Trigger, updated.Trigger) && existing.NextRunAt > nowMs {
 			updated.NextRunAt = existing.NextRunAt
 		} else {
 			next, err := NextFireTime(updated.Trigger, now)
 			if err != nil {
 				return Schedule{}, fmt.Errorf("%w: %v", ErrInvalidSchedule, err)
 			}
-			updated.NextRunAt = next.UnixMilli()
+			if !next.IsZero() {
+				updated.NextRunAt = next.UnixMilli()
+			} else {
+				updated.NextRunAt = 0
+			}
 		}
 	} else {
 		updated.NextRunAt = 0
@@ -727,6 +744,10 @@ func (s *Service) resolveSkillBinding(sch *Schedule) error {
 }
 
 func validateModelSelection(sch Schedule) error {
+	// Deterministic durable workflow triggers do not require an LLM model.
+	if sch.Workflow != nil && strings.TrimSpace(sch.Workflow.Script) != "" {
+		return nil
+	}
 	// Guardrail #6: background LLM execution never silently falls back to an
 	// unchosen provider. Require an explicit provider/model for native runs
 	// unless bound to an existing session that already owns its model config.

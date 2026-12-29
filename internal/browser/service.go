@@ -139,6 +139,7 @@ type Service struct {
 	reaperDone                chan struct{}
 	headlessPool              *headlessPool
 	controlChanged            chan struct{}
+	handoffs                  *handoffManager
 	// How long a held UI mouse button survives without pointer input.
 	pointerHold    time.Duration
 	saveFileDialog func(name, title string) (string, error)

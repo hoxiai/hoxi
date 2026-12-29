@@ -13,6 +13,7 @@ import (
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 	"github.com/hoxiai/hoxi/internal/runner"
 	"github.com/hoxiai/hoxi/internal/scheduler"
+	"github.com/hoxiai/hoxi/internal/workflow"
 )
 
 type gatewaySchedulerHost struct {
@@ -256,6 +257,91 @@ func (h *gatewaySchedulerHost) BroadcastUpdated(scheduleID string) {
 		return
 	}
 	h.g.runner.BroadcastScheduleUpdated(scheduleID)
+}
+
+// RunDurableWorkflow executes a Work App declarative/conditional trigger on top
+// of Hoxi's Durable Workflow engine with (appId, storeId) Store Lock protection.
+func (h *gatewaySchedulerHost) RunDurableWorkflow(ctx context.Context, req scheduler.DurableWorkflowInput) (scheduler.DurableWorkflowResult, error) {
+	if h.g == nil {
+		return scheduler.DurableWorkflowResult{}, errors.New("gateway unavailable")
+	}
+	sessionID := strings.TrimSpace(req.SessionID)
+	if sessionID == "" && h.g.runner != nil {
+		info, _, err := h.g.runner.CreateSession(runner.CreateSessionRequest{
+			Title:      "[Workflow Trigger] " + firstNonEmptyGateway(req.AppID+"/"+req.StoreID, req.ScheduleID),
+			Directory:  req.Directory,
+			ScheduleID: req.ScheduleID,
+			Runtime:    string(runner.RuntimeNative),
+			Mode:       "build",
+		}, req.Directory)
+		if err != nil {
+			return scheduler.DurableWorkflowResult{}, err
+		}
+		sessionID = info.ID
+	}
+	run, err := h.g.StartDurableWorkflow(ctx, workflow.CreateRunInput{
+		SessionID:      sessionID,
+		Directory:      req.Directory,
+		ScheduleID:     req.ScheduleID,
+		AppID:          req.AppID,
+		StoreID:        req.StoreID,
+		LeaseID:        req.LeaseID,
+		Script:         req.Script,
+		Args:           req.Args,
+		TimeoutSeconds: req.TimeoutSeconds,
+		ResumePolicy:   workflow.ResumePolicy(strings.TrimSpace(req.ResumePolicy)),
+	}, true)
+	if err != nil {
+		if errors.Is(err, workflow.ErrStoreLockBusy) {
+			return scheduler.DurableWorkflowResult{
+				RunID:   run.ID,
+				Status:  scheduler.StatusSkippedBusy,
+				Summary: "Skipped because store profile lock is held by another task",
+			}, nil
+		}
+		return scheduler.DurableWorkflowResult{RunID: run.ID, Status: scheduler.StatusError}, err
+	}
+	switch run.Status {
+	case workflow.StatusCompleted:
+		summary := "Durable workflow completed"
+		if run.Result != nil {
+			if raw, mErr := json.Marshal(run.Result); mErr == nil {
+				summary = string(raw)
+			}
+		}
+		return scheduler.DurableWorkflowResult{RunID: run.ID, Status: scheduler.StatusOK, Summary: summary}, nil
+	case workflow.StatusSuspendedApproval, workflow.StatusSuspendedHandoff:
+		reason := "awaiting user action"
+		if run.Suspension != nil && strings.TrimSpace(run.Suspension.Reason) != "" {
+			reason = run.Suspension.Reason
+		}
+		return scheduler.DurableWorkflowResult{
+			RunID:   run.ID,
+			Status:  scheduler.StatusBlocked,
+			Summary: fmt.Sprintf("Workflow %s suspended (%s): %s", run.ID, run.Status, reason),
+		}, nil
+	default:
+		return scheduler.DurableWorkflowResult{
+			RunID:   run.ID,
+			Status:  scheduler.StatusError,
+			Summary: run.Error,
+		}, errors.New(firstNonEmptyGateway(run.Error, "durable workflow failed"))
+	}
+}
+
+// NotifyMobileSummary pushes a sanitized count/status-only summary via remote
+// tunnel APNs without leaking commands, paths, code, or session content.
+func (h *gatewaySchedulerHost) NotifyMobileSummary(sessionID, scheduleID, status string) {
+	if h.g == nil || h.g.tunnel == nil {
+		return
+	}
+	_ = h.g.tunnel.Notify(map[string]any{
+		"kind":      "summary",
+		"category":  "schedule",
+		"status":    strings.TrimSpace(status),
+		"sessionID": strings.TrimSpace(sessionID),
+		"count":     1,
+	})
 }
 
 // invokeNativeScheduleTool handles in-conversation hoxi_schedule tool calls.

@@ -61,6 +61,7 @@ type Service struct {
 	// /v1/responses so subsequent OpenAI/Codex calls go straight to /v1/chat/completions.
 	noOpenAIResponses      sync.Map
 	onProviderDisconnected func(string)
+	mediaCapsCache         mediaCapsCacheState
 }
 
 func NewService(openCodePort int, password, rootDir string, proxy http.Handler) *Service {

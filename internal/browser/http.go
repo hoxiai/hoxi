@@ -676,5 +676,15 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			result[k] = v
 		}
 	}
+	if agent && path == "action" && action.Action != "close" && action.Action != "control" && action.Action != "mode" {
+		if sig, needed := DetectHandoffSignal(state.URL, state.Title, extractSnapshotTextForHandoff(extra)); needed {
+			sc.activity.mu.Lock()
+			sc.activity.view.Waiting = true
+			sc.commitManualLocked(true)
+			sc.activity.mu.Unlock()
+			result["manual"] = true
+			result["handoffRequired"] = sig
+		}
+	}
 	writeJSON(w, 200, result)
 }

@@ -537,6 +537,31 @@ func workflowMCPToolDefinition(allowed, approvalGated []runner.WorkflowToolMetad
 					"maximum":     300,
 					"description": "Execution timeout in seconds (default 120, max 300; keep synchronous batches <= 180s with disk checkpoints)",
 				},
+				"durable": map[string]any{
+					"type":        "boolean",
+					"description": "Persist state machine, step cache, and checkpoints so this workflow survives restarts and can suspend/resume on approval or browser handoff",
+				},
+				"suspendOnApproval": map[string]any{
+					"type":        "boolean",
+					"description": "When true, suspend and return status='suspended_approval' with approvalId instead of failing when a step needs explicit Hoxi approval",
+				},
+				"runId": map[string]any{
+					"type":        "string",
+					"description": "Resume an existing durable workflow runId from its persisted checkpoint",
+				},
+				"appId": map[string]any{
+					"type":        "string",
+					"description": "Optional Work App ID for scoped autonomy lease and store lock coordination",
+				},
+				"storeId": map[string]any{
+					"type":        "string",
+					"description": "Optional Store ID for scoped autonomy lease and (appId, storeId) mutual exclusion lock",
+				},
+				"resumePolicy": map[string]any{
+					"type":        "string",
+					"enum":        []string{"auto", "confirm"},
+					"description": "Restart recovery behavior for durable workflows: 'auto' (default) or 'confirm'",
+				},
 			},
 		},
 	}

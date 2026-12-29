@@ -427,7 +427,9 @@ func (g *Service) persistHoxiConfigFiles(doc map[string]interface{}) error {
 	normalizeDocModelVariants(doc)
 	ensureCompactionDefaults(doc)
 	normalizeApprovalPermissions(doc, approvalPolicyExists())
-	return persistHoxiModelsFiles(userHoxiModelsPath(), g.workspaceHoxiModelsPath(), doc)
+	err := persistHoxiModelsFiles(userHoxiModelsPath(), g.workspaceHoxiModelsPath(), doc)
+	g.InvalidateMediaCapabilitiesCache()
+	return err
 }
 
 func (g *Service) isBusy() bool {

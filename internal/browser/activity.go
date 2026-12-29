@@ -280,8 +280,13 @@ func (sc *scope) handOff(session, directory string, manual bool) bool {
 }
 
 func (sc *scope) commitManualLocked(manual bool) {
+	prevManual := sc.manual
 	sc.manual = manual
 	a := &sc.activity
+	prevSession := a.owner.session
+	if prevSession == "" {
+		prevSession = a.view.SessionID
+	}
 	if !manual {
 		a.owner = scopeKey{}
 	}
@@ -289,6 +294,9 @@ func (sc *scope) commitManualLocked(manual bool) {
 		a.view.Manual, a.view.Pending = manual, false
 		a.view.Handle, a.view.Updated = requestID(), time.Now()
 		sc.notifyControl()
+	}
+	if prevManual && !manual && sc.service != nil && prevSession != "" {
+		go sc.service.notifyManualReturned(prevSession)
 	}
 }
 

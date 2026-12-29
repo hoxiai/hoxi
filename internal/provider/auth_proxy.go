@@ -122,6 +122,7 @@ func (g *Service) persistEngineProviderAuthMap(providerID string, cred map[strin
 		}
 	}
 	g.configPersistMu.Unlock()
+	g.InvalidateMediaCapabilitiesCache()
 	if persistErr != nil {
 		return persistErr
 	}
@@ -154,6 +155,7 @@ func (g *Service) removeEngineProviderAuth(providerID string) error {
 		clearUncertainOAuthRotation(providerID)
 	}
 	g.configPersistMu.Unlock()
+	g.InvalidateMediaCapabilitiesCache()
 	var engineErr error
 	if g.openCode != nil && g.openCode.Available() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

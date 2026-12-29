@@ -21,6 +21,23 @@ func (s *Service) localMediaProviderURL(providerID string) string {
 	if s.disabledProvidersSet()[pid] {
 		return ""
 	}
+	// Fast path: skip Codex ChatGPT OAuth backend without network refresh or `codex --version`.
+	if isOpenAICodexProviderID(pid) && s.hasActiveCodexOAuthEntry(pid) {
+		merged := s.loadOpenCodeImportedProviderMap()
+		for k, v := range s.loadHoxiProvidersMap() {
+			merged[k] = v
+		}
+		var cfgURL, explicitKey string
+		if pObj, ok := merged[pid].(map[string]interface{}); ok {
+			if opts, ok := pObj["options"].(map[string]interface{}); ok {
+				cfgURL, _ = opts["baseURL"].(string)
+				explicitKey, _ = opts["apiKey"].(string)
+			}
+		}
+		if strings.TrimSpace(explicitKey) == "" && (strings.TrimSpace(cfgURL) == "" || isDefaultOpenAIBaseURL(cfgURL) || isCodexChatGPTBackendURL(cfgURL)) {
+			return ""
+		}
+	}
 	baseURL, apiKey, _, headers := s.resolveEffectiveProviderConnection(pid, "", "")
 	if !isHTTPEndpoint(baseURL) || isCodexChatGPTBackendURL(baseURL) {
 		return ""

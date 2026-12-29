@@ -133,7 +133,7 @@ func runSpeechCommand(
 			return 1
 		}
 		if len(caps.SpeechModels) == 0 {
-			fmt.Fprintln(stdout, "No speech synthesis models configured.")
+			fmt.Fprintln(stdout, `{"ok":false,"configured":false,"missingCapability":"speech","error":"No speech synthesis models configured. Configure a TTS model (gpt-4o-mini-tts, tts-1, Gemini TTS, CosyVoice, ElevenLabs) in Settings -> Providers."}`)
 			return 0
 		}
 		for _, m := range caps.SpeechModels {
@@ -176,11 +176,12 @@ func runSpeechCommand(
 		"outputPath": outPath,
 	}
 	var res struct {
-		OK         bool   `json:"ok"`
-		Error      string `json:"error"`
-		ProviderID string `json:"providerID"`
-		ModelID    string `json:"modelID"`
-		Audios     []struct {
+		OK                bool   `json:"ok"`
+		Error             string `json:"error"`
+		MissingCapability string `json:"missingCapability"`
+		ProviderID        string `json:"providerID"`
+		ModelID           string `json:"modelID"`
+		Audios            []struct {
 			Filename string `json:"filename"`
 			Mime     string `json:"mime"`
 			URL      string `json:"url"`
@@ -192,6 +193,11 @@ func runSpeechCommand(
 		return 1
 	}
 	if !res.OK {
+		if strings.TrimSpace(res.MissingCapability) != "" {
+			fmt.Fprintf(stderr, "{\"ok\":false,\"configured\":false,\"missingCapability\":%q,\"error\":%q}\n",
+				strings.TrimSpace(res.MissingCapability), firstNonEmpty(res.Error, "speech model not configured"))
+			return 1
+		}
 		fmt.Fprintf(stderr, "Error synthesizing speech: %s\n", firstNonEmpty(res.Error, "unknown error"))
 		return 1
 	}

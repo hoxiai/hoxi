@@ -133,7 +133,7 @@ func runVideoCommand(
 			return 1
 		}
 		if len(caps.VideoModels) == 0 {
-			fmt.Fprintln(stdout, "No video generation models configured.")
+			fmt.Fprintln(stdout, `{"ok":false,"configured":false,"missingCapability":"video","error":"No video generation models configured. Configure a video model (Veo, Wan, Seedance, Kling, CogVideo) in Settings -> Providers."}`)
 			return 0
 		}
 		for _, m := range caps.VideoModels {
@@ -177,12 +177,13 @@ func runVideoCommand(
 		"outputPath":      outPath,
 	}
 	var res struct {
-		OK         bool   `json:"ok"`
-		Error      string `json:"error"`
-		ProviderID string `json:"providerID"`
-		ModelID    string `json:"modelID"`
-		Text       string `json:"text"`
-		Videos     []struct {
+		OK                bool   `json:"ok"`
+		Error             string `json:"error"`
+		MissingCapability string `json:"missingCapability"`
+		ProviderID        string `json:"providerID"`
+		ModelID           string `json:"modelID"`
+		Text              string `json:"text"`
+		Videos            []struct {
 			Filename string `json:"filename"`
 			Mime     string `json:"mime"`
 			URL      string `json:"url"`
@@ -194,6 +195,11 @@ func runVideoCommand(
 		return 1
 	}
 	if !res.OK {
+		if strings.TrimSpace(res.MissingCapability) != "" {
+			fmt.Fprintf(stderr, "{\"ok\":false,\"configured\":false,\"missingCapability\":%q,\"error\":%q}\n",
+				strings.TrimSpace(res.MissingCapability), firstNonEmpty(res.Error, "video model not configured"))
+			return 1
+		}
 		fmt.Fprintf(stderr, "Error generating video: %s\n", firstNonEmpty(res.Error, "unknown error"))
 		return 1
 	}

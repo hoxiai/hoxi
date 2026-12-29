@@ -29,15 +29,23 @@ const (
 var workflowSessionSegRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
 const workflowPythonHarness = `
-import json, os, signal, sys, time, traceback, urllib.request, urllib.error
+import json, os, signal, sys, threading, time, traceback, urllib.request, urllib.error
 
 _WF_ARGS = json.loads(os.environ.pop("HOXI_WF_ARGS", "{}") or "{}")
 _WF_WORKSPACES = json.loads(os.environ.pop("HOXI_WF_WORKSPACES", "[]") or "[]")
 _WF_RESULT_PATH = os.environ.pop("HOXI_WF_RESULT_PATH", "")
+_WF_CHECKPOINT = json.loads(os.environ.pop("HOXI_WF_CHECKPOINT", "{}") or "{}")
+_WF_CHECKPOINT_URL = os.environ.pop("HOXI_WF_CHECKPOINT_URL", "")
+_WF_RUN_ID = os.environ.pop("HOXI_WF_RUN_ID", "")
 _WF_SCRIPT = sys.stdin.read()
 
 class _WorkflowTimeoutInterrupt(BaseException):
     pass
+
+class _WorkflowSuspended(BaseException):
+    def __init__(self, doc):
+        super().__init__(doc.get("reason") or doc.get("error") or "workflow suspended")
+        self.doc = doc
 
 def _handle_sigterm(_signum, _frame):
     raise _WorkflowTimeoutInterrupt("workflow execution timed out")
@@ -56,6 +64,8 @@ class ToolError(Exception):
         self.status = str(status or "")
 
 _WF_LOGS = []
+_WF_STEP_LOCK = threading.Lock()
+_WF_STEP_SEQ = 0
 
 def log(*values):
     line = " ".join(str(v) for v in values)
@@ -63,8 +73,31 @@ def log(*values):
     sys.stderr.write(line + "\n")
     sys.stderr.flush()
 
-def _make_call_tool(_wf_url, _wf_token):
+def _make_runtime_helpers(_wf_url, _wf_token, _wf_cp_url):
+    def checkpoint_get(key, default=None):
+        return _WF_CHECKPOINT.get(str(key), default)
+
+    def checkpoint_set(key, value):
+        k = str(key)
+        _WF_CHECKPOINT[k] = value
+        if _wf_cp_url:
+            payload = json.dumps({"key": k, "value": value}, default=str).encode("utf-8")
+            req = urllib.request.Request(
+                _wf_cp_url,
+                data=payload,
+                method="POST",
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer " + _wf_token,
+                },
+            )
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(req) as resp:
+                resp.read()
+        return value
+
     def call_tool(_tool_name, /, *pos_args, **kwargs):
+        global _WF_STEP_SEQ
         if pos_args:
             if len(pos_args) == 1 and isinstance(pos_args[0], dict) and not kwargs:
                 call_args = dict(pos_args[0])
@@ -72,7 +105,10 @@ def _make_call_tool(_wf_url, _wf_token):
                 raise TypeError("call_tool expects call_tool(_tool_name, /, **kwargs) or call_tool(_tool_name, /, dict_args)")
         else:
             call_args = dict(kwargs)
-        payload = json.dumps({"tool": str(_tool_name), "arguments": call_args}).encode("utf-8")
+        with _WF_STEP_LOCK:
+            _WF_STEP_SEQ += 1
+            step_seq = _WF_STEP_SEQ
+        payload = json.dumps({"tool": str(_tool_name), "arguments": call_args, "stepSeq": step_seq}).encode("utf-8")
         req = urllib.request.Request(
             _wf_url,
             data=payload,
@@ -90,19 +126,23 @@ def _make_call_tool(_wf_url, _wf_token):
             body = e.read().decode("utf-8", errors="replace")
             try:
                 err_doc = json.loads(body)
+                if err_doc.get("suspended"):
+                    raise _WorkflowSuspended(err_doc)
                 raise ToolError(
                     _tool_name,
                     err_doc.get("error", body),
                     denied=err_doc.get("denied", False),
                     status=err_doc.get("status", ""),
                 )
-            except ToolError:
+            except (_WorkflowSuspended, ToolError):
                 raise
             except Exception:
                 raise ToolError(_tool_name, f"HTTP {e.code}: {body}", denied=(e.code == 403))
         except Exception as e:
             raise ToolError(_tool_name, str(e), denied=False)
         doc = json.loads(body)
+        if doc.get("suspended"):
+            raise _WorkflowSuspended(doc)
         if not doc.get("ok"):
             raise ToolError(
                 _tool_name,
@@ -111,13 +151,21 @@ def _make_call_tool(_wf_url, _wf_token):
                 status=doc.get("status", ""),
             )
         return doc.get("result")
-    return call_tool
+    return call_tool, checkpoint_get, checkpoint_set
 
-_call_tool = _make_call_tool(os.environ.pop("HOXI_WF_URL"), os.environ.pop("HOXI_WF_TOKEN"))
+_call_tool, _checkpoint_get, _checkpoint_set = _make_runtime_helpers(
+    os.environ.pop("HOXI_WF_URL"),
+    os.environ.pop("HOXI_WF_TOKEN"),
+    _WF_CHECKPOINT_URL,
+)
 
 _ns = {
     "__name__": "__main__",
     "call_tool": _call_tool,
+    "checkpoint_get": _checkpoint_get,
+    "checkpoint_set": _checkpoint_set,
+    "checkpoint": _WF_CHECKPOINT,
+    "RUN_ID": _WF_RUN_ID,
     "ToolError": ToolError,
     "log": log,
     "args": _WF_ARGS,
@@ -143,6 +191,14 @@ try:
     exec(compile(_WF_SCRIPT, "<hoxi_workflow>", "exec"), _ns, _ns)
     if "result" in _ns:
         _out["result"] = _ns["result"]
+except _WorkflowSuspended as susp:
+    _out["ok"] = True
+    _out["suspended"] = True
+    _out["status"] = susp.doc.get("status") or ("suspended_" + str(susp.doc.get("kind") or "approval"))
+    _out["suspension"] = susp.doc
+    _out["checkpoint"] = _WF_CHECKPOINT
+    if _WF_RUN_ID:
+        _out["runId"] = _WF_RUN_ID
 except _WorkflowTimeoutInterrupt as ti:
     if "result" in _ns:
         _out["result"] = _ns["result"]

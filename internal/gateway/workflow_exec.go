@@ -23,6 +23,7 @@ import (
 	"github.com/hoxiai/hoxi/internal/runner/shellpolicy"
 	"github.com/hoxiai/hoxi/internal/sandbox"
 	"github.com/hoxiai/hoxi/internal/subproc"
+	"github.com/hoxiai/hoxi/internal/workflow"
 )
 
 const (
@@ -48,78 +49,6 @@ type workflowCallAudit struct {
 	DurationMs int64  `json:"durationMs"`
 }
 
-func (g *Gateway) listToolsFromWorkflowEndpoint(ctx context.Context, ep workflowMCPEndpoint) ([]runner.WorkflowToolMetadata, error) {
-	listBody, _ := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      1,
-		"method":  "tools/list",
-		"params":  map[string]any{},
-	})
-	status, hdr, raw, err := g.sendWorkflowEndpointRPC(ctx, ep, listBody, "")
-	if err != nil {
-		return nil, err
-	}
-	if status == http.StatusNotFound || status == http.StatusBadRequest {
-		initBody, _ := json.Marshal(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      1,
-			"method":  "initialize",
-			"params": map[string]any{
-				"protocolVersion": hostMCPVersion,
-				"capabilities":    map[string]any{},
-				"clientInfo":      map[string]any{"name": "hoxi-workflow", "version": "1.0.0"},
-			},
-		})
-		initStatus, initHdr, _, initErr := g.sendWorkflowEndpointRPC(ctx, ep, initBody, "")
-		if initErr != nil || initStatus < 200 || initStatus >= 300 {
-			return nil, fmt.Errorf("initialize failed (%d)", initStatus)
-		}
-		sid := strings.TrimSpace(initHdr.Get("Mcp-Session-Id"))
-		status, hdr, raw, err = g.sendWorkflowEndpointRPC(ctx, ep, listBody, sid)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if status < 200 || status >= 300 {
-		return nil, fmt.Errorf("tools/list returned HTTP %d", status)
-	}
-	payload := extractMCPJSONBody(hdr.Get("Content-Type"), raw)
-	var rpc struct {
-		Result struct {
-			Tools []struct {
-				Name        string `json:"name"`
-				Description string `json:"description"`
-				Annotations struct {
-					ReadOnlyHint    bool  `json:"readOnlyHint"`
-					DestructiveHint *bool `json:"destructiveHint"`
-					OpenWorldHint   bool  `json:"openWorldHint"`
-				} `json:"annotations"`
-			} `json:"tools"`
-		} `json:"result"`
-	}
-	if err := json.Unmarshal(payload, &rpc); err != nil {
-		return nil, err
-	}
-	out := make([]runner.WorkflowToolMetadata, 0, len(rpc.Result.Tools))
-	for _, t := range rpc.Result.Tools {
-		name := strings.TrimSpace(t.Name)
-		if name == "" {
-			continue
-		}
-		out = append(out, runner.WorkflowToolMetadata{
-			Server:             ep.ServerName,
-			Name:               name,
-			Description:        strings.TrimSpace(t.Description),
-			ReadOnlyHint:       t.Annotations.ReadOnlyHint,
-			DestructiveHint:    t.Annotations.DestructiveHint != nil && *t.Annotations.DestructiveHint,
-			DestructiveHintSet: t.Annotations.DestructiveHint != nil,
-			OpenWorldHint:      t.Annotations.OpenWorldHint,
-			IsLocalWorkServer:  ep.IsLocalWorkServer,
-		})
-	}
-	return out, nil
-}
-
 func (g *Gateway) executeWorkflowMCPTool(
 	r *http.Request,
 	grant *workflowMCPGrant,
@@ -131,15 +60,83 @@ func (g *Gateway) executeWorkflowMCPTool(
 		return workflowMCPTextResult(map[string]any{"ok": false, "error": "workflow MCP session is no longer active"}, true), nil
 	}
 	var params struct {
-		Script         string         `json:"script"`
-		Args           map[string]any `json:"args"`
-		TimeoutSeconds int            `json:"timeoutSeconds"`
+		Script            string                `json:"script"`
+		Args              map[string]any        `json:"args"`
+		TimeoutSeconds    int                   `json:"timeoutSeconds"`
+		RunID             string                `json:"runId"`
+		AppID             string                `json:"appId"`
+		StoreID           string                `json:"storeId"`
+		LeaseID           string                `json:"leaseId"`
+		Durable           bool                  `json:"durable"`
+		SuspendOnApproval bool                  `json:"suspendOnApproval"`
+		ResumePolicy      workflow.ResumePolicy `json:"resumePolicy"`
+		Checkpoint        map[string]any        `json:"checkpoint"`
 	}
-	if err := json.Unmarshal(rawArgs, &params); err != nil || strings.TrimSpace(params.Script) == "" {
+	if err := json.Unmarshal(rawArgs, &params); err != nil {
+		return workflowMCPTextResult(map[string]any{"ok": false, "error": "invalid workflow arguments"}, true), nil
+	}
+	if strings.TrimSpace(params.RunID) != "" {
+		run, err := g.ResumeDurableWorkflow(r.Context(), strings.TrimSpace(params.RunID), true)
+		if err != nil {
+			return workflowMCPTextResult(map[string]any{"ok": false, "error": err.Error()}, true), nil
+		}
+		payload, failed := durableRunToMCPPayload(run)
+		return workflowMCPTextResult(payload, failed), nil
+	}
+	if strings.TrimSpace(params.Script) == "" {
 		return workflowMCPTextResult(map[string]any{"ok": false, "error": "script is required"}, true), nil
 	}
 	if len(params.Script) > workflowMaxScriptBytes {
 		return workflowMCPTextResult(map[string]any{"ok": false, "error": "workflow script exceeds 64 KiB limit"}, true), nil
+	}
+	if params.Durable || params.SuspendOnApproval {
+		appID, storeID, leaseID := g.resolveWorkflowScope(grant, workflowRunOptions{
+			AppID: params.AppID, StoreID: params.StoreID, LeaseID: params.LeaseID,
+		})
+		run, err := g.StartDurableWorkflow(r.Context(), workflow.CreateRunInput{
+			SessionID:      grant.sessionID,
+			Directory:      grant.directory,
+			Runtime:        grant.runtime,
+			Mode:           grant.mode,
+			MessageID:      grant.messageID,
+			AppID:          appID,
+			StoreID:        storeID,
+			LeaseID:        leaseID,
+			Script:         params.Script,
+			Args:           params.Args,
+			TimeoutSeconds: params.TimeoutSeconds,
+			ResumePolicy:   params.ResumePolicy,
+			Checkpoint:     params.Checkpoint,
+		}, true)
+		if err != nil {
+			return workflowMCPTextResult(map[string]any{"ok": false, "error": err.Error()}, true), nil
+		}
+		payload, failed := durableRunToMCPPayload(run)
+		return workflowMCPTextResult(payload, failed), nil
+	}
+
+	payload, failed := g.executeWorkflowCore(r.Context(), grant, workflowRunOptions{
+		Script:         params.Script,
+		Args:           params.Args,
+		TimeoutSeconds: params.TimeoutSeconds,
+		AppID:          params.AppID,
+		StoreID:        params.StoreID,
+		LeaseID:        params.LeaseID,
+	}, progress)
+	return workflowMCPTextResult(payload, failed), nil
+}
+
+func (g *Gateway) executeWorkflowCore(
+	ctx context.Context,
+	grant *workflowMCPGrant,
+	opts workflowRunOptions,
+	progress *workflowProgressReporter,
+) (map[string]any, bool) {
+	if strings.TrimSpace(opts.Script) == "" {
+		return map[string]any{"ok": false, "error": "script is required"}, true
+	}
+	if len(opts.Script) > workflowMaxScriptBytes {
+		return map[string]any{"ok": false, "error": "workflow script exceeds 64 KiB limit"}, true
 	}
 
 	effMode := strings.TrimSpace(grant.mode)
@@ -155,38 +152,38 @@ func (g *Gateway) executeWorkflowMCPTool(
 		policyMode = g.runner.ApprovalPolicy().Mode
 	}
 	if readOnlyMode {
-		if !shellpolicy.IsReadOnlyWorkflowScript(params.Script) {
-			return workflowMCPTextResult(map[string]any{
+		if !shellpolicy.IsReadOnlyWorkflowScript(opts.Script) {
+			return map[string]any{
 				"ok":     false,
 				"denied": true,
 				"error":  "workflow script is not read-only and is denied in " + effMode + " mode",
-			}, true), nil
+			}, true
 		}
 		if !sandbox.CanApply() {
-			return workflowMCPTextResult(map[string]any{
+			return map[string]any{
 				"ok":     false,
 				"denied": true,
 				"error":  "read-only workflow execution requires OS sandboxing",
-			}, true), nil
+			}, true
 		}
 	} else if policyMode == runner.ApprovalModeUnattended {
-		if shellpolicy.IsRiskyWorkflowScript(params.Script) {
-			return workflowMCPTextResult(map[string]any{
+		if shellpolicy.IsRiskyWorkflowScript(opts.Script) {
+			return map[string]any{
 				"ok":     false,
 				"denied": true,
 				"error":  "workflow script exceeds deterministic call_tool policy and is denied in unattended mode",
-			}, true), nil
+			}, true
 		}
 		if !sandbox.CanApply() {
-			return workflowMCPTextResult(map[string]any{
+			return map[string]any{
 				"ok":     false,
 				"denied": true,
 				"error":  "unattended workflow execution requires OS sandboxing",
-			}, true), nil
+			}, true
 		}
 	}
 
-	timeoutSec := params.TimeoutSeconds
+	timeoutSec := opts.TimeoutSeconds
 	if timeoutSec <= 0 {
 		timeoutSec = workflowDefaultTimeoutSec
 	}
@@ -195,10 +192,10 @@ func (g *Gateway) executeWorkflowMCPTool(
 	}
 	pythonBin, err := exec.LookPath("python3")
 	if err != nil {
-		return workflowMCPTextResult(map[string]any{"ok": false, "error": "python3 is required for hoxi_run_workflow but was not found on PATH"}, true), nil
+		return map[string]any{"ok": false, "error": "python3 is required for hoxi_run_workflow but was not found on PATH"}, true
 	}
 
-	catalog := g.discoverWorkflowCatalog(r.Context(), grant)
+	catalog := g.discoverWorkflowCatalog(ctx, grant)
 	byName := make(map[string]workflowToolEntry, len(catalog))
 	for _, entry := range catalog {
 		byName[entry.Meta.Name] = entry
@@ -206,22 +203,26 @@ func (g *Gateway) executeWorkflowMCPTool(
 
 	runTokenBuf := make([]byte, 32)
 	if _, err := rand.Read(runTokenBuf); err != nil {
-		return workflowMCPTextResult(map[string]any{"ok": false, "error": "failed to allocate workflow run token"}, true), nil
+		return map[string]any{"ok": false, "error": "failed to allocate workflow run token"}, true
 	}
 	runToken := hex.EncodeToString(runTokenBuf)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return workflowMCPTextResult(map[string]any{"ok": false, "error": "failed to start workflow callback listener"}, true), nil
+		return map[string]any{"ok": false, "error": "failed to start workflow callback listener"}, true
 	}
 	defer ln.Close()
 
-	runCtx, cancelRun := context.WithCancel(r.Context())
+	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
 	runStartedAt := time.Now()
 	isExternalCLI := !strings.EqualFold(strings.TrimSpace(grant.runtime), string(runner.RuntimeNative))
 	execBudget := newWorkflowExecBudget(time.Duration(timeoutSec)*time.Second, cancelRun)
 	defer execBudget.Stop()
+	appID, storeID, leaseID := g.resolveWorkflowScope(grant, opts)
+	traceID := firstNonEmptyGateway(opts.TraceID, "trc_"+runToken[:12])
+	opts.TraceID = traceID
+	ephemeralRunID := firstNonEmptyGateway(opts.DurableRunID, "wf_"+runToken[:12])
 
 	var (
 		auditMu               sync.Mutex
@@ -257,6 +258,33 @@ func (g *Gateway) executeWorkflowMCPTool(
 	}
 
 	cbMux := http.NewServeMux()
+	cbMux.HandleFunc("/checkpoint", func(w http.ResponseWriter, cpReq *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		if cpReq.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if subtle.ConstantTimeCompare([]byte(cpReq.Header.Get("Authorization")), []byte("Bearer "+runToken)) != 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var body struct {
+			Key   string `json:"key"`
+			Value any    `json:"value"`
+		}
+		if err := json.NewDecoder(io.LimitReader(cpReq.Body, 1<<20)).Decode(&body); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if opts.DurableRunID != "" {
+			if _, err := g.DurableWorkflowStore().SetCheckpoint(opts.DurableRunID, body.Key, body.Value); err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	})
 	cbMux.HandleFunc("/call", func(w http.ResponseWriter, cbReq *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		if cbReq.Method != http.MethodPost {
@@ -271,6 +299,7 @@ func (g *Gateway) executeWorkflowMCPTool(
 		var callReq struct {
 			Tool      string         `json:"tool"`
 			Arguments map[string]any `json:"arguments"`
+			StepSeq   int            `json:"stepSeq"`
 		}
 		if err := json.NewDecoder(io.LimitReader(cbReq.Body, 4<<20)).Decode(&callReq); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -282,6 +311,10 @@ func (g *Gateway) executeWorkflowMCPTool(
 
 		auditMu.Lock()
 		callCount++
+		seq := callReq.StepSeq
+		if seq <= 0 {
+			seq = callCount
+		}
 		overLimit := callCount > workflowMaxCallsPerRun
 		auditMu.Unlock()
 		if overLimit {
@@ -289,6 +322,14 @@ func (g *Gateway) executeWorkflowMCPTool(
 			w.WriteHeader(http.StatusForbidden)
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "denied": true, "error": msg})
 			return
+		}
+		stepKey := durableStepKey(seq, toolName, callReq.Arguments)
+		if opts.DurableRunID != "" {
+			if cachedRes, hit := g.durableReplayStep(opts.DurableRunID, stepKey); hit {
+				w.WriteHeader(http.StatusOK)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": cachedRes, "replayed": true})
+				return
+			}
 		}
 
 		catalogMu.Lock()
@@ -314,10 +355,22 @@ func (g *Gateway) executeWorkflowMCPTool(
 			return
 		}
 
-		decision := g.runner.EvaluateWorkflowToolCall(grant.sessionID, grant.mode, entry.Meta, callReq.Arguments)
+		scopeCtx := runner.WorkflowScopeContext{
+			AppID:            appID,
+			StoreID:          storeID,
+			RunID:            ephemeralRunID,
+			TraceID:          traceID,
+			LeaseID:          leaseID,
+			Directory:        grant.directory,
+			ConsumeLease:     true,
+			SuspendOnRedline: opts.SuspendOnApproval || opts.Durable,
+		}
+		decision := g.runner.EvaluateWorkflowToolCallWithContext(grant.sessionID, grant.mode, entry.Meta, callReq.Arguments, scopeCtx)
+		stepApprovedViaResume := false
 		if !decision.Allowed {
-			runKey := strings.ToLower(strings.TrimSpace(entry.Meta.Server)) + "\x00" + strings.ToLower(toolName)
-			if !decision.RequiresApproval {
+			if opts.DurableRunID != "" && g.durableStepAlreadyApproved(opts.DurableRunID, stepKey) {
+				stepApprovedViaResume = true
+			} else if !decision.RequiresApproval {
 				auditMu.Lock()
 				audits = append(audits, workflowCallAudit{
 					Tool:       toolName,
@@ -328,97 +381,130 @@ func (g *Gateway) executeWorkflowMCPTool(
 					DurationMs: time.Since(start).Milliseconds(),
 				})
 				auditMu.Unlock()
+				g.recordWorkflowAutonomyAudit(grant, opts, decision, toolName, callReq.Arguments, nil, nil, "denied", decision.Reason)
 				w.WriteHeader(http.StatusForbidden)
 				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "denied": true, "error": decision.Reason})
 				return
-			}
-			// Serialize interactive approval prompts per (server, tool) within this run
-			// so concurrent call_tool invocations do not pop duplicate approval dialogs.
-			rkMu := getApprovalLock(runKey)
-			rkMu.Lock()
-			auditMu.Lock()
-			alreadyApprovedInRun := approvedInRun[runKey]
-			auditMu.Unlock()
-			if !alreadyApprovedInRun {
-				// Re-check policy in case a prior serialized caller acquired an "always" grant.
-				recheck := g.runner.EvaluateWorkflowToolCall(grant.sessionID, grant.mode, entry.Meta, callReq.Arguments)
-				if !recheck.Allowed {
-					var approvalWaitCap time.Duration
-					if isExternalCLI {
-						approvalWaitCap = workflowExternalCLIApprovalWaitCap
-						if workflowExternalCLIWallBudget > 0 {
-							rem := workflowExternalCLIWallBudget - time.Since(runStartedAt)
-							if rem <= 0 {
-								rem = 50 * time.Millisecond
+			} else if opts.DurableRunID != "" && opts.SuspendOnApproval {
+				out := g.suspendDurableForApproval(grant, opts, stepKey, entry, callReq.Arguments, decision)
+				w.WriteHeader(out.status)
+				_ = json.NewEncoder(w).Encode(out.payload)
+				return
+			} else {
+				runKey := strings.ToLower(strings.TrimSpace(entry.Meta.Server)) + "\x00" + strings.ToLower(toolName)
+				// Serialize interactive approval prompts per (server, tool) within this run
+				// so concurrent call_tool invocations do not pop duplicate approval dialogs.
+				rkMu := getApprovalLock(runKey)
+				rkMu.Lock()
+				auditMu.Lock()
+				alreadyApprovedInRun := approvedInRun[runKey]
+				auditMu.Unlock()
+				if !alreadyApprovedInRun {
+					// Re-check policy in case a prior serialized caller acquired an "always" grant.
+					recheck := g.runner.EvaluateWorkflowToolCallWithContext(grant.sessionID, grant.mode, entry.Meta, callReq.Arguments, scopeCtx)
+					if !recheck.Allowed {
+						var approvalWaitCap time.Duration
+						if isExternalCLI {
+							approvalWaitCap = workflowExternalCLIApprovalWaitCap
+							if workflowExternalCLIWallBudget > 0 {
+								rem := workflowExternalCLIWallBudget - time.Since(runStartedAt)
+								if rem <= 0 {
+									rem = 50 * time.Millisecond
+								}
+								if approvalWaitCap <= 0 || rem < approvalWaitCap {
+									approvalWaitCap = rem
+								}
 							}
-							if approvalWaitCap <= 0 || rem < approvalWaitCap {
-								approvalWaitCap = rem
+						}
+						if progress != nil {
+							progress.SetStage("waiting for Hoxi approval on " + toolName)
+							progress.Emit("hoxi_run_workflow: waiting for Hoxi approval on " + toolName)
+						}
+						execBudget.Pause()
+						outcome := g.runner.RequestWorkflowToolApprovalWithTimeout(
+							cbReq.Context(),
+							grant.sessionID,
+							grant.runtime,
+							grant.mode,
+							grant.messageID,
+							entry.Meta,
+							callReq.Arguments,
+							approvalWaitCap,
+						)
+						execBudget.Resume()
+						if progress != nil {
+							progress.SetStage("running workflow script")
+						}
+						if outcome.Approved {
+							auditMu.Lock()
+							approvedInRun[runKey] = true
+							auditMu.Unlock()
+						} else {
+							rkMu.Unlock()
+							reason := strings.TrimSpace(outcome.Reason)
+							if reason == "" {
+								reason = recheck.Reason
 							}
-						}
-					}
-					if progress != nil {
-						progress.SetStage("waiting for Hoxi approval on " + toolName)
-						progress.Emit("hoxi_run_workflow: waiting for Hoxi approval on " + toolName)
-					}
-					execBudget.Pause()
-					outcome := g.runner.RequestWorkflowToolApprovalWithTimeout(
-						cbReq.Context(),
-						grant.sessionID,
-						grant.runtime,
-						grant.mode,
-						grant.messageID,
-						entry.Meta,
-						callReq.Arguments,
-						approvalWaitCap,
-					)
-					execBudget.Resume()
-					if progress != nil {
-						progress.SetStage("running workflow script")
-					}
-					if outcome.Approved {
-						auditMu.Lock()
-						approvedInRun[runKey] = true
-						auditMu.Unlock()
-					} else {
-						rkMu.Unlock()
-						reason := strings.TrimSpace(outcome.Reason)
-						if reason == "" {
-							reason = recheck.Reason
-						}
-						auditMu.Lock()
-						audits = append(audits, workflowCallAudit{
-							Tool:       toolName,
-							Server:     entry.Meta.Server,
-							Allowed:    false,
-							Denied:     true,
-							Error:      reason,
-							DurationMs: time.Since(start).Milliseconds(),
-						})
-						if outcome.TimedOut {
-							approvalTimedOut = true
-							approvalTimeoutReason = reason
-						}
-						auditMu.Unlock()
-						if outcome.TimedOut {
-							w.WriteHeader(http.StatusRequestTimeout)
-							_ = json.NewEncoder(w).Encode(map[string]any{
-								"ok":     false,
-								"denied": true,
-								"status": "approval_timed_out",
-								"error":  reason,
+							auditMu.Lock()
+							audits = append(audits, workflowCallAudit{
+								Tool:       toolName,
+								Server:     entry.Meta.Server,
+								Allowed:    false,
+								Denied:     true,
+								Error:      reason,
+								DurationMs: time.Since(start).Milliseconds(),
 							})
+							if outcome.TimedOut {
+								approvalTimedOut = true
+								approvalTimeoutReason = reason
+							}
+							auditMu.Unlock()
+							if outcome.TimedOut {
+								w.WriteHeader(http.StatusRequestTimeout)
+								_ = json.NewEncoder(w).Encode(map[string]any{
+									"ok":     false,
+									"denied": true,
+									"status": "approval_timed_out",
+									"error":  reason,
+								})
+								return
+							}
+							w.WriteHeader(http.StatusForbidden)
+							_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "denied": true, "error": reason})
 							return
 						}
-						w.WriteHeader(http.StatusForbidden)
-						_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "denied": true, "error": reason})
+					}
+				}
+				rkMu.Unlock()
+			}
+		}
+
+		beforeSnap := map[string]any{"stepKey": stepKey, "tool": toolName, "domain": decision.Domain}
+		var res any
+		var callErr error
+		for {
+			res, callErr = g.invokeWorkflowToolEntry(cbReq.Context(), grant, entry, callReq.Arguments, &sessionCache)
+			if callErr == nil && strings.EqualFold(toolName, runner.BuiltInBrowserMCPToolName) {
+				if sig, needsHandoff := extractBrowserHandoffSignal(res); needsHandoff {
+					suspOut, retryNow, hErr := g.handleWorkflowBrowserHandoff(
+						cbReq.Context(), grant, opts, stepKey, entry, callReq.Arguments, sig, execBudget, progress,
+					)
+					if suspOut != nil {
+						w.WriteHeader(suspOut.status)
+						_ = json.NewEncoder(w).Encode(suspOut.payload)
 						return
+					}
+					if hErr != nil {
+						callErr = hErr
+						break
+					}
+					if retryNow {
+						continue
 					}
 				}
 			}
-			rkMu.Unlock()
+			break
 		}
-
-		res, callErr := g.invokeWorkflowToolEntry(cbReq.Context(), grant, entry, callReq.Arguments, &sessionCache)
 		rec := workflowCallAudit{
 			Tool:       toolName,
 			Server:     entry.Meta.Server,
@@ -436,6 +522,23 @@ func (g *Gateway) executeWorkflowMCPTool(
 			w.WriteHeader(http.StatusOK)
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "denied": false, "error": callErr.Error()})
 			return
+		}
+		if opts.DurableRunID != "" {
+			_, _ = g.DurableWorkflowStore().RecordStep(opts.DurableRunID, workflow.StepRecord{
+				Seq:        seq,
+				Key:        stepKey,
+				Tool:       toolName,
+				Server:     entry.Meta.Server,
+				Status:     "completed",
+				Result:     res,
+				LeaseID:    decision.LeaseID,
+				DurationMs: time.Since(start).Milliseconds(),
+			})
+		}
+		if decision.Classification == "lease-authorized" {
+			g.recordWorkflowAutonomyAudit(grant, opts, decision, toolName, callReq.Arguments, beforeSnap, res, "lease_allow", "")
+		} else if stepApprovedViaResume {
+			g.recordWorkflowAutonomyAudit(grant, opts, decision, toolName, callReq.Arguments, beforeSnap, res, "approved", "resumed after user approval")
 		}
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": res})
@@ -455,15 +558,23 @@ func (g *Gateway) executeWorkflowMCPTool(
 			workspaces = roots
 		}
 	}
-	argsJSON, _ := json.Marshal(params.Args)
-	if params.Args == nil {
+	argsJSON, _ := json.Marshal(opts.Args)
+	if opts.Args == nil {
 		argsJSON = []byte("{}")
 	}
 	wsJSON, _ := json.Marshal(workspaces)
+	cpJSON := []byte("{}")
+	if opts.DurableRunID != "" {
+		if storedRun, ok := g.DurableWorkflowStore().Get(opts.DurableRunID); ok && len(storedRun.Checkpoint) > 0 {
+			if rawCP, mErr := json.Marshal(storedRun.Checkpoint); mErr == nil {
+				cpJSON = rawCP
+			}
+		}
+	}
 
 	scratchDir, err := os.MkdirTemp("", "hoxi-wf-*")
 	if err != nil {
-		return workflowMCPTextResult(map[string]any{"ok": false, "error": "failed to allocate workflow scratch directory"}, true), nil
+		return map[string]any{"ok": false, "error": "failed to allocate workflow scratch directory"}, true
 	}
 	defer os.RemoveAll(scratchDir)
 	if realScratch, rErr := filepath.EvalSymlinks(scratchDir); rErr == nil && realScratch != "" {
@@ -475,22 +586,22 @@ func (g *Gateway) executeWorkflowMCPTool(
 	if sandbox.CanApply() {
 		cbTCP, ok := ln.Addr().(*net.TCPAddr)
 		if !ok || cbTCP.Port <= 0 {
-			return workflowMCPTextResult(map[string]any{"ok": false, "denied": true, "error": "invalid workflow callback address"}, true), nil
+			return map[string]any{"ok": false, "denied": true, "error": "invalid workflow callback address"}, true
 		}
 		prof, profErr := sandbox.WorkflowProfile(grant.directory, scratchDir, cbTCP.Port, readOnlyMode)
 		if profErr != nil {
-			return workflowMCPTextResult(map[string]any{"ok": false, "denied": true, "error": "workflow sandbox unavailable: " + profErr.Error()}, true), nil
+			return map[string]any{"ok": false, "denied": true, "error": "workflow sandbox unavailable: " + profErr.Error()}, true
 		}
 		execPath, execArgs, wrapErr := sandbox.WrapExec(prof, pythonBin, []string{"-u", "-c", workflowPythonHarness})
 		if wrapErr != nil {
-			return workflowMCPTextResult(map[string]any{"ok": false, "denied": true, "error": "failed to apply workflow sandbox: " + wrapErr.Error()}, true), nil
+			return map[string]any{"ok": false, "denied": true, "error": "failed to apply workflow sandbox: " + wrapErr.Error()}, true
 		}
 		cmd = subproc.CommandContext(runCtx, execPath, execArgs...)
 	} else {
 		cmd = subproc.CommandContext(runCtx, pythonBin, "-u", "-c", workflowPythonHarness)
 	}
 	cmd.Dir = grant.directory
-	cmd.Stdin = strings.NewReader(params.Script)
+	cmd.Stdin = strings.NewReader(opts.Script)
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + os.Getenv("HOME"),
@@ -499,6 +610,9 @@ func (g *Gateway) executeWorkflowMCPTool(
 		"NO_PROXY=127.0.0.1,localhost,::1",
 		"no_proxy=127.0.0.1,localhost,::1",
 		"HOXI_WF_URL=http://" + ln.Addr().String() + "/call",
+		"HOXI_WF_CHECKPOINT_URL=http://" + ln.Addr().String() + "/checkpoint",
+		"HOXI_WF_CHECKPOINT=" + string(cpJSON),
+		"HOXI_WF_RUN_ID=" + opts.DurableRunID,
 		"HOXI_WF_TOKEN=" + runToken,
 		"HOXI_WF_ARGS=" + string(argsJSON),
 		"HOXI_WF_WORKSPACES=" + string(wsJSON),
@@ -547,7 +661,7 @@ func (g *Gateway) executeWorkflowMCPTool(
 		}
 		shaped := shapeWorkflowMCPPayload(grant.sessionID, pyOut, auditCopy, strings.TrimSpace(rawOut), stderrText)
 		okVal, _ := shaped["ok"].(bool)
-		return workflowMCPTextResult(shaped, !okVal), nil
+		return shaped, !okVal
 	}
 
 	const marker = "\n__HOXI_WF_JSON__\n"
@@ -560,7 +674,7 @@ func (g *Gateway) executeWorkflowMCPTool(
 			}
 			shaped := shapeWorkflowMCPPayload(grant.sessionID, pyOut, auditCopy, strings.TrimSpace(rawOut[:idx]), stderrText)
 			okVal, _ := shaped["ok"].(bool)
-			return workflowMCPTextResult(shaped, !okVal), nil
+			return shaped, !okVal
 		}
 	}
 
@@ -595,7 +709,7 @@ func (g *Gateway) executeWorkflowMCPTool(
 		payload["logs"] = partialLogs
 	}
 	shaped := shapeWorkflowMCPPayload(grant.sessionID, payload, auditCopy, strings.TrimSpace(rawOut), stderrText)
-	return workflowMCPTextResult(shaped, true), nil
+	return shaped, true
 }
 
 func workflowMCPTextResult(payload map[string]any, failed bool) map[string]any {
@@ -605,43 +719,6 @@ func workflowMCPTextResult(payload map[string]any, failed bool) map[string]any {
 		"structuredContent": payload,
 		"isError":           failed,
 	}
-}
-
-func extractMCPJSONBody(contentType string, raw []byte) []byte {
-	trimmed := bytes.TrimSpace(raw)
-	if !strings.Contains(strings.ToLower(contentType), "text/event-stream") &&
-		!bytes.HasPrefix(trimmed, []byte("event:")) &&
-		!bytes.HasPrefix(trimmed, []byte("data:")) {
-		return trimmed
-	}
-	lines := bytes.Split(trimmed, []byte("\n"))
-	var cur [][]byte
-	var last []byte
-	flush := func() {
-		if len(cur) == 0 {
-			return
-		}
-		joined := bytes.TrimSpace(bytes.Join(cur, []byte("\n")))
-		if len(joined) > 0 && json.Valid(joined) {
-			last = joined
-		}
-		cur = nil
-	}
-	for _, line := range lines {
-		t := bytes.TrimRight(line, "\r")
-		if len(t) == 0 {
-			flush()
-			continue
-		}
-		if bytes.HasPrefix(t, []byte("data:")) {
-			cur = append(cur, bytes.TrimSpace(t[len("data:"):]))
-		}
-	}
-	flush()
-	if len(last) > 0 {
-		return last
-	}
-	return trimmed
 }
 
 type boundedBuffer struct {

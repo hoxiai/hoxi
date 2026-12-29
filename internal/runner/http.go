@@ -114,6 +114,7 @@ type Service struct {
 	sessionDiffState
 	prewarmState
 	turnLedgerState
+	autonomyState
 	sessionMCPGC sessionMCPGCState
 }
 
@@ -200,6 +201,7 @@ func (s *Service) notifySessionDeleted(id string) {
 	}
 	cleanupSessionTSCCache(trimmed)
 	clearDiagCooldownForSession(trimmed)
+	s.ClearSessionAutonomyScope(trimmed)
 	s.mu.Lock()
 	eng := s.nativeEngine
 	s.mu.Unlock()
@@ -243,6 +245,7 @@ func NewService(rootDir string, worktrees *worktree.Manager, status *statusbar.T
 	svc.subFileCoord.sharesLeaseWith = svc.sharesSubagentLease
 	svc.subFileCoord.trackReleaseMutations = true
 	svc.ledger = newTaskLedgerStore(customStorePath)
+	svc.initAutonomy(customStorePath)
 	svc.hydrateReceiptsFromLedger()
 	svc.openCodeReplySem = make(chan struct{}, maxConcurrentOpenCodeAutoReplies)
 	for _, info := range svc.store.List("") {
@@ -370,6 +373,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/hoxi/requests/", s.handleInspectRequest)
 	mux.HandleFunc("/api/hoxi/permission", s.handleUnifiedPermissionRoutes)
 	mux.HandleFunc("/api/hoxi/permission/", s.handleUnifiedPermissionRoutes)
+	s.registerAutonomyRoutes(mux)
 	mux.HandleFunc("/api/hoxi/question", s.handleUnifiedQuestionRoutes)
 	mux.HandleFunc("/api/hoxi/question/", s.handleUnifiedQuestionRoutes)
 	mux.HandleFunc("/api/hoxi/runner/permission", s.handlePermissionRoutes)

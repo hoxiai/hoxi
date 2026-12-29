@@ -206,7 +206,7 @@ func (s *Service) decideClaudeHookCall(r *http.Request, cred hookCredential, p c
 	}
 	doomKey := doomLoopScopedKey(cred.sessionID, firstNonEmptyStr(cred.subagentSessionID, earlySubKey))
 	if !strings.EqualFold(p.PermissionMode, "plan") {
-		if handled, approved, reason := s.gateExternalBrowserMCPHookCall(r, cred, rec, p.ToolName, argsMap, p.ToolUseID, doomKey); handled {
+		if handled, approved, reason := s.gateExternalBuiltInMCPHookCall(r, cred, rec, p.ToolName, argsMap, p.ToolUseID, doomKey); handled {
 			if approved {
 				return "allow", ""
 			}

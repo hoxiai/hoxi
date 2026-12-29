@@ -104,6 +104,12 @@ var protectedStateFiles = []string{
 	"collab-ops.json.lock",
 	"schedules.json",
 	"schedules.json.lock",
+	"autonomy-leases.json",
+	"autonomy-leases.json.lock",
+	"autonomy-audit.json",
+	"autonomy-audit.json.lock",
+	"durable-workflows.json",
+	"durable-workflows.json.lock",
 	"media-roles.json",
 	"media-roles.json.lock",
 	// The reclaim ledger tells the next Hoxi start which processes to signal
@@ -348,6 +354,25 @@ func CloudflaredConfigPath() string {
 // and per-tool overrides every runtime's approval gate reads.
 func ApprovalPolicyPath() string {
 	return Join("approval-policy.json")
+}
+
+// AutonomyLeasesPath returns ~/.hoxi/autonomy-leases.json, storing desktop-signed
+// scoped autonomy policy leases and kill-switch state. Written 0600 and protected
+// from agent reads or writes.
+func AutonomyLeasesPath() string {
+	return Join("autonomy-leases.json")
+}
+
+// AutonomyAuditPath returns ~/.hoxi/autonomy-audit.json, storing structured audit
+// records of scoped autonomy writes and redline escalations. Written 0600.
+func AutonomyAuditPath() string {
+	return Join("autonomy-audit.json")
+}
+
+// DurableWorkflowsPath returns ~/.hoxi/durable-workflows.json, storing durable
+// workflow state machines and checkpoints across process restarts. Written 0600.
+func DurableWorkflowsPath() string {
+	return Join("durable-workflows.json")
 }
 
 // AppGrantsPath returns ~/.hoxi/app-grants.json, storing hashed hoxi-app/v1

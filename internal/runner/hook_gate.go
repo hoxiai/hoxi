@@ -93,6 +93,8 @@ type approvalGate struct {
 	checkpointPaths    map[string]map[string][]string      // session -> callID -> turn-snapshot revert relPaths
 	activeBrowserMCP   map[string]int
 	browserMCPTickets  map[string][]browserMCPTicket
+	activeMediaMCP     map[string]int
+	mediaMCPTickets    map[string][]mediaMCPTicket
 	waitLimit          time.Duration
 	subagentWait       time.Duration // see agySubagentHookWait
 }
@@ -239,6 +241,7 @@ func (s *Service) cancelApprovals(sessionID, reason string, clearTickets, includ
 		delete(s.gate.onDemandTickets, sessionID)
 		delete(s.gate.checkpointPaths, sessionID)
 		delete(s.gate.browserMCPTickets, sessionID)
+		delete(s.gate.mediaMCPTickets, sessionID)
 	}
 	for _, p := range s.gate.pending {
 		if p.sid == sessionID && (includeDesktop || !p.desktopOnce) {
@@ -347,7 +350,7 @@ func (s *Service) decideHookCall(r *http.Request, cred hookCredential, p hookPay
 	if isBuiltInHoxiQuestionMCPCall(p.ToolCall.Name, p.ToolCall.Args) {
 		return hookDecisionApprove, ""
 	}
-	if handled, approved, reason := s.gateExternalBrowserMCPHookCall(r, cred, rec, p.ToolCall.Name, p.ToolCall.Args, callID, guardKey); handled {
+	if handled, approved, reason := s.gateExternalBuiltInMCPHookCall(r, cred, rec, p.ToolCall.Name, p.ToolCall.Args, callID, guardKey); handled {
 		if approved {
 			return hookDecisionApprove, ""
 		}
@@ -761,6 +764,8 @@ func (g *approvalGate) forgetSessionLocked(sessionID string) {
 	delete(g.checkpointPaths, sessionID)
 	delete(g.activeBrowserMCP, sessionID)
 	delete(g.browserMCPTickets, sessionID)
+	delete(g.activeMediaMCP, sessionID)
+	delete(g.mediaMCPTickets, sessionID)
 	prefix := sessionID + "\x00"
 	for k := range g.resolvedQuestions {
 		if strings.HasPrefix(k, prefix) {

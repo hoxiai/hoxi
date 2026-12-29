@@ -43,8 +43,10 @@ func ValidateTrigger(spec TriggerSpec) error {
 			return fmt.Errorf("intervalMinutes must be between %d and %d", MinIntervalMinutes, MaxIntervalMinutes)
 		}
 		return nil
+	case TriggerKindDataStale, TriggerKindDelayedEvent:
+		return validateConditionTrigger(spec)
 	default:
-		return fmt.Errorf("unsupported trigger kind %q (expected cron or interval)", spec.Kind)
+		return fmt.Errorf("unsupported trigger kind %q (expected cron, interval, data_stale, or delayed_event)", spec.Kind)
 	}
 }
 
@@ -96,6 +98,15 @@ func NextFireTime(spec TriggerSpec, after time.Time) (time.Time, error) {
 			return time.Time{}, err
 		}
 		return parsed.next(after.In(loc))
+	case TriggerKindDataStale, TriggerKindDelayedEvent:
+		next, ok, err := nextConditionFireTime(spec, after)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if !ok {
+			return time.Time{}, nil
+		}
+		return next, nil
 	default:
 		return time.Time{}, fmt.Errorf("unsupported trigger kind %q", spec.Kind)
 	}

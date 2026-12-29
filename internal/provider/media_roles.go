@@ -190,5 +190,6 @@ func (s *Service) UpdateMediaRolePrefs(patch map[string]*string) (llm.MediaRoleP
 	if err := hoxipaths.WriteJSONAtomic(path, cur, 0o600); err != nil {
 		return cur, err
 	}
+	s.InvalidateMediaCapabilitiesCache()
 	return cur, nil
 }

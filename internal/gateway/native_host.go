@@ -34,9 +34,11 @@ type nativeHostState struct {
 	dataProfileMgr *dataprofiles.Service
 	mcpGuard       *mcpguard.Service
 	lspMgr         *lsp.Manager
-	browserMCP     browserMCPState
-	workflowMCP    workflowMCPState
-	remoteHostMgr  interface {
+	browserMCP      browserMCPState
+	workflowMCP     workflowMCPState
+	mediaMCP        mediaMCPState
+	durableWorkflow durableWorkflowState
+	remoteHostMgr   interface {
 		RegisterRoutes(mux *http.ServeMux, isRemote func(*http.Request) bool)
 	}
 }
@@ -59,9 +61,12 @@ func (g *Gateway) initNativeHost() {
 	g.dataProfileSvc = dp
 	g.dataProfileMgr = dp
 	g.initMCPGuard()
+	g.initDurableWorkflows()
+	g.initBrowserHandoff()
 	g.remoteHostMgr = newDefaultRemoteHostService()
 	g.initNativeLSP()
 	if g.runner != nil {
+		g.runner.SetMediaMCPProvider(g.issueMediaMCPEntry)
 		g.runner.SetDataProfileSafetyChecker(func(profileID string) (string, bool, bool) {
 			pub, ok := dp.GetPublic(profileID)
 			if !ok {
@@ -87,6 +92,7 @@ func (g *Gateway) SetTerminalService(ts TerminalHandler) {
 }
 
 func (g *Gateway) closeNativeHost() {
+	g.closeDurableWorkflows()
 	g.closeBrowserMCP()
 	g.closeNativeLSP()
 	g.originMu.RLock()
@@ -212,7 +218,11 @@ func (g *Gateway) invokeNativeHostTool(
 		if err != nil {
 			return agent.HostToolResult{Title: toolName}, err
 		}
-		return extractHostActionResult(toolName, status, raw)
+		res, resErr := extractHostActionResult(toolName, status, raw)
+		if resErr == nil && res.Metadata != nil {
+			g.maybeTriggerStandaloneBrowserHandoff(tc.SessionID, tc.WorktreeDir, res.Metadata)
+		}
+		return res, resErr
 
 	case "hoxi_computer":
 		g.originMu.RLock()
@@ -563,6 +573,8 @@ func (g *Gateway) registerNativeHostRoutes() {
 	}
 	g.mux.HandleFunc(browserMCPPath, g.handleBrowserMCP)
 	g.mux.HandleFunc(workflowMCPPath, g.handleWorkflowMCP)
+	g.registerDurableWorkflowRoutes()
+	g.registerBrowserHandoffRoutes()
 	g.registerMCPGuardRoutes()
 	registerRemoteHostRoutes(g)
 }

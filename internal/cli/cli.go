@@ -448,6 +448,9 @@ Usage:
   hoxi code-index <action> [flags]    Navigate code via worktree index (map|context|search|inspect|callers|callees|impact|refresh|status)
   hoxi doc <action> [flags]           Inspect and read documents and spreadsheets (see 'hoxi doc help' for available actions)
   hoxi image <generate|models>        Generate or edit images via configured image models
+  hoxi video <generate|models>        Generate videos via configured video models
+  hoxi speech <generate|models>       Synthesize speech via configured TTS models
+  hoxi schedule <action> [flags]      Manage scheduled and conditional workflows
   hoxi tui                            Launch native OpenCode TUI with Hoxi plugins
   hoxi host <start|status|token|pair-uri> Manage cross-platform headless development host
   hoxi serve                          Run headless Hoxi daemon for mobile/remote control

@@ -360,6 +360,7 @@ func (g *Service) DisconnectProvider(providerID string) error {
 
 	notifyFn := g.onProviderDisconnected
 	g.configPersistMu.Unlock()
+	g.InvalidateMediaCapabilitiesCache()
 
 	if persistErr != nil {
 		return persistErr

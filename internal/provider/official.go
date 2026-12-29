@@ -33,6 +33,7 @@ func (s *Service) SetAuthSource(a AuthSource) {
 	s.authSource = a
 	s.authMu.Unlock()
 	s.officialBlocked.Store(!signedIn)
+	s.InvalidateMediaCapabilitiesCache()
 	if signedIn {
 		s.migrateLegacyOfficialProvider()
 	}

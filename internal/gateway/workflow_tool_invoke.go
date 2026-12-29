@@ -52,6 +52,24 @@ func (g *Gateway) invokeWorkflowToolEntry(
 	callArgs map[string]any,
 	sessionCache *sync.Map,
 ) (any, error) {
+	if runner.IsBuiltInMediaMCPToolName(entry.Meta.Name) {
+		rawArgs, _ := json.Marshal(callArgs)
+		mcpRes := g.executeBuiltInMediaTool(ctx, grant.sessionID, grant.directory, strings.ToLower(strings.TrimSpace(entry.Meta.Name)), rawArgs)
+		isErr, _ := mcpRes["isError"].(bool)
+		if isErr {
+			if sc, ok := mcpRes["structuredContent"].(map[string]any); ok {
+				if msg, _ := sc["error"].(string); strings.TrimSpace(msg) != "" {
+					return sc, errors.New(msg)
+				}
+			}
+			return nil, errors.New("media tool execution failed")
+		}
+		if sc, ok := mcpRes["structuredContent"]; ok && sc != nil {
+			return sc, nil
+		}
+		return mcpRes, nil
+	}
+
 	if entry.Meta.Name == runner.BuiltInBrowserMCPToolName {
 		g.originMu.RLock()
 		browserTok := g.browserAgentToken

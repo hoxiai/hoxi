@@ -368,7 +368,7 @@ func (s *Service) decideGeminiHookCall(r *http.Request, cred hookCredential, p g
 		return "deny", reason
 	}
 	callID := firstNonEmptyStr(p.ToolUseID, p.ToolID)
-	if handled, approved, reason := s.gateExternalBrowserMCPHookCall(r, cred, rec, p.ToolName, argsMap, callID, cred.sessionID); handled {
+	if handled, approved, reason := s.gateExternalBuiltInMCPHookCall(r, cred, rec, p.ToolName, argsMap, callID, cred.sessionID); handled {
 		if approved {
 			return "allow", ""
 		}

@@ -60,6 +60,52 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, isRemote func(*http.Request
 		writeJSON(w, http.StatusOK, PreviewNextRuns(body.Trigger, s.now(), body.Count))
 	})
 
+	mux.HandleFunc("/api/hoxi/schedules/declarative", func(w http.ResponseWriter, r *http.Request) {
+		if denyRemote(w, r) {
+			return
+		}
+		if r.Method != http.MethodPost {
+			writeJSONError(w, http.StatusMethodNotAllowed, "POST required")
+			return
+		}
+		var body UpsertInput
+		if err := json.NewDecoder(io.LimitReader(r.Body, maxScheduleBodyBytes)).Decode(&body); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid declarative trigger payload")
+			return
+		}
+		sch, created, err := s.UpsertDeclarative(body)
+		if err != nil {
+			writeScheduleError(w, err)
+			return
+		}
+		status := http.StatusOK
+		if created {
+			status = http.StatusCreated
+		}
+		writeJSON(w, status, map[string]any{"ok": true, "created": created, "schedule": sch})
+	})
+
+	mux.HandleFunc("/api/hoxi/schedules/events", func(w http.ResponseWriter, r *http.Request) {
+		if denyRemote(w, r) {
+			return
+		}
+		if r.Method != http.MethodPost {
+			writeJSONError(w, http.StatusMethodNotAllowed, "POST required")
+			return
+		}
+		var body DomainEventInput
+		if err := json.NewDecoder(io.LimitReader(r.Body, maxScheduleBodyBytes)).Decode(&body); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid domain event payload")
+			return
+		}
+		matched, err := s.RecordDomainEvent(body)
+		if err != nil {
+			writeScheduleError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "matched": len(matched), "schedules": matched})
+	})
+
 	mux.HandleFunc("/api/hoxi/schedules", func(w http.ResponseWriter, r *http.Request) {
 		if denyRemote(w, r) {
 			return

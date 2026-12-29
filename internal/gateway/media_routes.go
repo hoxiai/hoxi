@@ -40,6 +40,7 @@ func (g *Gateway) registerMediaRoutes() {
 		g.mux.HandleFunc("/api/hoxi/media/"+string(kind), g.generatedAudioRoute(kind))
 	}
 	g.mux.HandleFunc("/api/hoxi/media/transcribe", g.handleMediaTranscribe)
+	g.mux.HandleFunc(mediaMCPPath, g.handleMediaMCP)
 }
 
 func (g *Gateway) sessionActiveModel(sessionID string) (string, string) {
@@ -66,15 +67,19 @@ func (g *Gateway) handleMediaCapabilities(w http.ResponseWriter, r *http.Request
 	var slots map[llm.ModelSlot][]llm.SlotModelOption
 	hasASR := false
 	hasEmbedding := false
+	cached := false
 	if g.providers != nil {
-		imageModels = g.providers.ListImageModels()
-		videoModels = g.providers.ListVideoModels()
-		speechModels = g.providers.ListSpeechModels()
-		transcribeModels = g.providers.ListAudioTranscriberModels()
-		roles = g.providers.LoadMediaRolePrefs()
-		slots = g.providers.ListAllModelSlots()
-		hasASR = g.providers.HasAudioTranscriber()
-		hasEmbedding = g.providers.HasEmbeddingModel()
+		forceRefresh := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"
+		snap := g.providers.GetMediaCapabilitiesSnapshot(forceRefresh)
+		imageModels = snap.ImageModels
+		videoModels = snap.VideoModels
+		speechModels = snap.SpeechModels
+		transcribeModels = snap.TranscribeModels
+		roles = snap.Roles
+		slots = snap.Slots
+		hasASR = snap.HasASR
+		hasEmbedding = snap.HasEmbedding
+		cached = snap.Cached
 	}
 	imageEditModels := slots[llm.ModelSlotImageEdit]
 	for _, kind := range []llm.ModelSlot{llm.ModelSlotMusic, llm.ModelSlotSound} {
@@ -88,6 +93,7 @@ func (g *Gateway) handleMediaCapabilities(w http.ResponseWriter, r *http.Request
 	imageTranslateEditorModels := slots[llm.ModelSlotImageTranslateEditor]
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                           true,
+		"cached":                       cached,
 		"hasImageModel":                len(imageModels) > 0,
 		"hasImageEditModel":            len(imageEditModels) > 0,
 		"hasImageTranslateRasterModel": len(imageTranslateRasterModels) > 0,
@@ -209,8 +215,15 @@ func resolveSafeWorkspaceMediaPath(worktreeDir, relOrAbs string, allowAttachment
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(base, target)
 	}
+	realBase := base
+	if evalBase, bErr := filepath.EvalSymlinks(base); bErr == nil && strings.TrimSpace(evalBase) != "" {
+		realBase = filepath.Clean(evalBase)
+	}
 	target = filepath.Clean(target)
 	rel, err := filepath.Rel(base, target)
+	if (err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))) && realBase != base {
+		rel, err = filepath.Rel(realBase, target)
+	}
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", errors.New("target path must stay inside the workspace directory")
 	}
@@ -218,10 +231,6 @@ func resolveSafeWorkspaceMediaPath(worktreeDir, relOrAbs string, allowAttachment
 		return "", err
 	}
 
-	realBase := base
-	if evalBase, bErr := filepath.EvalSymlinks(base); bErr == nil && strings.TrimSpace(evalBase) != "" {
-		realBase = filepath.Clean(evalBase)
-	}
 	realTarget, symErr := evalExistingAncestorSymlinks(target)
 	if symErr != nil {
 		return "", symErr

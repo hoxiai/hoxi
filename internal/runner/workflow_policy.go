@@ -41,14 +41,31 @@ type WorkflowToolMetadata struct {
 
 // WorkflowToolDecision is the policy verdict for a single call_tool(name, args)
 // request inside a workflow script. High-risk/publish/delete/exec tools always
-// receive Allowed=false, RequiresApproval=false (hard-denied); non-destructive
-// remote write tools outside plan/unattended mode receive RequiresApproval=true
-// so callers may route them through Hoxi's unified interactive approval gate.
+// receive Allowed=false, RequiresApproval=false (hard-denied) unless covered by
+// an active scoped autonomy lease or interactive durable approval escalation.
 type WorkflowToolDecision struct {
 	Allowed          bool
 	RequiresApproval bool
-	Classification   string // "read-only", "local-work", "draft-authorized", "session-authorized", "approval-required", "denied"
+	Classification   string // "read-only", "local-work", "draft-authorized", "session-authorized", "lease-authorized", "approval-required", "denied"
 	Reason           string
+	LeaseID          string
+	RedlineReason    string
+	Action           string
+	Domain           string
+}
+
+// WorkflowScopeContext binds a workflow execution to a Work App/Store autonomy
+// scope and controls lease quota consumption and approval-suspension escalation.
+type WorkflowScopeContext struct {
+	AppID            string
+	StoreID          string
+	Domain           string
+	RunID            string
+	TraceID          string
+	LeaseID          string
+	Directory        string
+	ConsumeLease     bool
+	SuspendOnRedline bool
 }
 
 // SetWorkflowMCPProvider wires the gateway's per-turn loopback hoxi-workflow
@@ -116,6 +133,18 @@ func (s *Service) EvaluateWorkflowToolCall(
 	meta WorkflowToolMetadata,
 	args map[string]any,
 ) WorkflowToolDecision {
+	return s.EvaluateWorkflowToolCallWithContext(sessionID, mode, meta, args, WorkflowScopeContext{})
+}
+
+// EvaluateWorkflowToolCallWithContext evaluates a call_tool() invocation with
+// optional Scoped Autonomy Policy Lease enforcement and durable approval
+// suspension escalation.
+func (s *Service) EvaluateWorkflowToolCallWithContext(
+	sessionID, mode string,
+	meta WorkflowToolMetadata,
+	args map[string]any,
+	scope WorkflowScopeContext,
+) WorkflowToolDecision {
 	toolName := strings.TrimSpace(meta.Name)
 	lowerName := strings.ToLower(toolName)
 	if toolName == "" {
@@ -140,13 +169,25 @@ func (s *Service) EvaluateWorkflowToolCall(
 	if reason, denied := sessionDeniedToolReason(rec, toolName, args); denied {
 		return WorkflowToolDecision{Allowed: false, Classification: "denied", Reason: reason}
 	}
-	if meta.DestructiveHint || isWorkflowHardDeniedTool(lowerName, args) {
-		return WorkflowToolDecision{
-			Allowed:        false,
-			Classification: "denied",
-			Reason:         "tool " + toolName + " is a high-risk/publish/destructive write and cannot bypass Hoxi approval inside a workflow; invoke it directly outside run_workflow to request approval",
+
+	// Merge session-bound autonomy scope when caller did not override it.
+	if (strings.TrimSpace(scope.AppID) == "" || strings.TrimSpace(scope.StoreID) == "") && strings.TrimSpace(sessionID) != "" {
+		if bound, ok := s.SessionAutonomyScope(sessionID); ok {
+			if strings.TrimSpace(scope.AppID) == "" {
+				scope.AppID = bound.AppID
+			}
+			if strings.TrimSpace(scope.StoreID) == "" {
+				scope.StoreID = bound.StoreID
+			}
+			if strings.TrimSpace(scope.LeaseID) == "" {
+				scope.LeaseID = bound.LeaseID
+			}
 		}
 	}
+	if strings.TrimSpace(scope.Directory) == "" {
+		scope.Directory = firstNonEmptyStr(rec.WorktreePath, rec.ProjectDir)
+	}
+	hasScope := strings.TrimSpace(scope.AppID) != "" && strings.TrimSpace(scope.StoreID) != ""
 
 	effMode := strings.TrimSpace(mode)
 	if effMode == "" {
@@ -155,15 +196,186 @@ func (s *Service) EvaluateWorkflowToolCall(
 	readOnlySession := isReadOnlyMode(effMode)
 	policyMode := s.ApprovalPolicy().Mode
 
-	// Built-in browser tool inside workflows is strictly restricted to read-only inspection.
+	// Helper to evaluate a user-signed scoped autonomy lease for this call.
+	tryLease := func() (AutonomyDecision, bool) {
+		if !hasScope || readOnlySession || policyMode == ApprovalModeUnattended {
+			return AutonomyDecision{}, false
+		}
+		dec := s.EvaluateAutonomyAction(AutonomyActionRequest{
+			SessionID:       sessionID,
+			Directory:       scope.Directory,
+			RunID:           scope.RunID,
+			TraceID:         scope.TraceID,
+			AppID:           scope.AppID,
+			StoreID:         scope.StoreID,
+			LeaseID:         scope.LeaseID,
+			Domain:          scope.Domain,
+			Tool:            toolName,
+			Arguments:       args,
+			DestructiveHint: meta.DestructiveHint,
+			ConsumeQuota:    scope.ConsumeLease,
+		})
+		return dec, true
+	}
+
+	// Shell/OS execution and security-policy self-modification are NEVER allowed inside workflows.
+	if isWorkflowNeverExecTool(lowerName) {
+		return WorkflowToolDecision{
+			Allowed:        false,
+			Classification: "denied",
+			RedlineReason:  "policy_or_exec_redline",
+			Reason:         "tool " + toolName + " is a shell/system/policy tool and is forbidden inside a workflow",
+		}
+	}
+
+	// Kill switch halts all mutating operations for this store/globally immediately.
+	if hasScope && !meta.ReadOnlyHint && !(lowerName == BuiltInBrowserMCPToolName && isWorkflowReadOnlyBrowserAction(args)) {
+		if halted, ksReason := s.IsAutonomyKillSwitchEngaged(scope.AppID, scope.StoreID); halted {
+			return WorkflowToolDecision{
+				Allowed:        false,
+				Classification: "denied",
+				RedlineReason:  "kill_switch_active",
+				Reason:         "emergency kill switch is engaged: " + ksReason,
+			}
+		}
+	}
+
+	// Built-in media tools inside workflows: hoxi_media_models is read-only;
+	// hoxi_image/hoxi_video/hoxi_speech are allowed when paths stay strictly
+	// inside workspace/.hoxi/attachments (matching native runtime rules).
+	if IsBuiltInMediaMCPToolName(lowerName) {
+		if lowerName == BuiltInMediaModelsToolName {
+			return WorkflowToolDecision{Allowed: true, Classification: "read-only"}
+		}
+		if readOnlySession || policyMode == ApprovalModeUnattended {
+			return WorkflowToolDecision{
+				Allowed:        false,
+				Classification: "denied",
+				Reason:         toolName + " is disabled in " + firstNonEmptyStr(effMode, string(policyMode)) + " mode",
+			}
+		}
+		if s.nativeImageCallAutoAllowed(rec, args) {
+			return WorkflowToolDecision{Allowed: true, Classification: "media-safe"}
+		}
+		return WorkflowToolDecision{
+			Allowed:          false,
+			RequiresApproval: true,
+			Classification:   "approval-required",
+			Reason:           toolName + " accesses paths outside default workspace attachments and requires explicit approval",
+		}
+	}
+
+	// Built-in browser tool: read-only actions are always allowed; mutating actions
+	// may run automatically under a valid signed Policy Lease (with domain/quota
+	// enforcement), or suspend for interactive approval when durable suspension is active.
 	if lowerName == BuiltInBrowserMCPToolName {
 		if isWorkflowReadOnlyBrowserAction(args) {
 			return WorkflowToolDecision{Allowed: true, Classification: "read-only"}
+		}
+		if readOnlySession || policyMode == ApprovalModeUnattended {
+			return WorkflowToolDecision{
+				Allowed:        false,
+				Classification: "denied",
+				Reason:         "hoxi_browser mutating action is denied in " + firstNonEmptyStr(effMode, string(policyMode)) + " mode",
+			}
+		}
+		if dec, checked := tryLease(); checked {
+			if dec.Allowed {
+				return WorkflowToolDecision{
+					Allowed:        true,
+					Classification: "lease-authorized",
+					LeaseID:        dec.LeaseID,
+					Action:         dec.Action,
+					Domain:         dec.Domain,
+				}
+			}
+			if dec.RedlineReason == "kill_switch_active" || dec.RedlineReason == "secret_or_external_upload" || dec.RedlineReason == "policy_or_exec_redline" {
+				return WorkflowToolDecision{
+					Allowed:        false,
+					Classification: "denied",
+					LeaseID:        dec.LeaseID,
+					RedlineReason:  dec.RedlineReason,
+					Action:         dec.Action,
+					Domain:         dec.Domain,
+					Reason:         dec.Reason,
+				}
+			}
+			if scope.SuspendOnRedline || dec.LeaseMatched || dec.RedlineReason != "" {
+				return WorkflowToolDecision{
+					Allowed:          false,
+					RequiresApproval: true,
+					Classification:   "approval-required",
+					LeaseID:          dec.LeaseID,
+					RedlineReason:    dec.RedlineReason,
+					Action:           dec.Action,
+					Domain:           dec.Domain,
+					Reason:           firstNonEmptyStr(dec.Reason, "hoxi_browser action requires explicit Hoxi approval"),
+				}
+			}
+		}
+		if scope.SuspendOnRedline && !isHoxiBrowserUploadSecret(s, sessionID, scope.Directory, args) {
+			return WorkflowToolDecision{
+				Allowed:          false,
+				RequiresApproval: true,
+				Classification:   "approval-required",
+				Action:           "browser." + strings.ToLower(strings.TrimSpace(foldedStringArg(args, "action"))),
+				Reason:           "hoxi_browser write action requires explicit Hoxi approval",
+			}
 		}
 		return WorkflowToolDecision{
 			Allowed:        false,
 			Classification: "denied",
 			Reason:         "hoxi_browser inside run_workflow only permits read-only actions (snapshot, screenshot, diagnostics, wait)",
+		}
+	}
+
+	if meta.DestructiveHint || isWorkflowHardDeniedTool(lowerName, args) {
+		if dec, checked := tryLease(); checked {
+			if dec.Allowed {
+				return WorkflowToolDecision{
+					Allowed:        true,
+					Classification: "lease-authorized",
+					LeaseID:        dec.LeaseID,
+					Action:         dec.Action,
+					Domain:         dec.Domain,
+				}
+			}
+			if dec.RedlineReason == "kill_switch_active" {
+				return WorkflowToolDecision{
+					Allowed:        false,
+					Classification: "denied",
+					RedlineReason:  dec.RedlineReason,
+					Reason:         dec.Reason,
+				}
+			}
+			if scope.SuspendOnRedline && !readOnlySession && policyMode != ApprovalModeUnattended {
+				return WorkflowToolDecision{
+					Allowed:          false,
+					RequiresApproval: true,
+					Classification:   "approval-required",
+					LeaseID:          dec.LeaseID,
+					RedlineReason:    dec.RedlineReason,
+					Action:           dec.Action,
+					Domain:           dec.Domain,
+					Reason:           firstNonEmptyStr(dec.Reason, "high-risk tool "+toolName+" requires explicit Hoxi approval"),
+				}
+			}
+		}
+		if scope.SuspendOnRedline && !readOnlySession && policyMode != ApprovalModeUnattended {
+			_, redline := ClassifyAutonomyHardRedline(toolName, lowerName, args, meta.DestructiveHint)
+			return WorkflowToolDecision{
+				Allowed:          false,
+				RequiresApproval: true,
+				Classification:   "approval-required",
+				RedlineReason:    firstNonEmptyStr(redline, "high_risk_operation"),
+				Action:           lowerName,
+				Reason:           "high-risk tool " + toolName + " requires explicit Hoxi approval before executing in workflow",
+			}
+		}
+		return WorkflowToolDecision{
+			Allowed:        false,
+			Classification: "denied",
+			Reason:         "tool " + toolName + " is a high-risk/publish/destructive write and cannot bypass Hoxi approval inside a workflow; invoke it directly outside run_workflow to request approval",
 		}
 	}
 
@@ -195,6 +407,27 @@ func (s *Service) EvaluateWorkflowToolCall(
 		return WorkflowToolDecision{Allowed: true, Classification: "local-work"}
 	}
 
+	// 2b. Signed Scoped Autonomy Policy Lease for explicit non-destructive writes.
+	if dec, checked := tryLease(); checked {
+		if dec.Allowed {
+			return WorkflowToolDecision{
+				Allowed:        true,
+				Classification: "lease-authorized",
+				LeaseID:        dec.LeaseID,
+				Action:         dec.Action,
+				Domain:         dec.Domain,
+			}
+		}
+		if dec.RedlineReason == "kill_switch_active" {
+			return WorkflowToolDecision{
+				Allowed:        false,
+				Classification: "denied",
+				RedlineReason:  dec.RedlineReason,
+				Reason:         dec.Reason,
+			}
+		}
+	}
+
 	// 3. Explicit session "always" grant (non-unattended, non-destructive).
 	// Matches exact tool grants, per-tool workflow grants, and cross-runtime
 	// MCP server grants recorded when the user approved that MCP server in this
@@ -221,8 +454,26 @@ func (s *Service) EvaluateWorkflowToolCall(
 		Allowed:          false,
 		RequiresApproval: true,
 		Classification:   "approval-required",
+		Action:           lowerName,
 		Reason:           "write tool " + toolName + " requires explicit Hoxi approval before running inside a workflow",
 	}
+}
+
+func isWorkflowNeverExecTool(lowerName string) bool {
+	switch lowerName {
+	case "run_command", "bash", "shell", "exec", "terminal", "computer", "hoxi_computer",
+		"hoxi_schedule", "autonomy_lease", "autonomy_kill_switch", "approval_policy":
+		return true
+	}
+	return false
+}
+
+func isHoxiBrowserUploadSecret(s *Service, sessionID, dir string, args map[string]any) bool {
+	if s == nil || !isHoxiBrowserUploadCall(BuiltInBrowserMCPToolName, args) {
+		return false
+	}
+	_, _, destructive, externalDir := s.inspectHookToolRiskIn(sessionID, BuiltInBrowserMCPToolName, dir, args)
+	return destructive || externalDir
 }
 
 func workflowToolGrantKey(server, toolName string) string {
@@ -256,6 +507,7 @@ func (s *Service) hasWorkflowSessionGrant(sessionID string, meta WorkflowToolMet
 	if srv == "" || srv == "hoxi" ||
 		srv == BuiltInBrowserMCPServerName || srv == "hoxi_browser" ||
 		srv == BuiltInWorkflowMCPServerName || srv == "hoxi_workflow" ||
+		srv == BuiltInMediaMCPServerName || srv == "hoxi_media" ||
 		strings.ContainsAny(srv, " \t\r\n/\\") {
 		return false
 	}

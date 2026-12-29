@@ -115,12 +115,14 @@ func (g *Gateway) revokeBrowserMCPForSession(sessionID string) {
 	}
 	g.browserMCP.revoke(nil, sid)
 	g.workflowMCP.revoke(nil, sid)
+	g.mediaMCP.revoke(nil, sid)
 }
 
 func (g *Gateway) closeBrowserMCP() {
 	if g != nil {
 		g.browserMCP.revoke(nil, "")
 		g.workflowMCP.revoke(nil, "")
+		g.mediaMCP.revoke(nil, "")
 	}
 }
 
@@ -513,6 +515,7 @@ func (g *Gateway) callBrowserMCPTool(
 		}
 		return browserMCPToolResult(outText, nil, true), nil
 	}
+	g.maybeTriggerStandaloneBrowserHandoff(grant.sessionID, grant.directory, res.Metadata)
 	return browserMCPToolResult(res.Output, res.Media, false), nil
 }
 

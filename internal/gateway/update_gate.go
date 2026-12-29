@@ -64,7 +64,7 @@ func isInFlightRunnerHookPath(p string) bool {
 // belong to already-running agent turns and must be allowed to finish their
 // current step during a graceful restart drain window instead of failing with 503.
 func isInFlightToolBridgePath(p string) bool {
-	if p == browserMCPPath || p == "/api/hoxi/workflow/mcp" {
+	if p == browserMCPPath || p == "/api/hoxi/workflow/mcp" || p == mediaMCPPath {
 		return true
 	}
 	const workPrefix = "/api/hoxi/work/apps/"
@@ -434,6 +434,7 @@ func (g *Gateway) InflightBridgeToolCalls() []InflightBridgeCall {
 	}
 	out := g.browserMCP.activeCalls()
 	out = append(out, g.workflowMCP.activeCalls()...)
+	out = append(out, g.mediaMCP.activeCalls()...)
 	for _, ext := range g.extensions {
 		if drainExt, ok := ext.(RestartDrainExtension); ok {
 			out = append(out, drainExt.InflightToolCalls()...)
@@ -476,6 +477,9 @@ func (g *Gateway) WaitBridgeCallsDrained(ctx context.Context, maxWait time.Durat
 		return false
 	}
 	if !g.workflowMCP.waitDrained(ctx, rem()) {
+		return false
+	}
+	if !g.mediaMCP.waitDrained(ctx, rem()) {
 		return false
 	}
 	for _, ext := range g.extensions {
@@ -566,4 +570,5 @@ func (g *Gateway) ResumeAfterRestart(ctx context.Context) {
 	if g.orchestration != nil {
 		g.orchestration.ResumeAfterRestart(ctx)
 	}
+	g.RecoverDurableWorkflows(ctx)
 }
