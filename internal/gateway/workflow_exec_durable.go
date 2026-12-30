@@ -29,6 +29,7 @@ type workflowRunOptions struct {
 	Durable           bool
 	SuspendOnApproval bool
 	DurableRunID      string
+	ScheduleID        string
 	TraceID           string
 }
 
@@ -185,7 +186,27 @@ func (g *Gateway) validateWorkflowMCPResume(grant *workflowMCPGrant, runID strin
 	return nil
 }
 
+// A scheduled run may outlive a store lock wait, an approval or a restart.
+// Neither discovery nor dispatch may silently follow a new session binding.
+func (g *Gateway) checkScheduledWorkflowTarget(grant *workflowMCPGrant, opts workflowRunOptions) error {
+	if opts.ScheduleID == "" || (opts.AppID == "" && opts.StoreID == "") {
+		return nil
+	}
+	h := gatewaySchedulerHost{g: g}
+	return h.checkScheduleTarget(opts.AppID, opts.StoreID, grant.directory, grant.sessionID, false)
+}
+
 func (g *Gateway) resolveWorkflowScope(grant *workflowMCPGrant, opts workflowRunOptions) (appID, storeID, leaseID string) {
+	if opts.ScheduleID != "" && opts.AppID != "" {
+		// Use the same identity as the acquired lock, including for audits.
+		leaseID = opts.LeaseID
+		if g.runner != nil {
+			if scope, ok := g.runner.SessionAutonomyScope(grant.sessionID); ok && scope.AppID == opts.AppID && scope.StoreID == opts.StoreID {
+				leaseID = firstNonEmptyGateway(scope.LeaseID, leaseID)
+			}
+		}
+		return opts.AppID, opts.StoreID, leaseID
+	}
 	if boundApp, boundStore, boundLease, bound := g.resolveAuthoritativeSessionScope(grant); bound {
 		return boundApp, boundStore, firstNonEmptyGateway(boundLease, strings.TrimSpace(opts.LeaseID))
 	}

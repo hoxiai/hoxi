@@ -349,7 +349,19 @@ func (g *Gateway) executeDurableRunSync(ctx context.Context, runID string) (work
 	}
 	// A stopped caller must not leave a pending job that would run on the
 	// next restart. Gateway shutdown cancels runCtx, not the owning caller.
-	if ctx.Err() == context.Canceled && !g.isDurableWorkflowClosing() && !g.UpdateDraining() {
+	if cause := ctx.Err(); cause != nil && !g.isDurableWorkflowClosing() && !g.UpdateDraining() {
+		if cause == context.DeadlineExceeded {
+			// Preserve the busy result for the scheduler, but only after the
+			// skipped run can no longer be replayed at startup.
+			stopped, err := g.CancelDurableWorkflow(runID, "workflow deadline exceeded while waiting for store lock")
+			if err != nil {
+				return stopped, err
+			}
+			if lockErr != nil {
+				return stopped, lockErr
+			}
+			return stopped, cause
+		}
 		return g.CancelDurableWorkflow(runID, "workflow request cancelled while waiting for store lock")
 	}
 	if lockErr != nil {
@@ -398,6 +410,7 @@ func (g *Gateway) executeDurableRunSync(ctx context.Context, runID string) (work
 		Durable:           true,
 		SuspendOnApproval: true,
 		DurableRunID:      run.ID,
+		ScheduleID:        run.ScheduleID,
 		TraceID:           run.TraceID,
 	}
 	payload, _ := g.executeWorkflowCore(runCtx, grant, opts, nil)

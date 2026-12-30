@@ -209,6 +209,9 @@ func (g *Gateway) executeWorkflowCore(
 		wallBudget.Start()
 		defer wallBudget.Stop()
 	}
+	if err := g.checkScheduledWorkflowTarget(grant, opts); err != nil {
+		return map[string]any{"ok": false, "denied": true, "error": err.Error()}, true
+	}
 	catalog := g.discoverWorkflowCatalog(runCtx, grant)
 	byName := make(map[string]workflowToolEntry, len(catalog))
 	for _, entry := range catalog {
@@ -507,6 +510,11 @@ func (g *Gateway) executeWorkflowCore(
 		var res any
 		var callErr error
 		for {
+			if err := g.checkScheduledWorkflowTarget(grant, opts); err != nil {
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "denied": true, "error": err.Error()})
+				return
+			}
 			res, callErr = g.invokeWorkflowToolEntry(cbReq.Context(), grant, entry, callReq.Arguments, &sessionCache)
 			if callErr == nil && strings.EqualFold(toolName, runner.BuiltInBrowserMCPToolName) {
 				if sig, needsHandoff := extractBrowserHandoffSignal(res); needsHandoff {

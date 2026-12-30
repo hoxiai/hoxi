@@ -296,8 +296,7 @@ func (s *Service) StoreEvaluate(
 	}
 	opctx, stopOp := sc.browserOpCtx(ctx)
 	defer stopOp()
-	if sc.manual {
-		st, _ := sc.state(opctx)
+	if st := sc.baseState(); st.Manual {
 		return StoreEvaluateResult{State: st, Blocked: "manual_control"}, nil
 	}
 

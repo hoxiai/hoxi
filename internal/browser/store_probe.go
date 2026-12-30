@@ -119,14 +119,14 @@ func (s *Service) ProbeStore(ctx context.Context, session, directory string, p S
 		return out, denied
 	}
 	defer func() { <-sc.gate }()
-	if sc.manual || sc.extension != nil || sc.linkOnly {
+	if sc.manualReason() != "" || sc.extension != nil || sc.linkOnly {
 		return out, denied
 	}
 	sc.lastUsed = s.now()
 	if err = sc.start(ctx); err != nil {
 		return out, err
 	}
-	if sc.env.StoreID != p.StoreID || sc.browser == nil || !allow(p.URL, "") {
+	if sc.manualReason() != "" || sc.env.StoreID != p.StoreID || sc.browser == nil || !allow(p.URL, "") {
 		return out, denied
 	}
 	parent, stop := sc.browserOpCtx(ctx)
@@ -178,7 +178,13 @@ func runStoreProbe(parent context.Context, p StoreProbe, allow func(string, stri
   if(location.origin!==origin||document.readyState!=='complete')return null;
   const f=focus&&document.querySelector(focus); if(f)f.focus();
   const v=visible&&document.querySelector(visible);
-  const shown=!!v&&v.getClientRects().length>0&&getComputedStyle(v).visibility==='visible'&&Number(getComputedStyle(v).opacity)>0;
+  // Check the captured viewport without scrolling the assertion into view.
+  const shown=!!v&&((el,opts)=>{
+    if(el.checkVisibility&&!el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))return false;
+    const rect=el.getBoundingClientRect();
+    if(rect.bottom<=0||rect.right<=0||rect.top>=innerHeight||rect.left>=innerWidth)return false;
+    return (()=>{` + elementActionabilityJS + `})().status==='ok';
+  })(v,{checkOcclusion:true});
   return {width:innerWidth,height:innerHeight,focused:!!f&&document.activeElement===f,matched:shown&&(!text||(v.innerText||'').includes(text)),
    overflow:Math.max(0,document.documentElement.scrollWidth-document.documentElement.clientWidth),
    broken:Array.from(document.images).filter(i=>i.complete&&i.currentSrc&&!i.naturalWidth).length,

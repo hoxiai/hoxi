@@ -85,29 +85,72 @@ func (g *gatewayNativeAgent) runScopedTurn(ctx context.Context, turn *agent.Turn
 	return g.engine.RunTurn(ctx, *turn)
 }
 
-// Compatibility for the published v0.1.18 until the minimum SDK includes
-// SetAllowedHostTools. Filter typed requests before protocol serialization,
-// not JSON bytes, user prompts, or a shared tool registry.
-type legacyHostDriverFactory struct {
+// Project typed requests before protocol serialization, never mutate the
+// shared SDK tool registry or the conversation's stored messages.
+type nativeHostDriverFactory struct {
 	agent.DriverFactory
-	scopes *sync.Map
+	legacyScopes *sync.Map // only SDKs predating SetAllowedHostTools
 }
 
-func (f legacyHostDriverFactory) Create(proto llm.StreamProtocol) (agent.ModelDriver, error) {
+func (f nativeHostDriverFactory) Create(proto llm.StreamProtocol) (agent.ModelDriver, error) {
 	driver, err := f.DriverFactory.Create(proto)
 	if err != nil {
 		return nil, err
 	}
-	return legacyHostDriver{driver, f.scopes}, nil
+	return nativeHostDriver{driver, f.legacyScopes}, nil
 }
 
-type legacyHostDriver struct {
+type nativeHostDriver struct {
 	agent.ModelDriver
-	scopes *sync.Map
+	legacyScopes *sync.Map
 }
 
-func (d legacyHostDriver) BuildRequest(req agent.ModelRequest) (llm.StreamHTTPRequest, error) {
-	value, _ := d.scopes.Load(req.SessionID)
+func (d nativeHostDriver) BuildRequest(req agent.ModelRequest) (llm.StreamHTTPRequest, error) {
+	if d.legacyScopes != nil {
+		d.applyLegacyScope(&req)
+	}
+	// The tagged v0.1.23 SDK predates the browser's network/snapshot
+	// options. Reuse the gateway schema only for an already exposed tool.
+	for i, tool := range req.Tools {
+		switch tool.Name {
+		case "hoxi_browser":
+			props, _ := tool.Parameters["properties"].(map[string]any)
+			if props["minBodyBytes"] == nil {
+				req.Tools = slices.Clone(req.Tools)
+				req.Tools[i].Parameters = browserMCPToolDefinition()["inputSchema"].(map[string]any)
+			}
+		case "load_host_tool":
+			req.Messages = projectHostLoads(req.Messages, currentBrowserLoad)
+		}
+	}
+	return d.ModelDriver.BuildRequest(req)
+}
+
+func currentBrowserLoad(name string, result agent.ContentBlock) string {
+	const marker = "\ncall_host_tool name=hoxi_browser, args schema: "
+	text := result.Text
+	if result.IsError || name != "hoxi_browser" || strings.Contains(text, `"minBodyBytes"`) {
+		return text
+	}
+	prefix, rest, ok := strings.Cut(text, marker)
+	if !ok {
+		return text
+	}
+	// Keep the SDK's safety instructions verbatim. Never expand an error,
+	// unavailable tool or a compacted result back into a live schema.
+	old, suffix, ok := strings.Cut(rest, "\n")
+	if !ok || !json.Valid([]byte(old)) || !strings.Contains(suffix, "<hoxi_tool_safety>") {
+		return text
+	}
+	schema, err := json.Marshal(browserMCPToolDefinition()["inputSchema"])
+	if err != nil {
+		return text
+	}
+	return prefix + marker + string(schema) + "\n" + suffix
+}
+
+func (d nativeHostDriver) applyLegacyScope(req *agent.ModelRequest) {
+	value, _ := d.legacyScopes.Load(req.SessionID)
 	names, _ := value.([]string) // No active turn: expose no optional tools.
 	// Gateway root turns never set CacheKey; v0.1.18 sets it only for
 	// subtasks (including the hashed form for long session IDs). This can
@@ -116,10 +159,9 @@ func (d legacyHostDriver) BuildRequest(req agent.ModelRequest) (llm.StreamHTTPRe
 		names = slices.DeleteFunc(slices.Clone(names), func(s string) bool { return s == "hoxi_schedule" })
 	}
 	if !slices.Contains(names, "hoxi_tools") || !slices.Contains(names, "hoxi_schedule") {
-		filterLegacyHostTools(&req, names)
+		filterLegacyHostTools(req, names)
 		req.Messages = legacyHostHistory(req.Messages, names)
 	}
-	return d.ModelDriver.BuildRequest(req)
 }
 
 const legacyHostNames = "hoxi_browser, hoxi_computer, hoxi_data, hoxi_schedule, hoxi_tools, hoxi_image, hoxi_video, hoxi_speech"
@@ -169,9 +211,21 @@ func filterLegacyHostTools(req *agent.ModelRequest, names []string) {
 }
 
 func legacyHostHistory(messages []agent.Message, names []string) []agent.Message {
+	cloud := slices.Contains(names, "hoxi_tools")
+	return projectHostLoads(messages, func(name string, result agent.ContentBlock) string {
+		if !slices.Contains(names, name) {
+			return "[Previously loaded host tool is unavailable.]"
+		}
+		if !cloud {
+			return legacyMediaHints.Replace(result.Text)
+		}
+		return result.Text
+	})
+}
+
+func projectHostLoads(messages []agent.Message, project func(string, agent.ContentBlock) string) []agent.Message {
 	// Match by call ID, not result text: a read of source code or a user
 	// message may happen to quote the exact same schema.
-	cloud := slices.Contains(names, "hoxi_tools")
 	loads := make(map[string]string)
 	cloned := false
 	for i, msg := range messages {
@@ -189,11 +243,7 @@ func legacyHostHistory(messages []agent.Message, names []string) []agent.Message
 			if msg.Role != agent.RoleUser || b.Type != agent.ContentToolResult || !ok {
 				continue
 			}
-			if !slices.Contains(names, name) {
-				b.Text = "[Previously loaded host tool is unavailable.]"
-			} else if !cloud {
-				b.Text = legacyMediaHints.Replace(b.Text)
-			}
+			b.Text = project(name, b)
 			if b.Text == msg.Content[j].Text {
 				continue
 			}

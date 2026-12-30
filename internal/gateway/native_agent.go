@@ -93,8 +93,12 @@ func newGatewayNativeAgent(
 		skillCatalog:  skillCatFn,
 		revBySess:     make(map[string]*agent.FileRevisionTracker),
 	}
+	drivers := nativeHostDriverFactory{DriverFactory: agent.NewDefaultDriverFactory()}
 	if _, ok := any(&agent.TurnRequest{}).(nativeHostToolLimiter); !ok {
-		agent.WithDriverFactory(legacyHostDriverFactory{agent.NewDefaultDriverFactory(), &native.legacyScopes})(native.engine)
+		drivers.legacyScopes = &native.legacyScopes
+	}
+	if hostFn != nil || drivers.legacyScopes != nil {
+		agent.WithDriverFactory(drivers)(native.engine)
 	}
 	return native
 }

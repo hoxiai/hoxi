@@ -13,8 +13,24 @@ import (
 	"github.com/hoxiai/hoxi/internal/runner"
 	"github.com/hoxiai/hoxi/internal/scheduler"
 	"github.com/hoxiai/hoxi/internal/statusbar"
+	"github.com/hoxiai/hoxi/internal/workflow"
 	"github.com/hoxiai/hoxi/internal/worktree"
 )
+
+type scheduledStoreFixture struct {
+	stubDerivedExt
+	runner *runner.Service
+}
+
+func (s *scheduledStoreFixture) PrepareScheduledSession(app, store, dir, id string, fresh bool) error {
+	if app != "1688" || store != "store-1688-sched" {
+		return scheduler.ErrInvalidSchedule
+	}
+	if fresh {
+		return s.runner.BindSessionAutonomyScope(id, runner.AutonomySessionScope{AppID: app, StoreID: store})
+	}
+	return nil
+}
 
 func TestGatewaySchedulerDeclarativeTriggerRunsDurableWorkflowWithStoreLock(t *testing.T) {
 	home := t.TempDir()
@@ -25,6 +41,7 @@ func TestGatewaySchedulerDeclarativeTriggerRunsDurableWorkflowWithStoreLock(t *t
 	t.Cleanup(runnerSvc.CloseAll)
 
 	gw := NewExtensionTestGateway(ws, runnerSvc, nil)
+	gw.AttachExtension(&scheduledStoreFixture{runner: runnerSvc})
 	gw.SetWSBaseURL("ws://127.0.0.1:5491")
 	gw.SetGatewayToken("tok_sched_wf")
 	gw.initDurableWorkflows()
@@ -99,6 +116,21 @@ func TestGatewaySchedulerDeclarativeTriggerRunsDurableWorkflowWithStoreLock(t *t
 	if busyErr != nil || busyRes.Status != scheduler.StatusSkippedBusy {
 		t.Fatalf("expected StatusSkippedBusy under store lock contention, got res=%+v err=%v", busyRes, busyErr)
 	}
+	if run, ok := gw.DurableWorkflowStore().Get(busyRes.RunID); !ok || !run.Status.IsTerminal() || run.CompletedAt == 0 {
+		t.Errorf("skipped workflow left resumable: %s", run.Status)
+	}
+	if plan := gw.DurableWorkflowStore().PlanStartupRecovery(); len(plan.ResumableRunIDs) != 0 {
+		t.Errorf("skipped workflow in startup plan: %v", plan.ResumableRunIDs)
+	}
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	interrupted, err := host.RunDurableWorkflow(stopped, scheduler.DurableWorkflowInput{
+		ScheduleID: declResp.Schedule.ID, SessionID: busyRes.SessionID, Directory: ws,
+		AppID: "1688", StoreID: "store-1688-sched", Script: `result = False`,
+	})
+	if err != nil || interrupted.Status != scheduler.StatusInterrupted {
+		t.Errorf("stop should not count as failure: %+v %v", interrupted, err)
+	}
 	fgLock.Release()
 
 	// 4. Trigger RunNow via scheduler -> runs Durable Workflow to completion!
@@ -143,5 +175,24 @@ func TestGatewaySchedulerDeclarativeTriggerRunsDurableWorkflowWithStoreLock(t *t
 	planSess, ok := runnerSvc.Store().Meta(planRes.SessionID)
 	if !ok || planSess.Mode != "plan" {
 		t.Fatalf("expected created session mode='plan', got ok=%v meta=%+v", ok, planSess)
+	}
+	if scope, ok := runnerSvc.SessionAutonomyScope(planRes.SessionID); !ok || scope.StoreID != "store-1688-sched" {
+		t.Errorf("new workflow session not bound: %+v", scope)
+	}
+	// Recovery must revalidate the persisted target, not silently take the
+	// session's new store after locking the old one.
+	queued, err := gw.createDurableWorkflow(workflow.CreateRunInput{
+		ScheduleID: declResp.Schedule.ID, SessionID: planRes.SessionID, Directory: ws,
+		AppID: "1688", StoreID: "store-1688-sched", Script: `result = 'wrong store'`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runnerSvc.BindSessionAutonomyScope(planRes.SessionID, runner.AutonomySessionScope{AppID: "1688", StoreID: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := gw.ResumeDurableWorkflow(t.Context(), queued.ID, true)
+	if err != nil || resumed.Status != workflow.StatusFailed || resumed.Result != nil {
+		t.Fatalf("rebound session executed: %+v %v", resumed, err)
 	}
 }

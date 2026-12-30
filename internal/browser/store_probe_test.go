@@ -34,6 +34,13 @@ func TestStoreProbeChrome(t *testing.T) {
 			http.Redirect(w, r, "https://other.example.org/", 302)
 		case "/missing.png":
 			http.NotFound(w, r)
+		case "/visibility":
+			_, _ = w.Write([]byte(`<!doctype html><link rel="icon" href="data:,">
+			<div style="opacity:0"><span id="transparent">ready</span></div>
+			<div style="height:0;overflow:hidden"><div id="clipped">ready</div></div>
+			<div id="zero" style="width:0;height:0"></div>
+			<div style="position:relative"><span id="covered">ready</span><div style="position:absolute;inset:0;background:white"></div></div>
+			<div id="outside" style="position:absolute;top:2000px">ready</div>`))
 		default:
 			w.Header().Set("Content-Type", "text/html")
 			_, _ = w.Write([]byte(`<!doctype html><link rel="icon" href="data:,"><style>body{margin:0}#card{width:600px}#hint{display:none}input:focus+#hint{display:block}</style><div id="card"><input id="q"><span id="hint">ready</span></div>`))
@@ -76,5 +83,12 @@ func TestStoreProbeChrome(t *testing.T) {
 	p.URL = origin + "/redirect"
 	if got, err := runStoreProbe(parent, p, allow, nil); err == nil || len(got.PNG) != 0 {
 		t.Fatal("redirect escaped")
+	}
+	p.URL, p.Focus, p.Contains = origin+"/visibility", "", ""
+	for _, selector := range []string{"#transparent", "#clipped", "#zero", "#covered", "#outside"} {
+		p.Visible = selector
+		if got, err := runStoreProbe(parent, p, allow, nil); err != nil || got.Matched {
+			t.Errorf("%s: matched=%v err=%v", p.Visible, got.Matched, err)
+		}
 	}
 }

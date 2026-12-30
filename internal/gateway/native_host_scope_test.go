@@ -119,6 +119,70 @@ type hostScopeStream struct {
 	overflow bool
 }
 
+// The standalone tagged SDK and workspace SDK must advertise the same
+// browser capabilities, including the default deferred loader path.
+func TestNativeBrowserSchemaOnWire(t *testing.T) {
+	t.Setenv("HOXI_HOME", t.TempDir())
+	for _, loading := range []string{"eager", "on-demand"} {
+		t.Run(loading, func(t *testing.T) {
+			ws := t.TempDir()
+			if err := os.WriteFile(filepath.Join(ws, "hoxi.json"), []byte(`{"hostToolLoading":"`+loading+`"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			stream := &hostScopeStream{}
+			stream.call = `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"load","function":{"name":"load_host_tool","arguments":"{\"name\":\"hoxi_browser\"}"}}]}}]}`
+			native := newGatewayNativeAgent(stream, nil, nil, nil, nil, (&Gateway{}).invokeNativeHostTool)
+			if err := native.RunTurn(t.Context(), runner.NativeTurnRequest{
+				WorktreeDir: ws, SessionID: "ses_browser_schema", Mode: "build", UserPrompt: "inspect",
+				ProviderID: "openai", ModelID: "gpt-5",
+				PermissionHook: func(context.Context, runner.NativePermissionRequest) error { return nil },
+			}); err != nil {
+				t.Fatal(err)
+			}
+			body := stream.bodies[0]
+			if loading == "on-demand" {
+				if len(stream.bodies) != 2 || strings.Contains(body, "minBodyBytes") {
+					t.Fatal("browser schema must be deferred until load_host_tool")
+				}
+				body = stream.bodies[1]
+				if !strings.Contains(body, "call_host_tool name=hoxi_browser") || !strings.Contains(body, "hoxi_tool_safety") {
+					t.Fatal("missing browser loader result or safety instructions")
+				}
+			}
+			for _, field := range []string{"scope", "maxControls", "frame", "maxTextChars", "saveTo", "waitForHiddenText", "waitForSelector", "resourceTypes", "excludeUrl", "minBodyBytes"} {
+				if !strings.Contains(body, field) {
+					t.Errorf("missing browser parameter %s", field)
+				}
+			}
+		})
+	}
+}
+
+func TestBrowserLoadProjectionPreservesUnrelatedResults(t *testing.T) {
+	const text = "browser\ncall_host_tool name=hoxi_browser, args schema: {\"type\":\"object\"}\n\n<hoxi_tool_safety>keep</hoxi_tool_safety>"
+	load := agent.ContentBlock{Type: agent.ContentToolUse, ID: "load", Name: "load_host_tool", Input: json.RawMessage(`{"name":"hoxi_browser"}`)}
+	failed := load
+	failed.ID = "failed"
+	history := []agent.Message{
+		{Role: agent.RoleAssistant, Content: []agent.ContentBlock{load, failed, {Type: agent.ContentToolUse, ID: "read", Name: "read"}}},
+		{Role: agent.RoleUser, Content: []agent.ContentBlock{
+			{Type: agent.ContentToolResult, ToolUseID: "load", Text: text},
+			{Type: agent.ContentToolResult, ToolUseID: "failed", IsError: true, Text: text},
+			{Type: agent.ContentToolResult, ToolUseID: "read", Text: text},
+			{Type: agent.ContentText, Text: text},
+		}},
+	}
+	got := projectHostLoads(history, currentBrowserLoad)[1].Content
+	if !strings.Contains(got[0].Text, `"minBodyBytes"`) || !strings.HasSuffix(got[0].Text, "<hoxi_tool_safety>keep</hoxi_tool_safety>") {
+		t.Fatal("schema projection lost browser fields or safety instructions")
+	}
+	for i, b := range history[1].Content {
+		if b.Text != text || (i != 0 && got[i].Text != text) {
+			t.Fatalf("changed stored history or unrelated result at %d", i)
+		}
+	}
+}
+
 func (s *hostScopeStream) OpenStream(ctx context.Context, req llm.StreamHTTPRequest) (*http.Response, error) {
 	s.bodies = append(s.bodies, string(req.Body))
 	if !s.overflow {

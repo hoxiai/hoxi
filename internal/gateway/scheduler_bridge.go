@@ -120,8 +120,17 @@ type ScheduledSessionExtension interface {
 }
 
 func (h *gatewaySchedulerHost) checkScheduleTarget(appID, storeID, directory, sessionID string, fresh bool) error {
+	if appID == "" && storeID == "" {
+		return nil
+	}
 	if appID == "" {
 		return errors.New("scheduled store requires an app")
+	}
+	if exists, dir := h.SessionExists(sessionID); !exists || !sameDirectory(dir, directory) {
+		return errors.New("scheduled session workspace changed")
+	}
+	if scope, ok := h.g.runner.SessionAutonomyScope(sessionID); ok && (scope.AppID != appID || scope.StoreID != storeID) {
+		return errors.New("scheduled session autonomy target changed")
 	}
 	for _, ext := range h.g.extensions {
 		if target, ok := ext.(ScheduledSessionExtension); ok {
@@ -212,14 +221,8 @@ func (h *gatewaySchedulerHost) RunTurn(ctx context.Context, sessionID string, re
 	if h.g == nil || h.g.runner == nil {
 		return "", errors.New("runner is unavailable")
 	}
-	if req.AppID != "" || req.StoreID != "" {
-		exists, dir := h.SessionExists(sessionID)
-		if !exists || filepath.Clean(dir) != filepath.Clean(req.Directory) {
-			return "", errors.New("scheduled session workspace changed")
-		}
-		if err := h.checkScheduleTarget(req.AppID, req.StoreID, req.Directory, sessionID, false); err != nil {
-			return "", err
-		}
+	if err := h.checkScheduleTarget(req.AppID, req.StoreID, req.Directory, sessionID, false); err != nil {
+		return "", err
 	}
 	turn := runner.PromptRequest{
 		Text:    req.Prompt,
@@ -302,18 +305,22 @@ func (h *gatewaySchedulerHost) RunDurableWorkflow(ctx context.Context, req sched
 	}
 	mode := firstNonEmptyGateway(req.Mode, "build")
 	sessionID := strings.TrimSpace(req.SessionID)
-	if sessionID == "" && h.g.runner != nil {
-		info, _, err := h.g.runner.CreateSession(runner.CreateSessionRequest{
+	if sessionID == "" {
+		created, err := h.CreateSession(ctx, scheduler.CreateSessionInput{
 			Title:      "[Workflow Trigger] " + firstNonEmptyGateway(req.AppID+"/"+req.StoreID, req.ScheduleID),
 			Directory:  req.Directory,
 			ScheduleID: req.ScheduleID,
+			AppID:      req.AppID,
+			StoreID:    req.StoreID,
 			Runtime:    string(runner.RuntimeNative),
 			Mode:       mode,
-		}, req.Directory)
+		})
 		if err != nil {
 			return scheduler.DurableWorkflowResult{}, err
 		}
-		sessionID = info.ID
+		sessionID = created
+	} else if err := h.checkScheduleTarget(req.AppID, req.StoreID, req.Directory, sessionID, false); err != nil {
+		return scheduler.DurableWorkflowResult{}, err
 	}
 	run, err := h.g.StartDurableWorkflow(ctx, workflow.CreateRunInput{
 		SessionID:      sessionID,
@@ -340,6 +347,8 @@ func (h *gatewaySchedulerHost) RunDurableWorkflow(ctx context.Context, req sched
 		return scheduler.DurableWorkflowResult{RunID: run.ID, SessionID: sessionID, Status: scheduler.StatusError}, err
 	}
 	switch run.Status {
+	case workflow.StatusCancelled:
+		return scheduler.DurableWorkflowResult{RunID: run.ID, SessionID: sessionID, Status: scheduler.StatusInterrupted, Summary: run.Error}, nil
 	case workflow.StatusCompleted:
 		summary := "Durable workflow completed"
 		if run.Result != nil {

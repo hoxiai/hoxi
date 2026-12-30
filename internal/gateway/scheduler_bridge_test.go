@@ -47,6 +47,16 @@ func TestScheduleExplicitTargetFailsClosed(t *testing.T) {
 	if exists, _ := host.SessionExists(ext.created); exists {
 		t.Fatal("failed binding left an unscoped conversation behind")
 	}
+	ext.created = ""
+	_, err = host.RunDurableWorkflow(t.Context(), scheduler.DurableWorkflowInput{
+		ScheduleID: "schedule", Directory: dir, AppID: "demo", StoreID: "store", Script: `result = 1`,
+	})
+	if err == nil || ext.created == "" {
+		t.Fatal("workflow did not enforce explicit binding")
+	}
+	if exists, _ := host.SessionExists(ext.created); exists {
+		t.Fatal("failed workflow binding left an unscoped conversation behind")
+	}
 }
 
 func TestInvokeNativeScheduleToolCreateBindAndRecursionBlock(t *testing.T) {

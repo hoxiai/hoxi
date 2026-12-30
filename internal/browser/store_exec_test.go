@@ -222,4 +222,11 @@ func TestStoreBrowserChromeSmoke(t *testing.T) {
 	if !strings.Contains(evalRes.RawJSON, "ready-1688") {
 		t.Fatalf("unexpected StoreEvaluate payload: %s", evalRes.RawJSON)
 	}
+	sc.activity.mu.Lock()
+	sc.activity.view.Pending = true
+	sc.activity.mu.Unlock()
+	blocked, err := svc.StoreEvaluate(ctx, "workstore_default", dir, `document.title`, StoreEvaluateOptions{}, nil)
+	if err != nil || blocked.Blocked != "manual_control" || blocked.State.ManualReason != "control_pending" || blocked.RawJSON != "" || len(blocked.State.Tabs) != 0 {
+		t.Fatalf("pending takeover did not block store evaluation: %+v, %v", blocked, err)
+	}
 }
