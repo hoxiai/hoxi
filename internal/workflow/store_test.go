@@ -229,3 +229,82 @@ func TestDurableWorkflowStoreDeepCloneAndConcurrentUpdatesNoRace(t *testing.T) {
 		t.Fatalf("expected UpdatedAt rolled back to %d, got %d", beforeFail.UpdatedAt, afterFail.UpdatedAt)
 	}
 }
+
+func TestDurableWorkflowRecoveryMetadataExposesResumableRunIDs(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "durable-workflows.json")
+	st := NewStore(storePath)
+
+	rAuto, err := st.Create(CreateRunInput{
+		SessionID:    "ses_rec_a",
+		Directory:    "/tmp/ws",
+		Script:       `result = {"ok": True}`,
+		ResumePolicy: ResumePolicyAuto,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = st.Update(rAuto.ID, func(r *RunRecord) error {
+		r.Status = StatusRunning
+		return nil
+	})
+
+	rConfirm, err := st.Create(CreateRunInput{
+		SessionID:    "ses_rec_a",
+		Directory:    "/tmp/ws",
+		Script:       `result = {"ok": True}`,
+		ResumePolicy: ResumePolicyConfirm,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = st.Update(rConfirm.ID, func(r *RunRecord) error {
+		r.Status = StatusRunning
+		return nil
+	})
+
+	rDone, err := st.Create(CreateRunInput{
+		SessionID: "ses_rec_a",
+		Directory: "/tmp/ws",
+		Script:    `result = {"ok": True}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = st.Update(rDone.ID, func(r *RunRecord) error {
+		r.Status = StatusCompleted
+		return nil
+	})
+
+	rOther, err := st.Create(CreateRunInput{
+		SessionID: "ses_rec_b",
+		Directory: "/tmp/ws",
+		Script:    `result = {"ok": True}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = st.Suspend(rOther.ID, SuspensionInfo{Kind: "handoff", HandoffID: "bhf_1"})
+
+	// Simulated restart: re-open store from disk.
+	st2 := NewStore(storePath)
+	plan := st2.PlanStartupRecovery()
+	if len(plan.ResumableRunIDs) != 3 {
+		t.Fatalf("expected 3 resumable run IDs (excluding completed), got %+v", plan.ResumableRunIDs)
+	}
+
+	metaA := st2.RecoveryMetadata("ses_rec_a")
+	if metaA.RecoveredAt <= 0 || len(metaA.ResumableRunIDs) != 2 {
+		t.Fatalf("unexpected recovery metadata for ses_rec_a: %+v", metaA)
+	}
+	if len(metaA.AutoResumedIDs) != 1 || metaA.AutoResumedIDs[0] != rAuto.ID {
+		t.Fatalf("expected AutoResumedIDs=[%s], got %+v", rAuto.ID, metaA.AutoResumedIDs)
+	}
+	if len(metaA.NeedsConfirmIDs) != 1 || metaA.NeedsConfirmIDs[0] != rConfirm.ID {
+		t.Fatalf("expected NeedsConfirmIDs=[%s], got %+v", rConfirm.ID, metaA.NeedsConfirmIDs)
+	}
+
+	bySession := st2.ResumableRunIDsBySession()
+	if len(bySession["ses_rec_a"]) != 2 || len(bySession["ses_rec_b"]) != 1 || bySession["ses_rec_b"][0] != rOther.ID {
+		t.Fatalf("unexpected ResumableRunIDsBySession: %+v", bySession)
+	}
+}

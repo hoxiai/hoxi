@@ -24,7 +24,21 @@ type trackedControlState struct {
 type tabSnapshotSummary struct {
 	URL      string
 	Title    string
+	Scope    string
 	Controls map[string]trackedControlState
+}
+
+func snapshotSummaryCacheKey(tabID, scopeMode string) string {
+	return tabID + "\x00" + normalizeSnapshotScope(scopeMode)
+}
+
+func snapshotScopeFromMap(snap map[string]any, fallback string) string {
+	if snap != nil {
+		if raw, ok := snap["scope"].(string); ok && strings.TrimSpace(raw) != "" {
+			return normalizeSnapshotScope(raw)
+		}
+	}
+	return normalizeSnapshotScope(fallback)
 }
 
 const maxDiffEntriesPerBucket = 20
@@ -45,10 +59,16 @@ func controlDiffKey(cm map[string]any) string {
 	return strings.Join([]string{frame, tag, role, text, ref}, "|")
 }
 
-func summarizeSnapshot(url, title string, snap map[string]any) tabSnapshotSummary {
+func summarizeSnapshot(url, title string, snap map[string]any, scopeMode ...string) tabSnapshotSummary {
+	effScope := snapshotScopeFull
+	if len(scopeMode) > 0 {
+		effScope = normalizeSnapshotScope(scopeMode[0])
+	}
+	effScope = snapshotScopeFromMap(snap, effScope)
 	sum := tabSnapshotSummary{
 		URL:      strings.TrimSpace(url),
 		Title:    strings.TrimSpace(title),
+		Scope:    effScope,
 		Controls: make(map[string]trackedControlState),
 	}
 	if snap == nil {
@@ -59,6 +79,11 @@ func summarizeSnapshot(url, title string, snap map[string]any) tabSnapshotSummar
 		cm, ok := item.(map[string]any)
 		if !ok {
 			continue
+		}
+		if effScope == snapshotScopeMain {
+			if outside, _ := cm["outsideScope"].(bool); outside {
+				continue
+			}
 		}
 		k := controlDiffKey(cm)
 		if k == "" {
@@ -208,25 +233,36 @@ func computeSnapshotDiff(prev, cur tabSnapshotSummary) map[string]any {
 			diff["changedTruncated"] = len(updated) - capN
 		}
 	}
+	if cur.Scope == snapshotScopeMain {
+		diff["scope"] = snapshotScopeMain
+	}
 	diff["changed"] = changed
 	return diff
 }
 
-// recordAndDiffSnapshot stores the current tab's snapshot summary and returns
-// a compact diff against the prior snapshot for that tab (nil on first capture).
-func (sc *scope) recordAndDiffSnapshot(tabID, url, title string, snap map[string]any) map[string]any {
+// recordAndDiffSnapshot stores the current tab's snapshot summary (scoped by
+// snapshot scope so out-of-scope background noise changes never expand into
+// spurious diffs) and returns a compact diff against the prior snapshot for
+// that tab and scope (nil on first capture).
+func (sc *scope) recordAndDiffSnapshot(tabID, url, title string, snap map[string]any, scopeMode ...string) map[string]any {
 	if sc == nil || tabID == "" || snap == nil {
 		return nil
 	}
-	cur := summarizeSnapshot(url, title, snap)
+	fallback := snapshotScopeFull
+	if len(scopeMode) > 0 {
+		fallback = scopeMode[0]
+	}
+	effScope := snapshotScopeFromMap(snap, fallback)
+	cur := summarizeSnapshot(url, title, snap, effScope)
+	cacheKey := snapshotSummaryCacheKey(tabID, effScope)
 	sc.tabMu.Lock()
 	if sc.lastSnapshots == nil {
 		sc.lastSnapshots = make(map[string]tabSnapshotSummary)
 	}
-	prev, hadPrev := sc.lastSnapshots[tabID]
-	sc.lastSnapshots[tabID] = cur
+	prev, hadPrev := sc.lastSnapshots[cacheKey]
+	sc.lastSnapshots[cacheKey] = cur
 	sc.tabMu.Unlock()
-	if !hadPrev {
+	if !hadPrev || prev.Scope != cur.Scope {
 		return nil
 	}
 	return computeSnapshotDiff(prev, cur)
@@ -238,6 +274,8 @@ func (sc *scope) deleteLastSnapshot(tabID string) {
 	}
 	sc.tabMu.Lock()
 	delete(sc.lastSnapshots, tabID)
+	delete(sc.lastSnapshots, snapshotSummaryCacheKey(tabID, snapshotScopeFull))
+	delete(sc.lastSnapshots, snapshotSummaryCacheKey(tabID, snapshotScopeMain))
 	sc.tabMu.Unlock()
 }
 
@@ -289,8 +327,9 @@ func (sc *scope) attachPostActionSnapshot(ctx context.Context, state State, acti
 	if result["activeDialog"] != nil || result["handoffRequired"] != nil {
 		return
 	}
+	scopeMode := normalizeSnapshotScope(action.Scope)
 	if existingSnap, ok := result["snapshot"].(map[string]any); ok {
-		if diff := sc.recordAndDiffSnapshot(state.TabID, state.URL, state.Title, existingSnap); diff != nil {
+		if diff := sc.recordAndDiffSnapshot(state.TabID, state.URL, state.Title, existingSnap, scopeMode); diff != nil {
 			result["snapshotDiff"] = diff
 		}
 		return
@@ -301,13 +340,18 @@ func (sc *scope) attachPostActionSnapshot(ctx context.Context, state State, acti
 	}
 	snapCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	snapRes, err := sc.performSnapshotWithOpts(snapCtx, true, action.MaxTextChars)
+	snapRes, err := sc.performSnapshotWithOpts(snapCtx, true, action.MaxTextChars, snapshotOptions{
+		ViewportOnly: true,
+		MaxTextChars: action.MaxTextChars,
+		Scope:        scopeMode,
+		MaxControls:  resolveSnapshotMaxControls(action.MaxControls),
+	})
 	if err != nil || snapRes == nil {
 		return
 	}
 	if snap, ok := snapRes["snapshot"].(map[string]any); ok {
 		result["snapshot"] = snap
-		if diff := sc.recordAndDiffSnapshot(state.TabID, state.URL, state.Title, snap); diff != nil {
+		if diff := sc.recordAndDiffSnapshot(state.TabID, state.URL, state.Title, snap, scopeMode); diff != nil {
 			result["snapshotDiff"] = diff
 		}
 	}

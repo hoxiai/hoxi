@@ -137,6 +137,17 @@ type RunFilter struct {
 	Limit     int
 }
 
+// RecoveryMetadata summarizes non-terminal durable workflows that survived a
+// service restart and remain resumable (automatically or via one-click resume).
+type RecoveryMetadata struct {
+	RecoveredAt        int64    `json:"recoveredAt,omitempty"`
+	ResumableRunIDs    []string `json:"resumableRunIds"`
+	AutoResumedIDs     []string `json:"autoResumedIds,omitempty"`
+	NeedsConfirmIDs    []string `json:"needsConfirmIds,omitempty"`
+	PendingApprovalIDs []string `json:"pendingApprovalIds,omitempty"`
+	PendingHandoffIDs  []string `json:"pendingHandoffIds,omitempty"`
+}
+
 // StoreLockInfo describes the active holder of an (appId, storeId) write/browser lock.
 type StoreLockInfo struct {
 	AppID      string `json:"appId"`

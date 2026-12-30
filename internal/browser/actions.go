@@ -521,7 +521,7 @@ func (sc *scope) performInDir(ctx context.Context, callerDir string, a Action) (
 		}
 		return map[string]any{"located": loc}, nil
 	case "network":
-		return sc.performNetwork(ctx, a), nil
+		return sc.performNetworkAction(ctx, callerDir, a)
 	case "downloads":
 		return sc.performDownloads(ctx, a)
 	case "diagnostics":
@@ -544,7 +544,7 @@ func (sc *scope) performInDir(ctx context.Context, callerDir string, a Action) (
 		}
 		return sc.performScreenshot(ctx, a.Annotate)
 	case "snapshot":
-		return sc.performSnapshot(ctx, a.ViewportOnly, a.MaxTextChars)
+		return sc.performSnapshotAction(ctx, a)
 	case "evaluate":
 		return sc.performEvaluateAction(ctx, callerDir, a)
 	case "tab_new":

@@ -166,7 +166,9 @@ func (s *Service) ForgetSession(sessionID string) int64 {
 		<-sc.gate
 	}
 
-	freed := forgetBackgroundSession(s.currentProfileRoot(), sessionID)
+	root := s.currentProfileRoot()
+	forgetModeSession(root, sessionID)
+	freed := forgetBackgroundSession(root, sessionID)
 	for _, path := range s.sessionProfileDirs(sessionID) {
 		size := dirBytes(path)
 		if os.RemoveAll(path) == nil {

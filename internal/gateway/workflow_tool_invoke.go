@@ -77,7 +77,7 @@ func (g *Gateway) invokeWorkflowToolEntry(
 		if browserTok == "" {
 			return nil, errors.New("browser runtime unavailable")
 		}
-		rawArgs, _ := json.Marshal(callArgs)
+		rawArgs, _ := json.Marshal(stripBrowserPolicyOnlyArgs(callArgs))
 		q := url.Values{}
 		q.Set("sessionID", grant.sessionID)
 		q.Set("directory", grant.directory)
@@ -219,12 +219,12 @@ func (g *Gateway) invokeWorkflowToolEntry(
 			return nil, errors.New(joined)
 		}
 		if rpc.Result.StructuredContent != nil {
-			return rpc.Result.StructuredContent, nil
+			return g.maybeSignWorkAppReadOnlyScript(grant, entry, rpc.Result.StructuredContent), nil
 		}
 		if strings.TrimSpace(joined) != "" {
 			var parsed any
 			if json.Unmarshal([]byte(strings.TrimSpace(joined)), &parsed) == nil {
-				return parsed, nil
+				return g.maybeSignWorkAppReadOnlyScript(grant, entry, parsed), nil
 			}
 		}
 		return joined, nil

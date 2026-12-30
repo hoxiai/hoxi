@@ -14,11 +14,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/chromedp/cdproto/network"
-	"github.com/chromedp/chromedp"
 )
 
 const (
-	maxNetworkEntries     = 60
+	maxNetworkEntries     = 200
 	maxNetworkBodies      = 5
 	maxNetworkBodyBytes   = 4096
 	maxNetworkScanBytes   = maxNetworkBodyBytes * 4
@@ -36,6 +35,7 @@ type NetworkEntry struct {
 	ResourceType  string            `json:"resourceType,omitempty"`
 	Status        int               `json:"status,omitempty"`
 	MimeType      string            `json:"mimeType,omitempty"`
+	BodyBytes     int               `json:"bodyBytes,omitempty"`
 	DurationMs    int64             `json:"durationMs,omitempty"`
 	Failed        bool              `json:"failed,omitempty"`
 	ErrorText     string            `json:"errorText,omitempty"`
@@ -46,17 +46,20 @@ type NetworkEntry struct {
 	startedAt     time.Time
 }
 
-const secretJSONFieldNames = `token|auth_?token|access_?token|refresh_?token|id_?token|csrf_?token|session_?token|api_?key|secret|password|passwd|passphrase|private_?key|client_?secret|session_?id|set-?cookie|cookie|authorization`
+const secretJSONFieldNames = `token|auth_?token|access_?token|refresh_?token|id_?token|csrf_?token|x-?csrf-?token|session_?token|api_?key|app_?key|access_?key|secret_?key|sign|signature|_?m_h5_tk|_?tb_token_?|secret|password|passwd|passphrase|private_?key|client_?secret|session_?id|set-?cookie|cookie|authorization`
 
 var (
-	sensitiveQueryKeyRe   = regexp.MustCompile(`(?i)(token|key|secret|auth|sig|signature|code|passw|pwd|session|cookie|jwt|cred|nonce|csrf)`)
-	sensitiveEndpointRe   = regexp.MustCompile(`(?i)(/auth|/login|/signin|/oauth|/token|/session|/secret|/credential|/password|/cookie|/jwt)`)
-	secretBodyTokenRe     = regexp.MustCompile(`(?i)(Bearer\s+[A-Za-z0-9._~+/-]+=*|sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{16,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----)`)
-	secretPEMTailRe       = regexp.MustCompile(`(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$`)
-	secretJWTTailRe       = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*)?$`)
-	secretJSONFieldRe     = regexp.MustCompile(`(?i)("(?:` + secretJSONFieldNames + `)"\s*:\s*)"(?:[^"\\]|\\.)*"`)
-	secretJSONFieldTailRe = regexp.MustCompile(`(?i)("(?:` + secretJSONFieldNames + `)"\s*:\s*)"(?:[^"\\]|\\.)*$`)
-	sensitiveFileNameRe   = regexp.MustCompile(`(?i)(^\.env|\.env\.|secret|private.?key|id_rsa|id_ed25519|credential|password|passwd|passphrase|token|auth|cookie|\.pem$|\.key$|\.p12$|\.pfx$)`)
+	sensitiveQueryKeyRe       = regexp.MustCompile(`(?i)(token|key|secret|auth|sig|signature|sign|code|passw|pwd|session|cookie|jwt|cred|nonce|csrf|_m_h5_tk|_tb_token_)`)
+	sensitiveEndpointRe       = regexp.MustCompile(`(?i)(/auth|/login|/signin|/oauth|/token|/session|/secret|/credential|/password|/cookie|/jwt)`)
+	secretBodyTokenRe         = regexp.MustCompile(`(?i)(Bearer\s+[A-Za-z0-9._~+/-]+=*|sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{16,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----)`)
+	secretPEMTailRe           = regexp.MustCompile(`(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$`)
+	secretJWTTailRe           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*)?$`)
+	secretJSONFieldRe         = regexp.MustCompile(`(?i)("(?:` + secretJSONFieldNames + `)"\s*:\s*)"(?:[^"\\]|\\.)*"`)
+	secretJSONFieldTailRe     = regexp.MustCompile(`(?i)("(?:` + secretJSONFieldNames + `)"\s*:\s*)"(?:[^"\\]|\\.)*$`)
+	secretJSONUnquotedFieldRe = regexp.MustCompile(`(?i)("(?:app_?key|access_?key|secret_?key|api_?key|sign|signature|token|auth_?token|access_?token|session_?id)"\s*:\s*)(?:[0-9]+)`)
+	secretQueryParamInBodyRe  = regexp.MustCompile(`(?i)([?&](?:app_?key|appkey|sign|signature|token|access_?token|auth_?token|api_?key|cookie|auth|secret|csrf|_m_h5_tk|_tb_token_)=)[^&\s"'<>\\}]+`)
+	secretHeaderLineInBodyRe  = regexp.MustCompile(`(?im)^((?:set-)?cookie|authorization|x-csrf-token)\s*:\s*[^\r\n]+`)
+	sensitiveFileNameRe       = regexp.MustCompile(`(?i)(^\.env|\.env\.|secret|private.?key|id_rsa|id_ed25519|credential|password|passwd|passphrase|token|auth|cookie|\.pem$|\.key$|\.p12$|\.pfx$)`)
 )
 
 func sanitizeNetworkURL(raw string) string {
@@ -85,6 +88,9 @@ func redactBodySecrets(raw string) string {
 	s = secretJWTTailRe.ReplaceAllString(s, "[REDACTED]")
 	s = secretJSONFieldRe.ReplaceAllString(s, `$1"[REDACTED]"`)
 	s = secretJSONFieldTailRe.ReplaceAllString(s, `$1"[REDACTED]"`)
+	s = secretJSONUnquotedFieldRe.ReplaceAllString(s, `$1"[REDACTED]"`)
+	s = secretQueryParamInBodyRe.ReplaceAllString(s, `${1}[REDACTED]`)
+	s = secretHeaderLineInBodyRe.ReplaceAllString(s, `$1: [REDACTED]`)
 	return s
 }
 
@@ -174,6 +180,19 @@ func (d *diagnosticTracker) recordNetworkEvent(raw any) {
 			if d.netEntries[i].cdpReqID == ev.RequestID {
 				d.netEntries[i].Status = int(ev.Response.Status)
 				d.netEntries[i].MimeType = clipped(ev.Response.MimeType, 128)
+				if ev.Response.EncodedDataLength > 0 {
+					d.netEntries[i].BodyBytes = int(ev.Response.EncodedDataLength)
+				}
+				if d.netEntries[i].BodyBytes == 0 && ev.Response.Headers != nil {
+					for k, v := range ev.Response.Headers {
+						if strings.EqualFold(k, "content-length") {
+							if n, err := strconv.Atoi(strings.TrimSpace(fmt.Sprint(v))); err == nil && n > 0 {
+								d.netEntries[i].BodyBytes = n
+							}
+							break
+						}
+					}
+				}
 				if ev.Response.Status >= 400 {
 					d.netEntries[i].Failed = true
 				}
@@ -186,6 +205,9 @@ func (d *diagnosticTracker) recordNetworkEvent(raw any) {
 	case *network.EventLoadingFinished:
 		for i := len(d.netEntries) - 1; i >= 0; i-- {
 			if d.netEntries[i].cdpReqID == ev.RequestID {
+				if ev.EncodedDataLength > 0 {
+					d.netEntries[i].BodyBytes = int(ev.EncodedDataLength)
+				}
 				if !d.netEntries[i].startedAt.IsZero() {
 					d.netEntries[i].DurationMs = max(0, now.Sub(d.netEntries[i].startedAt).Milliseconds())
 				}
@@ -249,53 +271,11 @@ func matchesNetworkFilter(entry NetworkEntry, urlFilter, textFilter string) bool
 }
 
 func (sc *scope) performNetwork(ctx context.Context, a Action) map[string]any {
-	var all []NetworkEntry
-	if sc != nil && sc.diagnostics != nil {
-		if d := sc.diagnostics[sc.tabID]; d != nil {
-			all = d.snapshotNetwork()
-		}
+	res, err := sc.performNetworkAction(ctx, sc.directory, a)
+	if err != nil {
+		return map[string]any{"network": []NetworkEntry{}, "networkTotal": 0, "error": err.Error()}
 	}
-	urlFilter := strings.TrimSpace(a.URL)
-	textFilter := strings.TrimSpace(a.Text)
-	filtered := make([]NetworkEntry, 0, len(all))
-	for _, entry := range all {
-		if matchesNetworkFilter(entry, urlFilter, textFilter) {
-			filtered = append(filtered, entry)
-		}
-	}
-
-	if a.IncludeBody && len(filtered) > 0 && sc != nil && sc.browser != nil {
-		fetched := 0
-		for i := len(filtered) - 1; i >= 0 && fetched < maxNetworkBodies; i-- {
-			entry := &filtered[i]
-			if entry.cdpReqID == "" || entry.Status == 0 || !isPreviewableMime(entry.MimeType) || sensitiveEndpointRe.MatchString(entry.URL) {
-				continue
-			}
-			bodyCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-			var rawBody []byte
-			err := sc.withTab(bodyCtx, chromedp.ActionFunc(func(tctx context.Context) error {
-				var bErr error
-				rawBody, bErr = network.GetResponseBody(entry.cdpReqID).Do(tctx)
-				return bErr
-			}))
-			cancel()
-			if err != nil || len(rawBody) == 0 {
-				continue
-			}
-			preview, truncated, ok := redactAndTruncatePreview(rawBody, maxNetworkBodyBytes, maxNetworkScanBytes)
-			if !ok {
-				continue
-			}
-			fetched++
-			entry.BodyPreview = preview
-			entry.BodyTruncated = truncated
-		}
-	}
-
-	return map[string]any{
-		"network":      filtered,
-		"networkTotal": len(all),
-	}
+	return res
 }
 
 func isSafeTextDownloadExt(filename string) bool {

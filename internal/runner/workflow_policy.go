@@ -50,12 +50,15 @@ type WorkflowToolMetadata struct {
 type WorkflowToolDecision struct {
 	Allowed          bool
 	RequiresApproval bool
-	Classification   string // "read-only", "local-work", "draft-authorized", "session-authorized", "lease-authorized", "approval-required", "denied"
+	Classification   string // "read-only", "trusted-readonly-script", "local-work", "draft-authorized", "session-authorized", "lease-authorized", "approval-required", "denied"
 	Reason           string
 	LeaseID          string
 	RedlineReason    string
 	Action           string
 	Domain           string
+	AppID            string
+	ScriptKind       string
+	ScriptSHA256     string
 }
 
 // WorkflowScopeContext binds a workflow execution to a Work App/Store autonomy
@@ -282,6 +285,9 @@ func (s *Service) EvaluateWorkflowToolCallWithContext(
 	if lowerName == BuiltInBrowserMCPToolName {
 		if isWorkflowReadOnlyBrowserAction(args) {
 			return WorkflowToolDecision{Allowed: true, Classification: "read-only"}
+		}
+		if dec, handled := s.evaluateWorkflowTrustedReadOnlyEvaluate(sessionID, scope, args); handled {
+			return dec
 		}
 		if readOnlySession || policyMode == ApprovalModeUnattended {
 			return WorkflowToolDecision{

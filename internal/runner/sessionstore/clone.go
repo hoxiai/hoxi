@@ -168,6 +168,18 @@ func CloneRecord(r SessionRecord) SessionRecord {
 	}
 	out.OpenCodeDirectories = CloneStringMap(r.OpenCodeDirectories)
 	out.CLISystemDigests = CloneStringSliceMap(r.CLISystemDigests)
+	out.AppSkillCursors = CloneAppSkillMap(r.AppSkillCursors)
+	return out
+}
+
+func CloneAppSkillMap(src map[string]AppSkillCursor) map[string]AppSkillCursor {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]AppSkillCursor, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
 	return out
 }
 

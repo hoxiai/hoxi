@@ -540,6 +540,7 @@ func (s *Service) launchNativeTurn(
 				s.setCompactionProgress(rec.ID, ap, turnStartedAt, intFromMap(evt.Metadata, "request"), false)
 			case NativeEventContextCompacted:
 				s.setCompactionProgress(rec.ID, ap, turnStartedAt, 0, true)
+				s.InvalidateAppSkillCursor(rec.ID)
 				if strings.TrimSpace(evt.Text) != "" {
 					activeMu.Lock()
 					emittedAnyPart = true

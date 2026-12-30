@@ -665,12 +665,16 @@ func (s *Service) forgetOpenCodeMappings(id string, rec SessionRecord, ap *activ
 		}
 		s.forgetLedgerSessions(seen)
 		cleanupSessionMCPDirs(seen)
+		for sid := range seen {
+			s.forgetTrustedReadOnlyScripts(sid)
+		}
 	}
 	if len(prefixes) > 0 {
 		deletePrefixedKeys(&s.stoppedTools, prefixes)
 		deletePrefixedKeys(&s.promptReceipts, prefixes)
 		deletePrefixedKeys(&s.cliSystemDelivered, prefixes)
 		deletePrefixedKeys(&s.cliSystemDigests, prefixes)
+		deletePrefixedKeys(&s.appSkillCursors, prefixes)
 	}
 	projectClean := filepath.Clean(strings.TrimSpace(rec.ProjectDir))
 	rootClean := filepath.Clean(strings.TrimSpace(s.rootDir))

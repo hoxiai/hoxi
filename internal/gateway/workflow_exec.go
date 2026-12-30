@@ -43,6 +43,9 @@ var (
 type workflowCallAudit struct {
 	Tool       string `json:"tool"`
 	Server     string `json:"server,omitempty"`
+	AppID      string `json:"appId,omitempty"`
+	ScriptKind string `json:"scriptKind,omitempty"`
+	Domain     string `json:"domain,omitempty"`
 	Allowed    bool   `json:"allowed"`
 	Denied     bool   `json:"denied,omitempty"`
 	Error      string `json:"error,omitempty"`
@@ -380,13 +383,20 @@ func (g *Gateway) executeWorkflowCore(
 				audits = append(audits, workflowCallAudit{
 					Tool:       toolName,
 					Server:     entry.Meta.Server,
+					AppID:      decision.AppID,
+					ScriptKind: decision.ScriptKind,
+					Domain:     decision.Domain,
 					Allowed:    false,
 					Denied:     true,
 					Error:      decision.Reason,
 					DurationMs: time.Since(start).Milliseconds(),
 				})
 				auditMu.Unlock()
-				g.recordWorkflowAutonomyAudit(grant, opts, decision, toolName, callReq.Arguments, nil, nil, "denied", decision.Reason)
+				if strings.EqualFold(toolName, runner.BuiltInBrowserMCPToolName) && (decision.Action == "browser.evaluate" || decision.ScriptKind != "") {
+					g.recordWorkflowReadOnlyScriptAudit(grant, opts, decision, toolName, callReq.Arguments, nil, "denied", decision.Reason)
+				} else {
+					g.recordWorkflowAutonomyAudit(grant, opts, decision, toolName, callReq.Arguments, nil, nil, "denied", decision.Reason)
+				}
 				w.WriteHeader(http.StatusForbidden)
 				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "denied": true, "error": decision.Reason})
 				return
@@ -520,6 +530,9 @@ func (g *Gateway) executeWorkflowCore(
 		rec := workflowCallAudit{
 			Tool:       toolName,
 			Server:     entry.Meta.Server,
+			AppID:      decision.AppID,
+			ScriptKind: decision.ScriptKind,
+			Domain:     decision.Domain,
 			Allowed:    true,
 			DurationMs: time.Since(start).Milliseconds(),
 		}
@@ -547,7 +560,9 @@ func (g *Gateway) executeWorkflowCore(
 				DurationMs: time.Since(start).Milliseconds(),
 			})
 		}
-		if decision.Classification == "lease-authorized" {
+		if decision.Classification == "trusted-readonly-script" {
+			g.recordWorkflowReadOnlyScriptAudit(grant, opts, decision, toolName, callReq.Arguments, res, "readonly_script_allow", "")
+		} else if decision.Classification == "lease-authorized" {
 			g.recordWorkflowAutonomyAudit(grant, opts, decision, toolName, callReq.Arguments, beforeSnap, res, "lease_allow", "")
 		} else if stepApprovedViaResume {
 			g.recordWorkflowAutonomyAudit(grant, opts, decision, toolName, callReq.Arguments, beforeSnap, res, "approved", "resumed after user approval")

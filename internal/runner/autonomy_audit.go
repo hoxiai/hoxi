@@ -32,6 +32,7 @@ type AutonomyAuditEntry struct {
 	Domain         string         `json:"domain,omitempty"`
 	Tool           string         `json:"tool"`
 	Action         string         `json:"action"`
+	ScriptKind     string         `json:"scriptKind,omitempty"`
 	ArgsSummary    string         `json:"argsSummary"`
 	BeforeSnapshot map[string]any `json:"beforeSnapshot,omitempty"`
 	AfterSnapshot  map[string]any `json:"afterSnapshot,omitempty"`

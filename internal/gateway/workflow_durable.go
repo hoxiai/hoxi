@@ -56,6 +56,16 @@ func (g *Gateway) initDurableWorkflows() {
 	}
 }
 
+func (g *Gateway) isDurableWorkflowClosing() bool {
+	if g == nil {
+		return false
+	}
+	g.durableWorkflow.mu.Lock()
+	closed := g.durableWorkflow.closed
+	g.durableWorkflow.mu.Unlock()
+	return closed
+}
+
 func (g *Gateway) closeDurableWorkflows() {
 	if g == nil {
 		return
@@ -396,6 +406,24 @@ func (g *Gateway) executeDurableRunSync(ctx context.Context, runID string) (work
 	okVal, _ := payload["ok"].(bool)
 	errStr, _ := payload["error"].(string)
 	logs := extractStringSlice(payload["logs"])
+	interruptedByRestart := !okVal && runCtx.Err() != nil && (g.isDurableWorkflowClosing() || g.UpdateDraining())
+	if interruptedByRestart {
+		// Preserve non-terminal status across daemon shutdown/restart so
+		// PlanStartupRecovery() surfaces this run in resumableRunIds instead
+		// of permanently marking it StatusFailed.
+		preserved, _ := st.Update(runID, func(r *workflow.RunRecord) error {
+			if r.Status.IsTerminal() || r.Status == workflow.StatusSuspendedApproval || r.Status == workflow.StatusSuspendedHandoff {
+				return nil
+			}
+			if len(logs) > 0 {
+				r.Logs = logs
+			}
+			r.Status = workflow.StatusRunning
+			r.CompletedAt = 0
+			return nil
+		})
+		return preserved, nil
+	}
 	finalRec, _ := st.Update(runID, func(r *workflow.RunRecord) error {
 		if r.Status.IsTerminal() || r.Status == workflow.StatusSuspendedApproval || r.Status == workflow.StatusSuspendedHandoff {
 			return nil
@@ -515,6 +543,28 @@ func (g *Gateway) RecoverDurableWorkflows(ctx context.Context) {
 	}
 	g.initDurableWorkflows()
 	plan := g.DurableWorkflowStore().PlanStartupRecovery()
+	if g.runner != nil && len(plan.ResumableRunIDs) > 0 {
+		sessions := make(map[string]bool)
+		for _, group := range [][]workflow.RunRecord{plan.AutoResume, plan.NeedsConfirm, plan.PendingApproval, plan.PendingHandoff} {
+			for _, run := range group {
+				if sid := strings.TrimSpace(run.SessionID); sid != "" {
+					sessions[sid] = true
+				}
+			}
+		}
+		st := g.DurableWorkflowStore()
+		for sid := range sessions {
+			meta := st.RecoveryMetadata(sid)
+			g.runner.BroadcastEvent(sid, "workflow.recovery.ready", map[string]any{
+				"resumableRunIds":    meta.ResumableRunIDs,
+				"autoResumedIds":     meta.AutoResumedIDs,
+				"needsConfirmIds":    meta.NeedsConfirmIDs,
+				"pendingApprovalIds": meta.PendingApprovalIDs,
+				"pendingHandoffIds":  meta.PendingHandoffIDs,
+				"recoveredAt":        meta.RecoveredAt,
+			})
+		}
+	}
 
 	for _, run := range plan.PendingApproval {
 		if run.Suspension == nil {

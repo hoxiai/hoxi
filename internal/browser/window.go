@@ -215,7 +215,6 @@ func (sc *scope) allocatorOptionsWithDebugPort(profile string, debugPort int) []
 func (s *Service) desiredProfileRoot(sc *scope) string {
 	s.mu.Lock()
 	root := s.profileRoot
-	resolveProfile := s.resolveProfile
 	ns := sc.engine.namespace()
 	s.mu.Unlock()
 	if root == "" {
@@ -225,10 +224,8 @@ func (s *Service) desiredProfileRoot(sc *scope) string {
 	if ns != "" {
 		root += "-" + ns
 	}
-	if resolveProfile != nil {
-		if subKey := sanitizeProfileSubKey(resolveProfile(sc.sessionID, sc.directory)); subKey != "" && subKey != "default" {
-			root = filepath.Join(root+"-stores", subKey)
-		}
+	if subKey := sanitizeProfileSubKey(s.effectiveProfileKey(sc.sessionID, sc.directory)); subKey != "" && subKey != "default" {
+		root = filepath.Join(root+"-stores", subKey)
 	}
 	return root
 }

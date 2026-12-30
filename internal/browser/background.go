@@ -158,13 +158,9 @@ func (s *Service) backgroundProfileWithAccount(sc *scope, env StoreEnvConfig) (s
 		return "", "", errBackgroundProfile
 	}
 	s.mu.Lock()
-	resolve := s.resolveProfile
 	bgScope := s.backgroundScope
 	s.mu.Unlock()
-	var account string
-	if resolve != nil {
-		account = resolve(key.session, key.directory)
-	}
+	account := s.effectiveProfileKey(key.session, key.directory)
 	identity := key.directory + "\x00" + account + "\x00" + env.StoreID
 	if ns := sc.engine.namespace(); ns != "" {
 		identity += "\x00" + ns

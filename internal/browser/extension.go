@@ -273,6 +273,10 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 	}
 	maxTextChars := a.MaxTextChars
 	a.MaxTextChars = 0
+	snapScope := normalizeSnapshotScope(a.Scope)
+	a.Scope = ""
+	maxControls := a.MaxControls
+	a.MaxControls = 0
 	waitHiddenText := strings.TrimSpace(a.WaitForHiddenText)
 	waitSel := strings.TrimSpace(a.WaitForSelector)
 	a.WaitForHiddenText = ""
@@ -449,8 +453,8 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 		urlStr, _ := result["url"].(string)
 		titleStr, _ := result["title"].(string)
 		if existingSnap, ok := result["snapshot"].(map[string]any); ok {
-			applyMaxTextCharsToSnapshotMap(existingSnap, maxTextChars)
-			if diff := sc.recordAndDiffSnapshot(tabID, urlStr, titleStr, existingSnap); diff != nil {
+			applySnapshotOptionsToMap(existingSnap, maxTextChars, snapScope, maxControls)
+			if diff := sc.recordAndDiffSnapshot(tabID, urlStr, titleStr, existingSnap, snapScope); diff != nil {
 				result["snapshotDiff"] = diff
 			}
 		} else if !sc.manual && !sc.controlPending() && result["activeDialog"] == nil && (a.IncludeSnapshot || (a.Action == "batch" && batchStoppedEarlyOrFailed(result))) {
@@ -459,7 +463,7 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 				Activity bool `json:"agentActivity,omitempty"`
 			}{Action{Action: "snapshot", ViewportOnly: true}, false}); sErr == nil && snapRes != nil {
 				if snap, ok := snapRes["snapshot"].(map[string]any); ok {
-					applyMaxTextCharsToSnapshotMap(snap, maxTextChars)
+					applySnapshotOptionsToMap(snap, maxTextChars, snapScope, maxControls)
 					result["snapshot"] = snap
 					if sTab, _ := snapRes["tabID"].(string); sTab != "" {
 						tabID = sTab
@@ -470,7 +474,7 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 					if sTitle, _ := snapRes["title"].(string); sTitle != "" {
 						titleStr = sTitle
 					}
-					if diff := sc.recordAndDiffSnapshot(tabID, urlStr, titleStr, snap); diff != nil {
+					if diff := sc.recordAndDiffSnapshot(tabID, urlStr, titleStr, snap, snapScope); diff != nil {
 						result["snapshotDiff"] = diff
 					}
 				}
@@ -625,6 +629,74 @@ func applyMaxTextCharsToSnapshotMap(snap map[string]any, maxTextChars int) {
 	if txt, ok := snap["text"].(string); ok && len([]rune(txt)) > limit {
 		snap["text"] = truncateRunes(txt, limit)
 		snap["textTruncated"] = true
+	}
+}
+
+func isNoiseExtensionControl(ctrl map[string]any) bool {
+	sel, _ := ctrl["selector"].(string)
+	lowerSel := strings.ToLower(sel)
+	for _, marker := range []string{"footer", "nav", "aside"} {
+		if strings.HasPrefix(lowerSel, marker+" ") || strings.HasPrefix(lowerSel, marker+">") ||
+			strings.Contains(lowerSel, " > "+marker+" ") || strings.Contains(lowerSel, " > "+marker+">") ||
+			strings.Contains(lowerSel, " > "+marker+":") {
+			return true
+		}
+	}
+	return false
+}
+
+func applySnapshotOptionsToMap(snap map[string]any, maxTextChars int, scopeMode string, maxControls int) {
+	if snap == nil {
+		return
+	}
+	applyMaxTextCharsToSnapshotMap(snap, maxTextChars)
+	scopeMode = normalizeSnapshotScope(scopeMode)
+	limit := resolveSnapshotMaxControls(maxControls)
+	if scopeMode == snapshotScopeMain {
+		snap["scope"] = snapshotScopeMain
+	}
+	ctrls, ok := snap["controls"].([]any)
+	if !ok {
+		return
+	}
+	filtered := 0
+	if scopeMode == snapshotScopeMain {
+		kept := make([]any, 0, len(ctrls))
+		for _, item := range ctrls {
+			if cm, ok := item.(map[string]any); ok && isNoiseExtensionControl(cm) {
+				filtered++
+				continue
+			}
+			kept = append(kept, item)
+		}
+		ctrls = kept
+		if filtered > 0 {
+			snap["filteredControls"] = filtered
+		}
+	}
+	total := len(ctrls)
+	if maxControls > 0 && len(ctrls) > limit {
+		inVP := make([]any, 0, limit)
+		outVP := make([]any, 0, len(ctrls))
+		for _, item := range ctrls {
+			if cm, ok := item.(map[string]any); ok {
+				if iv, _ := cm["inViewport"].(bool); iv {
+					inVP = append(inVP, item)
+					continue
+				}
+			}
+			outVP = append(outVP, item)
+		}
+		if len(inVP) >= limit {
+			ctrls = inVP[:limit]
+		} else {
+			ctrls = append(inVP, outVP[:limit-len(inVP)]...)
+		}
+		snap["controlsTruncated"] = true
+	}
+	snap["controls"] = ctrls
+	if _, hasTotal := snap["totalControls"]; !hasTotal || filtered > 0 {
+		snap["totalControls"] = total
 	}
 }
 

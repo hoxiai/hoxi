@@ -75,6 +75,7 @@ type RestartCheckpoint struct {
 	InterruptedTools     []InterruptedToolCall
 	InterruptedSubagents []InterruptedSubagent
 	InterruptedSchedules []InterruptedSchedule
+	ResumableRunIDs      []string
 }
 
 // InflightTurnEntry records one active conversation turn so a graceful Hoxi
@@ -103,6 +104,7 @@ type InflightTurnEntry struct {
 	InterruptedTools     []InterruptedToolCall `json:"interruptedTools,omitempty"`
 	InterruptedSubagents []InterruptedSubagent `json:"interruptedSubagents,omitempty"`
 	InterruptedSchedules []InterruptedSchedule `json:"interruptedSchedules,omitempty"`
+	ResumableRunIDs      []string              `json:"resumableRunIds,omitempty"`
 }
 
 type persistedPromptReceipt struct {
@@ -634,6 +636,11 @@ func (s *Store) MarkGracefulRestartWithCheckpoint(checkpoints map[string]Restart
 			e.InterruptedSchedules = append([]InterruptedSchedule(nil), cp.InterruptedSchedules...)
 		} else {
 			e.InterruptedSchedules = nil
+		}
+		if len(cp.ResumableRunIDs) > 0 {
+			e.ResumableRunIDs = append([]string(nil), cp.ResumableRunIDs...)
+		} else {
+			e.ResumableRunIDs = nil
 		}
 		e.GracefulRestart = true
 		e.UpdatedAt = nowMs

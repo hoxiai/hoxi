@@ -643,6 +643,11 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 	})
 
 	s.broadcastRemovedRetryMessages(sessionID, removedRetryIDs)
+	dedupPrompt, parsedPromptSkill, hasPromptSkill, promptSkillDeduped := s.deduplicateAppSkillInUserPrompt(rec, cliPrompt)
+	if promptSkillDeduped {
+		deliveryParts = replaceFirstTextDeliveryPart(deliveryParts, cliPrompt[parsedPromptSkill.FullStart:parsedPromptSkill.FullEnd], dedupPrompt[parsedPromptSkill.FullStart:len(dedupPrompt)-(len(cliPrompt)-parsedPromptSkill.FullEnd)])
+		cliPrompt = dedupPrompt
+	}
 	var err error
 	if s.IsVideoModel(rec.ProviderID, modelID) {
 		err = s.startVideoGenerationTurn(rec, mode, modelID, userInfo, storedParts, deliveryParts, asstMsgID, promptText, body.ImageOptions)
@@ -692,6 +697,9 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 			s.publishBlockedAgyTurn(rec, mode, modelID, asstMsgID, clientReqID, userInfo, storedParts, failure)
 			err = nil
 		}
+	}
+	if err == nil && hasPromptSkill && !promptSkillDeduped && !rec.Subagent {
+		s.recordAppSkillCursor(rec.ID, rec.Runtime, parsedPromptSkill)
 	}
 	if err != nil {
 		if clientReqID != "" && s.ledger != nil {

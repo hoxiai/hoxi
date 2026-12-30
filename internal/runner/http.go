@@ -53,6 +53,8 @@ type turnLedgerState struct {
 	promptReceipts               syncMap[string, cachedPromptReceipt] // sessionID\x00clientRequestID -> cachedPromptReceipt
 	cliSystemDelivered           syncMap[string, string]              // sessionID\x00runtime -> last delivered caller system prompt
 	cliSystemDigests             syncMap[string, []string]            // sessionID\x00runtime -> delivered system block digests
+	appSkillCursors              syncMap[string, AppSkillCursor]      // sessionID\x00runtime -> injected <primary_skill> cursor
+	trustedReadOnlyScripts       *trustedReadOnlyScriptStore
 	turnRetryDelays              []time.Duration
 	knownAgyModelCheck           func(string) bool
 	agyModelCatalogSlowThreshold time.Duration

@@ -180,6 +180,17 @@ func (s *Service) PrepareForRestart(ctx context.Context) {
 // also persisting any host/MCP bridge tool calls that were still in flight
 // after the graceful drain window expired.
 func (s *Service) PrepareForRestartWithExternalInflight(ctx context.Context, extInflight map[string][]InterruptedToolCall) {
+	s.PrepareForRestartWithRecovery(ctx, extInflight, nil)
+}
+
+// PrepareForRestartWithRecovery behaves like PrepareForRestartWithExternalInflight
+// while also recording resumable durable workflow run IDs per session into the
+// restart recovery checkpoint so callers can resume them immediately after restart.
+func (s *Service) PrepareForRestartWithRecovery(
+	ctx context.Context,
+	extInflight map[string][]InterruptedToolCall,
+	resumableRunsBySession map[string][]string,
+) {
 	if s == nil {
 		return
 	}
@@ -189,6 +200,26 @@ func (s *Service) PrepareForRestartWithExternalInflight(ctx context.Context, ext
 	s.WaitForToolStepDrain(ctx, effectiveStepDrainTimeout())
 
 	checkpoints := make(map[string]taskledger.RestartCheckpoint)
+	mergeRunIDs := func(existing, extra []string) []string {
+		if len(existing) == 0 && len(extra) == 0 {
+			return nil
+		}
+		seen := make(map[string]bool, len(existing)+len(extra))
+		out := make([]string, 0, len(existing)+len(extra))
+		for _, id := range existing {
+			if t := strings.TrimSpace(id); t != "" && !seen[t] {
+				seen[t] = true
+				out = append(out, t)
+			}
+		}
+		for _, id := range extra {
+			if t := strings.TrimSpace(id); t != "" && !seen[t] {
+				seen[t] = true
+				out = append(out, t)
+			}
+		}
+		return out
+	}
 
 	s.pendingResumes.Range(func(sid string, e InflightTurnEntry) bool {
 		checkpoints[sid] = taskledger.RestartCheckpoint{
@@ -196,6 +227,7 @@ func (s *Service) PrepareForRestartWithExternalInflight(ctx context.Context, ext
 			InterruptedTools:     e.InterruptedTools,
 			InterruptedSubagents: e.InterruptedSubagents,
 			InterruptedSchedules: e.InterruptedSchedules,
+			ResumableRunIDs:      mergeRunIDs(e.ResumableRunIDs, resumableRunsBySession[sid]),
 		}
 		return true
 	})
@@ -208,7 +240,9 @@ func (s *Service) PrepareForRestartWithExternalInflight(ctx context.Context, ext
 		if rec, ok := s.store.Meta(sid); ok {
 			extID = rec.ExternalID
 		}
-		checkpoints[sid] = s.collectRestartCheckpoint(sid, extID, extInflight[sid])
+		cp := s.collectRestartCheckpoint(sid, extID, extInflight[sid])
+		cp.ResumableRunIDs = mergeRunIDs(cp.ResumableRunIDs, resumableRunsBySession[sid])
+		checkpoints[sid] = cp
 		return true
 	})
 
@@ -227,7 +261,9 @@ func (s *Service) PrepareForRestartWithExternalInflight(ctx context.Context, ext
 		if rec, ok := s.store.Meta(sid); ok {
 			extID = rec.ExternalID
 		}
-		checkpoints[sid] = s.collectRestartCheckpoint(sid, extID, extInflight[sid])
+		cp := s.collectRestartCheckpoint(sid, extID, extInflight[sid])
+		cp.ResumableRunIDs = mergeRunIDs(cp.ResumableRunIDs, resumableRunsBySession[sid])
+		checkpoints[sid] = cp
 	}
 
 	if len(checkpoints) > 0 && s.ledger != nil {

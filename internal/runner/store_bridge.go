@@ -26,6 +26,7 @@ type (
 	SessionCapabilities  = sessionstore.SessionCapabilities
 	SessionStatus        = sessionstore.SessionStatus
 	SessionMetadata      = sessionstore.SessionMetadata
+	AppSkillCursor       = sessionstore.AppSkillCursor
 	SessionEditsSnapshot = sessionstore.SessionEditsSnapshot
 	HistoryPage          = sessionstore.HistoryPage
 	MessageTurn          = sessionstore.MessageTurn

@@ -149,6 +149,7 @@ func (s *Service) handleSessionSummarize(w http.ResponseWriter, r *http.Request,
 			s.broadcast(rec.ID, SSEEvent{Type: "message.part.updated", Properties: map[string]interface{}{"part": part}})
 		}
 	}
+	s.InvalidateAppSkillCursor(rec.ID)
 	s.syncSessionMemoryFile(rec.ID)
 
 	writeJSON(w, http.StatusOK, true)
@@ -275,6 +276,7 @@ func (s *Service) handleNativeSessionSummarize(
 		writeJSONError(w, http.StatusBadGateway, summaryErr.Error())
 		return
 	}
+	s.InvalidateAppSkillCursor(rec.ID)
 	s.syncSessionMemoryFile(rec.ID)
 	writeJSON(w, http.StatusOK, true)
 }

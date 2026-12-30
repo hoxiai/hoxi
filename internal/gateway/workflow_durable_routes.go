@@ -63,14 +63,21 @@ func (g *Gateway) handleDurableWorkflowRuns(w http.ResponseWriter, r *http.Reque
 				limit = n
 			}
 		}
-		runs := g.DurableWorkflowStore().List(workflow.RunFilter{
+		sessionID := strings.TrimSpace(q.Get("sessionId"))
+		st := g.DurableWorkflowStore()
+		runs := st.List(workflow.RunFilter{
 			Status:    workflow.RunStatus(strings.TrimSpace(q.Get("status"))),
-			SessionID: strings.TrimSpace(q.Get("sessionId")),
+			SessionID: sessionID,
 			AppID:     strings.TrimSpace(q.Get("appId")),
 			StoreID:   strings.TrimSpace(q.Get("storeId")),
 			Limit:     limit,
 		})
-		writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
+		recovery := st.RecoveryMetadata(sessionID)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"runs":            runs,
+			"resumableRunIds": recovery.ResumableRunIDs,
+			"recovery":        recovery,
+		})
 	case http.MethodPost:
 		var body struct {
 			SessionID      string                `json:"sessionId"`

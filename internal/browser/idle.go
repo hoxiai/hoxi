@@ -338,10 +338,20 @@ func (s *Service) idleState(key scopeKey) State {
 	effMode := s.effectiveDefaultModeLocked()
 	defaultBg := s.defaultBackgroundForKeyLocked(key)
 	s.mu.Unlock()
-	if background, err := s.savedBackground(key); background || err != nil || defaultBg {
+	pref, hasPref, prefErr := s.savedModePreference(key)
+	switch {
+	case prefErr != nil:
 		state.Mode = backgroundMode
-	} else if effMode == DefaultModeWindow {
-		state.Mode = "window"
+	case hasPref:
+		if pref.Mode == backgroundMode {
+			state.Mode = backgroundMode
+		} else if pref.Mode == DefaultModeWindow && os.Getenv("HOXI_BROWSER_HEADLESS") != "1" {
+			state.Mode = DefaultModeWindow
+		}
+	case defaultBg:
+		state.Mode = backgroundMode
+	case effMode == DefaultModeWindow:
+		state.Mode = DefaultModeWindow
 	}
 	if closed {
 		state.IdleClosed, state.IdleMinutes = true, notice.minutes

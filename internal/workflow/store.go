@@ -26,14 +26,16 @@ type storeFileDoc struct {
 // Store persists durable workflow runs, checkpoints, step caches, and
 // suspension states atomically across Hoxi restarts.
 type Store struct {
-	mu           sync.Mutex
-	writeMu      sync.Mutex
-	writeSeq     uint64
-	persistedSeq uint64
-	path         string
-	loadErr      error
-	runs         map[string]RunRecord
-	nowFn        func() time.Time
+	mu              sync.Mutex
+	writeMu         sync.Mutex
+	writeSeq        uint64
+	persistedSeq    uint64
+	path            string
+	loadErr         error
+	runs            map[string]RunRecord
+	nowFn           func() time.Time
+	lastRecoveredAt int64
+	lastAutoResumed map[string]bool
 }
 
 // NewStore opens or creates a durable workflow checkpoint store at customPath
@@ -44,9 +46,10 @@ func NewStore(customPath string) *Store {
 		path = hoxipaths.DurableWorkflowsPath()
 	}
 	st := &Store{
-		path:  path,
-		runs:  make(map[string]RunRecord),
-		nowFn: time.Now,
+		path:            path,
+		runs:            make(map[string]RunRecord),
+		nowFn:           time.Now,
+		lastAutoResumed: make(map[string]bool),
 	}
 	st.load()
 	return st
@@ -509,6 +512,7 @@ func (s *Store) CancelByStore(global bool, appID, storeID, reason string) []RunR
 
 // RecoveryPlan classifies unfinished runs discovered on disk after a restart.
 type RecoveryPlan struct {
+	ResumableRunIDs []string
 	AutoResume      []RunRecord
 	PendingApproval []RunRecord
 	PendingHandoff  []RunRecord
@@ -531,6 +535,7 @@ func (s *Store) PlanStartupRecovery() RecoveryPlan {
 	defer s.writeMu.Unlock()
 
 	s.mu.Lock()
+	autoResumed := make(map[string]bool)
 	for id, r := range s.runs {
 		if r.Status.IsTerminal() {
 			continue
@@ -542,6 +547,7 @@ func (s *Store) PlanStartupRecovery() RecoveryPlan {
 				r.UpdatedAt = nowMs
 				s.runs[id] = r
 				changed = true
+				autoResumed[r.ID] = true
 				plan.AutoResume = append(plan.AutoResume, cloneRunRecord(r))
 			} else {
 				plan.PendingApproval = append(plan.PendingApproval, cloneRunRecord(r))
@@ -552,6 +558,7 @@ func (s *Store) PlanStartupRecovery() RecoveryPlan {
 				r.UpdatedAt = nowMs
 				s.runs[id] = r
 				changed = true
+				autoResumed[r.ID] = true
 				plan.AutoResume = append(plan.AutoResume, cloneRunRecord(r))
 			} else {
 				plan.PendingHandoff = append(plan.PendingHandoff, cloneRunRecord(r))
@@ -583,10 +590,23 @@ func (s *Store) PlanStartupRecovery() RecoveryPlan {
 				r.Status = StatusPending
 				s.runs[id] = r
 				changed = true
+				autoResumed[r.ID] = true
 				plan.AutoResume = append(plan.AutoResume, cloneRunRecord(r))
 			}
 		}
 	}
+	seenIDs := make(map[string]bool)
+	for _, group := range [][]RunRecord{plan.AutoResume, plan.NeedsConfirm, plan.PendingApproval, plan.PendingHandoff} {
+		for _, r := range group {
+			if r.ID != "" && !seenIDs[r.ID] {
+				seenIDs[r.ID] = true
+				plan.ResumableRunIDs = append(plan.ResumableRunIDs, r.ID)
+			}
+		}
+	}
+	sort.Strings(plan.ResumableRunIDs)
+	s.lastRecoveredAt = nowMs
+	s.lastAutoResumed = autoResumed
 	var seq uint64
 	var doc storeFileDoc
 	if changed {
@@ -600,4 +620,76 @@ func (s *Store) PlanStartupRecovery() RecoveryPlan {
 		}
 	}
 	return plan
+}
+
+// ResumableRunIDs returns all non-terminal durable workflow run IDs matching
+// sessionID (or across all sessions when sessionID is empty).
+func (s *Store) ResumableRunIDs(sessionID string) []string {
+	return s.RecoveryMetadata(sessionID).ResumableRunIDs
+}
+
+// ResumableRunIDsBySession groups non-terminal durable workflow run IDs by
+// owning sessionID so graceful restart checkpoints can surface one-click resume.
+func (s *Store) ResumableRunIDsBySession() map[string][]string {
+	out := make(map[string][]string)
+	if s == nil {
+		return out
+	}
+	s.mu.Lock()
+	for _, r := range s.runs {
+		if r.Status.IsTerminal() || strings.TrimSpace(r.SessionID) == "" || strings.TrimSpace(r.ID) == "" {
+			continue
+		}
+		sid := strings.TrimSpace(r.SessionID)
+		out[sid] = append(out[sid], r.ID)
+	}
+	s.mu.Unlock()
+	for sid := range out {
+		sort.Strings(out[sid])
+	}
+	return out
+}
+
+// RecoveryMetadata computes structured recovery state (including resumableRunIds)
+// for sessionID (or globally when sessionID is empty).
+func (s *Store) RecoveryMetadata(sessionID string) RecoveryMetadata {
+	meta := RecoveryMetadata{
+		ResumableRunIDs: []string{},
+	}
+	if s == nil {
+		return meta
+	}
+	wantSession := strings.TrimSpace(sessionID)
+	s.mu.Lock()
+	meta.RecoveredAt = s.lastRecoveredAt
+	for _, r := range s.runs {
+		if r.Status.IsTerminal() {
+			continue
+		}
+		if wantSession != "" && strings.TrimSpace(r.SessionID) != wantSession {
+			continue
+		}
+		meta.ResumableRunIDs = append(meta.ResumableRunIDs, r.ID)
+		switch r.Status {
+		case StatusSuspendedHandoff:
+			meta.PendingHandoffIDs = append(meta.PendingHandoffIDs, r.ID)
+		case StatusSuspendedApproval:
+			if r.Suspension != nil && r.Suspension.Kind == "restart_confirm" {
+				meta.NeedsConfirmIDs = append(meta.NeedsConfirmIDs, r.ID)
+			} else {
+				meta.PendingApprovalIDs = append(meta.PendingApprovalIDs, r.ID)
+			}
+		case StatusPending, StatusRunning:
+			if s.lastAutoResumed != nil && s.lastAutoResumed[r.ID] {
+				meta.AutoResumedIDs = append(meta.AutoResumedIDs, r.ID)
+			}
+		}
+	}
+	s.mu.Unlock()
+	sort.Strings(meta.ResumableRunIDs)
+	sort.Strings(meta.AutoResumedIDs)
+	sort.Strings(meta.NeedsConfirmIDs)
+	sort.Strings(meta.PendingApprovalIDs)
+	sort.Strings(meta.PendingHandoffIDs)
+	return meta
 }

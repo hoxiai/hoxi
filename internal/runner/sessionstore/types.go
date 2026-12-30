@@ -340,6 +340,16 @@ type SSEEvent struct {
 	Properties map[string]interface{} `json:"properties"`
 }
 
+// AppSkillCursor tracks the latest full <primary_skill> block delivered to a
+// session+runtime so subsequent turns avoid re-injecting multi-KB skill
+// instructions until version/content changes or context compaction occurs.
+type AppSkillCursor struct {
+	AppID     string `json:"appId"`
+	Version   string `json:"version,omitempty"`
+	SHA256    string `json:"sha256"`
+	UpdatedAt int64  `json:"updatedAt,omitempty"`
+}
+
 type SessionRecord struct {
 	ID             string   `json:"id"`
 	ProjectID      string   `json:"projectID,omitempty"`
@@ -380,14 +390,15 @@ type SessionRecord struct {
 	RevertPaths        []string       `json:"revertPaths,omitempty"`
 	// RevertScope records which part of the workspace an unrevert may restore:
 	// the whole exclusive worktree or only RevertPaths (which may be empty).
-	RevertScope         string              `json:"revertScope,omitempty"`
-	Snapshots           map[string]string   `json:"snapshots,omitempty"`
-	OpenCodeIDs         []string            `json:"openCodeIDs,omitempty"`
-	OpenCodeChildIDs    []string            `json:"openCodeChildIDs,omitempty"`
-	OpenCodeDirectories map[string]string   `json:"openCodeDirectories,omitempty"`
-	CLISystemDigests    map[string][]string `json:"cliSystemDigests,omitempty"`
-	ContextPending      bool                `json:"contextPending,omitempty"`
-	ContextTurnCount    int                 `json:"contextTurnCount,omitempty"`
+	RevertScope         string                    `json:"revertScope,omitempty"`
+	Snapshots           map[string]string         `json:"snapshots,omitempty"`
+	OpenCodeIDs         []string                  `json:"openCodeIDs,omitempty"`
+	OpenCodeChildIDs    []string                  `json:"openCodeChildIDs,omitempty"`
+	OpenCodeDirectories map[string]string         `json:"openCodeDirectories,omitempty"`
+	CLISystemDigests    map[string][]string       `json:"cliSystemDigests,omitempty"`
+	AppSkillCursors     map[string]AppSkillCursor `json:"appSkillCursors,omitempty"`
+	ContextPending      bool                      `json:"contextPending,omitempty"`
+	ContextTurnCount    int                       `json:"contextTurnCount,omitempty"`
 }
 
 type PartKey struct {

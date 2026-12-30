@@ -82,8 +82,8 @@ func validateAction(a Action, agent bool) error {
 		}
 	}
 	if a.SaveTo != "" {
-		if !agent || a.Action != "evaluate" {
-			return errors.New("saveTo is only valid for agent evaluate")
+		if !agent || (a.Action != "evaluate" && a.Action != "network") {
+			return errors.New("saveTo is only valid for agent evaluate or network")
 		}
 		if strings.TrimSpace(a.SaveTo) == "" {
 			return errors.New("saveTo path must not be whitespace-only")
@@ -92,12 +92,57 @@ func validateAction(a Action, agent bool) error {
 			return errors.New("saveTo path must be at most 512 characters")
 		}
 	}
+	if len(a.ResourceTypes) > 0 {
+		if a.Action != "network" {
+			return errors.New("resourceTypes is only valid for network")
+		}
+		if _, err := normalizeNetworkResourceTypes(a.ResourceTypes); err != nil {
+			return err
+		}
+	}
+	if a.ExcludeURL != "" {
+		if a.Action != "network" {
+			return errors.New("excludeUrl is only valid for network")
+		}
+		if strings.TrimSpace(a.ExcludeURL) == "" {
+			return errors.New("excludeUrl must not be whitespace-only")
+		}
+		if _, err := compileExcludeURLMatcher(a.ExcludeURL); err != nil {
+			return err
+		}
+	}
+	if a.MinBodyBytes != 0 {
+		if a.Action != "network" {
+			return errors.New("minBodyBytes is only valid for network")
+		}
+		if a.MinBodyBytes < 0 || a.MinBodyBytes > maxEvaluateSaveToBytes {
+			return errors.New("minBodyBytes must be between 0 and 16777216")
+		}
+	}
 	if a.MaxTextChars != 0 {
 		if a.Action != "snapshot" && !a.IncludeSnapshot {
 			return errors.New("maxTextChars is only valid for snapshot or actions with includeSnapshot=true")
 		}
 		if a.MaxTextChars < 1 || a.MaxTextChars > maxSnapshotTextChars {
 			return errors.New("maxTextChars must be between 1 and 65536")
+		}
+	}
+	if a.Scope != "" {
+		if a.Action != "snapshot" && !a.IncludeSnapshot {
+			return errors.New("scope is only valid for snapshot or actions with includeSnapshot=true")
+		}
+		switch strings.ToLower(strings.TrimSpace(a.Scope)) {
+		case snapshotScopeFull, snapshotScopeMain:
+		default:
+			return errors.New("scope must be main or full")
+		}
+	}
+	if a.MaxControls != 0 {
+		if a.Action != "snapshot" && !a.IncludeSnapshot {
+			return errors.New("maxControls is only valid for snapshot or actions with includeSnapshot=true")
+		}
+		if a.MaxControls < minSnapshotMaxControls || a.MaxControls > maxSnapshotControls {
+			return errors.New("maxControls must be between 40 and 200")
 		}
 	}
 	if a.TimeoutMs != 0 && a.Action != "wait" && a.Action != "evaluate" && a.Action != "downloads" && !navigationAction(a.Action) && a.Action != "tab_new" && !(a.Action == "click" && hasPostWait) {

@@ -14,7 +14,7 @@ import (
 const restartContinuationPrompt = "Hoxi restarted while your previous turn was in progress (any tool call still running at shutdown was interrupted). Inspect the current workspace state if needed and continue from where you left off to complete the user's request."
 
 func buildRestartContinuationPrompt(entry InflightTurnEntry) string {
-	if len(entry.InterruptedTools) == 0 && len(entry.InterruptedSubagents) == 0 && len(entry.InterruptedSchedules) == 0 {
+	if len(entry.InterruptedTools) == 0 && len(entry.InterruptedSubagents) == 0 && len(entry.InterruptedSchedules) == 0 && len(entry.ResumableRunIDs) == 0 {
 		return restartContinuationPrompt
 	}
 	var b strings.Builder
@@ -78,6 +78,14 @@ func buildRestartContinuationPrompt(entry InflightTurnEntry) string {
 				b.WriteString(": ")
 				b.WriteString(sch.Prompt)
 			}
+			b.WriteString("\n")
+		}
+	}
+	if len(entry.ResumableRunIDs) > 0 {
+		b.WriteString("Resumable durable workflow run IDs (interrupted by restart; check status or resume via /api/hoxi/workflows/runs/<id>/resume):\n")
+		for _, runID := range entry.ResumableRunIDs {
+			b.WriteString("- ")
+			b.WriteString(runID)
 			b.WriteString("\n")
 		}
 	}

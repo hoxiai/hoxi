@@ -93,6 +93,7 @@ func axValueBool(v *rawAXValue) bool {
 type axDOMProbe struct {
 	Visible           bool    `json:"visible"`
 	InViewport        bool    `json:"inViewport"`
+	OutsideMain       bool    `json:"outsideMain"`
 	X                 float64 `json:"x"`
 	Y                 float64 `json:"y"`
 	W                 float64 `json:"w"`
@@ -123,9 +124,21 @@ const probeBackendNodeFn = `function(){
  const attrHint = (this.name || "") + " " + (this.id || "") + " " + (this.getAttribute?.("aria-label") || "") + " " + (this.getAttribute?.("placeholder") || "");
  const sensitive = tp === "password" || ac.includes("password") || ac.includes("one-time-code") || ac.includes("cc-") ||
   /(passw|pwd|secret|token|apikey|api_key|private.?key|access.?key|auth.?token|bearer|otp|totp|cvv|cvc|ssn|\bpin\b|credit.?card|card.?number)/i.test(attrHint);
+ let outsideMain = false;
+ try {
+  const inDlg = Boolean(this.closest && this.closest('dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"]'));
+  if (!inDlg) {
+   if (this.closest && this.closest('footer,nav,aside,[role="navigation"],[role="contentinfo"],[role="complementary"]')) {
+    outsideMain = true;
+   } else if (this.closest && this.closest('header,[role="banner"]') && !this.closest('main,[role="main"]')) {
+    outsideMain = true;
+   }
+  }
+ } catch {}
  return {
   visible: true,
   inViewport: inVP,
+  outsideMain,
   x: r.left,
   y: r.top,
   w: r.width,
@@ -183,10 +196,12 @@ func collectClosedAXControls(
 	startIndex int,
 	maxAdd int,
 	viewportOnly bool,
+	scopeMode ...string,
 ) ([]any, map[string]snapshotTarget) {
 	if maxAdd <= 0 {
 		return nil, nil
 	}
+	wantMain := len(scopeMode) > 0 && normalizeSnapshotScope(scopeMode[0]) == snapshotScopeMain
 	_ = accessibility.Enable().Do(ctx)
 	var tree rawAXTreeResult
 	if err := cdp.Execute(ctx, accessibility.CommandGetFullAXTree, nil, &tree); err != nil || len(tree.Nodes) == 0 {
@@ -254,6 +269,9 @@ func collectClosedAXControls(
 			continue
 		}
 		if viewportOnly && !probe.InViewport {
+			continue
+		}
+		if wantMain && probe.OutsideMain {
 			continue
 		}
 		box := [4]int{

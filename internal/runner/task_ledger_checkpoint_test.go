@@ -249,3 +249,51 @@ func TestRestartCheckpointFiltersReturnedTaskIDAndElapsedTimers(t *testing.T) {
 		t.Fatalf("unexpected surviving schedule: %+v", cp.InterruptedSchedules[0])
 	}
 }
+
+func TestRestartCheckpointPersistsResumableRunIDs(t *testing.T) {
+	hoxiHome := t.TempDir()
+	t.Setenv("HOXI_HOME", hoxiHome)
+	wsDir := initTestGitRepo(t)
+	storeDir := filepath.Join(hoxiHome, "sessions")
+	svc := NewService(wsDir, worktree.NewManager(wsDir), statusbar.NewTracker(), storeDir)
+	t.Cleanup(svc.CloseAll)
+
+	rec, _, err := svc.CreateSession(CreateSessionRequest{
+		Title:     "Resumable Runs Checkpoint",
+		Directory: wsDir,
+		Runtime:   string(RuntimeAntigravity),
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	svc.recordInflightTurn(InflightTurnEntry{
+		SessionID: rec.ID,
+		Runtime:   string(RuntimeAntigravity),
+		UserMsgID: "msg_u_runs",
+		StartedAt: time.Now().UnixMilli(),
+	})
+
+	var closeOnce sync.Once
+	ap := &activeProcess{sessionID: rec.ID, runtime: string(RuntimeAntigravity), done: make(chan struct{})}
+	ap.cancel = func() { closeOnce.Do(func() { close(ap.done) }) }
+	svc.mu.Lock()
+	svc.procs[rec.ID] = ap
+	svc.mu.Unlock()
+
+	drainedCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	svc.PrepareForRestartWithRecovery(drainedCtx, nil, map[string][]string{
+		rec.ID: {"wfr_batch_1", "wfr_batch_2"},
+	})
+
+	entry, ok := svc.ledger.GetEntry(rec.ID)
+	if !ok || len(entry.ResumableRunIDs) != 2 || entry.ResumableRunIDs[0] != "wfr_batch_1" || entry.ResumableRunIDs[1] != "wfr_batch_2" {
+		t.Fatalf("expected persisted resumableRunIds, got ok=%v entry=%+v", ok, entry)
+	}
+	prompt := buildRestartContinuationPrompt(entry)
+	for _, want := range []string{"<restart_recovery_checkpoint>", "wfr_batch_1", "wfr_batch_2"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("expected continuation prompt to include %q, got:\n%s", want, prompt)
+		}
+	}
+}

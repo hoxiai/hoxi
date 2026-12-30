@@ -97,6 +97,7 @@ func (g *Gateway) executePolicyStatusMCPTool(
 	}
 
 	st := g.runner.AutonomyPolicyStatus(effAppID, effStoreID, effLeaseID)
+	recovery := g.DurableWorkflowStore().RecoveryMetadata(grant.sessionID)
 	payload := map[string]any{
 		"ok":                          true,
 		"appId":                       st.AppID,
@@ -109,6 +110,10 @@ func (g *Gateway) executePolicyStatusMCPTool(
 		"remainingDailyQuota":         st.RemainingDailyQuota,
 		"browserAutoSubmitAuthorized": st.BrowserAutoSubmitAuthorized,
 		"killSwitchEngaged":           st.KillSwitchEngaged,
+		"resumableRunIds":             recovery.ResumableRunIDs,
+	}
+	if len(recovery.ResumableRunIDs) > 0 || recovery.RecoveredAt > 0 {
+		payload["recovery"] = recovery
 	}
 	return workflowMCPTextResult(payload, false), nil
 }

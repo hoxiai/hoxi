@@ -557,7 +557,11 @@ func (g *Gateway) PrepareForRestart(ctx context.Context) {
 		if g.runner != nil {
 			drainedCtx, cancelDrained := context.WithCancel(ctx)
 			cancelDrained()
-			g.runner.PrepareForRestartWithExternalInflight(drainedCtx, remainingBySession)
+			var resumableBySession map[string][]string
+			if st := g.DurableWorkflowStore(); st != nil {
+				resumableBySession = st.ResumableRunIDsBySession()
+			}
+			g.runner.PrepareForRestartWithRecovery(drainedCtx, remainingBySession, resumableBySession)
 		}
 	})
 }
@@ -568,11 +572,11 @@ func (g *Gateway) ResumeAfterRestart(ctx context.Context) {
 	if g == nil {
 		return
 	}
+	g.RecoverDurableWorkflows(ctx)
 	if g.runner != nil {
 		g.runner.ResumeInterruptedTurns(ctx)
 	}
 	if g.orchestration != nil {
 		g.orchestration.ResumeAfterRestart(ctx)
 	}
-	g.RecoverDurableWorkflows(ctx)
 }

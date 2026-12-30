@@ -321,32 +321,6 @@ func (s *Service) effectiveDefaultModeLocked() string {
 	return DefaultModeHeadless
 }
 
-func (s *Service) defaultBackgroundForKeyLocked(key scopeKey) bool {
-	return s.effectiveDefaultModeLocked() == DefaultModeBackground &&
-		s.profileRoot != "" &&
-		key.session != "default" &&
-		!strings.HasPrefix(key.session, previewScopePrefix) &&
-		!strings.HasPrefix(key.session, "workstore_")
-}
-
-func (s *Service) hasUnifiedWindowScope(sessionID, directory string) bool {
-	if strings.HasPrefix(strings.TrimSpace(sessionID), "workstore_") {
-		return false
-	}
-	s.mu.Lock()
-	resolveProfile := s.resolveProfile
-	effMode := s.effectiveDefaultModeLocked()
-	s.mu.Unlock()
-	if resolveProfile == nil || effMode != DefaultModeWindow {
-		return false
-	}
-	storeKey := strings.TrimSpace(resolveProfile(sessionID, directory))
-	if storeKey == "" {
-		return false
-	}
-	return sessionPattern.MatchString("workstore_" + storeKey)
-}
-
 func (s *Service) requestScopeWithCaller(r *http.Request) (scopeKey, string, error) {
 	key, err := requestScope(r)
 	if err != nil {
@@ -381,12 +355,18 @@ func (s *Service) requestScopeWithCaller(r *http.Request) (scopeKey, string, err
 		return key, callerSession, nil
 	}
 	s.mu.Unlock()
-	if resolveProfile != nil {
-		if saved, err := s.savedBackground(key); err != nil || saved || defaultBg {
-			return key, callerSession, err
+	callerKey := key
+	pref, hasPref, prefErr := s.savedModePreference(callerKey)
+	if prefErr != nil {
+		return scopeKey{}, "", prefErr
+	}
+	wantWindow := hasPref && pref.Mode == DefaultModeWindow && os.Getenv("HOXI_BROWSER_HEADLESS") != "1"
+	if resolveProfile != nil || (wantWindow && pref.ProfileKey != "") {
+		if (hasPref && pref.Mode == backgroundMode) || (!wantWindow && defaultBg) {
+			return key, callerSession, nil
 		}
-		if storeKey := strings.TrimSpace(resolveProfile(key.session, key.directory)); storeKey != "" {
-			if storeKey == "default" && effMode != DefaultModeWindow && !strings.HasPrefix(key.session, "workstore_") {
+		if storeKey := strings.TrimSpace(s.effectiveProfileKey(key.session, key.directory)); storeKey != "" {
+			if storeKey == "default" && effMode != DefaultModeWindow && !wantWindow && !strings.HasPrefix(key.session, "workstore_") {
 				return key, callerSession, nil
 			}
 			unified := "workstore_" + storeKey
@@ -411,10 +391,13 @@ func (s *Service) requestScopeWithCaller(r *http.Request) (scopeKey, string, err
 }
 
 func (s *Service) acquire(ctx context.Context, key scopeKey, create bool) (*scope, error) {
-	var savedBg bool
+	var (
+		savedPref sessionModePreference
+		hasPref   bool
+	)
 	if create {
 		var err error
-		savedBg, err = s.savedBackground(key)
+		savedPref, hasPref, err = s.savedModePreference(key)
 		if err != nil {
 			return nil, err
 		}
@@ -434,8 +417,7 @@ func (s *Service) acquire(ctx context.Context, key scopeKey, create bool) (*scop
 			s.mu.Unlock()
 			return nil, errors.New("browser scope limit reached")
 		}
-		background := savedBg || s.defaultBackgroundForKeyLocked(key)
-		window := !background && s.effectiveDefaultModeLocked() == DefaultModeWindow
+		window, background := s.initialScopeMode(key, savedPref, hasPref)
 		life, cancel := context.WithCancel(s.ctx)
 		sc = &scope{service: s, sessionID: key.session, directory: key.directory,
 			window: window, background: background,

@@ -92,6 +92,15 @@ func (sc *scope) performSnapshot(ctx context.Context, viewportOnly bool, maxText
 	return sc.performSnapshotWithOpts(ctx, viewportOnly, limit)
 }
 
+func (sc *scope) performSnapshotAction(ctx context.Context, a Action) (map[string]any, error) {
+	return sc.performSnapshotWithOpts(ctx, a.ViewportOnly, a.MaxTextChars, snapshotOptions{
+		ViewportOnly: a.ViewportOnly,
+		MaxTextChars: a.MaxTextChars,
+		Scope:        normalizeSnapshotScope(a.Scope),
+		MaxControls:  resolveSnapshotMaxControls(a.MaxControls),
+	})
+}
+
 func (sc *scope) performDiagnostics() map[string]any {
 	items := []Diagnostic{}
 	if sc != nil && sc.diagnostics != nil {

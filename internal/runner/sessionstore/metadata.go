@@ -22,6 +22,7 @@ type SessionMetadata struct {
 	ReadOnlyPaths                                                  []string
 	WritablePaths                                                  []string
 	CLISystemDigests                                               map[string][]string
+	AppSkillCursors                                                map[string]AppSkillCursor
 }
 
 // UpdateMetadata persists small session changes without loading or cloning turns.
@@ -48,7 +49,7 @@ func (s *Store) updateMetadata(id string, touch bool, fn func(*SessionMetadata))
 		ModelID: next.ModelID, Mode: next.Mode, Agent: next.Agent, ExternalID: next.ExternalID, TitleUpdatedAt: next.TitleUpdatedAt, ArchivedAt: next.ArchivedAt,
 		AutoArchived: next.AutoArchived, UnarchivedAt: next.UnarchivedAt,
 		AwaitingReply: next.AwaitingReply, ContextTurnCount: next.ContextTurnCount, ContextPending: next.ContextPending,
-		ReadOnlyPaths: roCopy, WritablePaths: rwCopy, CLISystemDigests: CloneStringSliceMap(next.CLISystemDigests)}
+		ReadOnlyPaths: roCopy, WritablePaths: rwCopy, CLISystemDigests: CloneStringSliceMap(next.CLISystemDigests), AppSkillCursors: CloneAppSkillMap(next.AppSkillCursors)}
 	fn(&meta)
 	next.Title, next.ProjectID, next.ProviderID = meta.Title, meta.ProjectID, meta.ProviderID
 	next.ModelID, next.Mode, next.Agent, next.ExternalID = meta.ModelID, meta.Mode, meta.Agent, meta.ExternalID
@@ -66,6 +67,7 @@ func (s *Store) updateMetadata(id string, touch bool, fn func(*SessionMetadata))
 		next.WritablePaths = nil
 	}
 	next.CLISystemDigests = CloneStringSliceMap(meta.CLISystemDigests)
+	next.AppSkillCursors = CloneAppSkillMap(meta.AppSkillCursors)
 	if touch {
 		next.UpdatedAt = time.Now().UnixMilli()
 	}

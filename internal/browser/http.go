@@ -34,6 +34,11 @@ type Action struct {
 	Frame             string            `json:"frame,omitempty"`
 	SaveTo            string            `json:"saveTo,omitempty"`
 	MaxTextChars      int               `json:"maxTextChars,omitempty"`
+	Scope             string            `json:"scope,omitempty"`
+	MaxControls       int               `json:"maxControls,omitempty"`
+	ResourceTypes     []string          `json:"resourceTypes,omitempty"`
+	ExcludeURL        string            `json:"excludeUrl,omitempty"`
+	MinBodyBytes      int               `json:"minBodyBytes,omitempty"`
 	WaitForHiddenText string            `json:"waitForHiddenText,omitempty"`
 	WaitForSelector   string            `json:"waitForSelector,omitempty"`
 	Key               string            `json:"key,omitempty"`
@@ -271,11 +276,12 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	autoBackground := false
 	if path == "action" && agent && canColdStart &&
 		strings.HasPrefix(key.session, "workstore_") && callerSession != "" && key.session != callerSession &&
-		s.DefaultMode() == DefaultModeWindow && !s.hasActiveScope(key) {
-		// No desktop browser or attached tab is open for this store/session:
+		s.DefaultMode() == DefaultModeWindow && !s.hasActiveScope(key) &&
+		!s.hasSavedWindowPreference(scopeKey{directory: callerDir, session: callerSession}, key) {
+		// No desktop browser or attached tab is open for this store/session,
+		// and this session has no persisted Desktop Window preference:
 		// lazy-launch a session-level background headless Chrome inheriting the
-		// Work App isolated profile (e.g. store-<app>-*) instead of blocking
-		// or popping up an unwanted desktop window.
+		// Work App isolated profile instead of popping up an unwanted window.
 		key = scopeKey{directory: callerDir, session: callerSession}
 		autoBackground = true
 	}
@@ -399,6 +405,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			sc.extension = nil
 		}
 		if *action.Window && (!sc.window || sc.linkOnly) && callerSession != "" && key.session == callerSession && s.hasUnifiedWindowScope(callerSession, key.directory) {
+			s.persistExplicitModeChange(callerSession, callerDir, key, true, false)
 			s.remove(key, sc)
 			state := emptyState()
 			state.Mode = "window"
@@ -411,6 +418,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			sc.setMode(*action.Window, background)
 		}
+		s.persistExplicitModeChange(callerSession, callerDir, key, *action.Window, background)
 		sc.pairToken = ""
 		s.mu.Lock()
 		sc.linkOnly = false
@@ -462,8 +470,11 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		updateMetricMode()
 		coldStarted = wasStopped
-		if wasStopped && sc.window && !agent {
-			_ = sc.focusWindow(ctx)
+		if wasStopped && sc.window {
+			s.persistWindowModeOnStart(callerSession, callerDir, key, sc)
+			if !agent {
+				_ = sc.focusWindow(ctx)
+			}
 		}
 	}
 	if sc.browser == nil {
@@ -557,9 +568,6 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		if canColdStart && !coldStarted && sc.browser != nil {
 			if preState, preErr := sc.state(opctx); preErr != nil || len(preState.Tabs) == 0 {
 				sc.resetBrowser()
-				if agent && sc.window && sc.stream == nil && !sc.manual {
-					sc.setMode(false, sc.canAutoBackground())
-				}
 				if startErr := sc.start(ctx); startErr != nil {
 					if agent && sc.background && (errors.Is(startErr, errKeychainLocked) || errors.Is(startErr, errKeychainUnavailable) || errors.Is(startErr, errBackgroundBusy)) {
 						sc.setMode(false, false)
@@ -625,9 +633,6 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		)
 		if err != nil && canColdStart && isNoBrowserOpenCDPError(err) {
 			sc.resetBrowser()
-			if agent && sc.window && sc.stream == nil && !sc.manual {
-				sc.setMode(false, sc.canAutoBackground())
-			}
 			if startErr := sc.start(ctx); startErr == nil {
 				stop()
 				opcancel()

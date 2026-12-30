@@ -126,7 +126,7 @@ const (
 // session context) only emit newly added or modified blocks rather
 // than re-appending multi-kilobyte mode prompts.
 func (s *Service) nativeCLISystemForTurn(rec SessionRecord, callerSystem, fullSystem string) string {
-	if strings.TrimSpace(rec.ExternalID) == "" || rec.ContextPending {
+	if strings.TrimSpace(rec.ExternalID) == "" || rec.ContextPending || rec.Subagent {
 		return fullSystem
 	}
 	delivered, hasPrior := s.deliveredCLISystemDigestSet(rec)
@@ -140,8 +140,24 @@ func (s *Service) nativeCLISystemForTurn(rec SessionRecord, callerSystem, fullSy
 	if len(blocks) == 0 {
 		return ""
 	}
+	cursor, hasCursor := s.lookupAppSkillCursor(rec)
 	var pending []string
 	for _, blk := range blocks {
+		if parsed, isAppSkill := parseAppSkillBlock(blk); isAppSkill {
+			if hasCursor && appSkillCursorMatches(cursor, parsed) {
+				if parsed.DynamicRemainder != "" {
+					dynTok := workAppDynamicDigestToken(parsed.AppID, parsed.DynamicRemainder)
+					if _, seenDyn := delivered[dynTok]; !seenDyn {
+						pending = append(pending, formatWorkAppInjectedWithDynamic(parsed.AppID, parsed.Version, parsed.DynamicRemainder))
+						continue
+					}
+				}
+				pending = append(pending, formatWorkAppInjectedHeader(parsed.AppID, parsed.Version))
+				continue
+			}
+			pending = append(pending, blk)
+			continue
+		}
 		if _, seen := delivered[cliSystemBlockToken(blk)]; !seen {
 			pending = append(pending, blk)
 		}
@@ -213,6 +229,12 @@ func (s *Service) recordCLISystemDeliveredWithReset(sessionID, runtime, callerSy
 	}
 	next := mergeCLISystemDigests(base, callerSystem)
 	s.cliSystemDigests.Store(key, next)
+
+	if parsed, ok := parseAppSkillBlock(callerSystem); ok {
+		s.recordAppSkillCursor(sessionID, runtime, parsed)
+	} else if reset {
+		s.clearAppSkillCursorForRuntime(sessionID, runtime)
+	}
 
 	if s.store != nil {
 		if meta, exists := s.store.Meta(sessionID); exists && !slices.Equal(meta.CLISystemDigests[runtime], next) {
@@ -286,6 +308,9 @@ func mergeCLISystemDigests(existing []string, callerSystem string) []string {
 	}
 	for _, blk := range splitCLISystemBlocks(callerSystem) {
 		upsert(cliSystemBlockToken(blk))
+		if parsed, ok := parseAppSkillBlock(blk); ok && parsed.DynamicRemainder != "" {
+			upsert(workAppDynamicDigestToken(parsed.AppID, parsed.DynamicRemainder))
+		}
 	}
 	if len(out) > maxPersistedCLISystemDigests {
 		// Keep the command-guidance sentinel at index 0 plus the most recent block tokens.
