@@ -307,7 +307,9 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 	select {
 	case <-sc.extension.done:
 		if path == "state" {
-			writeJSON(w, 200, map[string]any{"mode": "chrome", "connected": false, "manual": sc.manual, "tabs": []Tab{}, "tabID": "", "url": "", "title": ""})
+			result := map[string]any{"mode": "chrome", "connected": false, "tabs": []Tab{}, "tabID": "", "url": "", "title": ""}
+			sc.applyControl(result)
+			writeJSON(w, 200, result)
 			return
 		}
 	default:
@@ -374,7 +376,7 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 		}
 	}
 	if agent && path == "action" && (waitHiddenText != "" || waitSel != "") {
-		if sc.manual || sc.controlPending() {
+		if sc.manualReason() != "" {
 			result["postWait"] = map[string]any{"matched": false, "interrupted": true, "waitedMs": 0}
 		} else {
 			waitStart := time.Now()
@@ -419,7 +421,7 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 				matched = matched && okStep
 			}
 			if matched && waitSel != "" {
-				if sc.manual || sc.controlPending() {
+				if sc.manualReason() != "" {
 					matched = false
 				} else {
 					okStep, wErr := runWaitStep(Action{Action: "wait", Selector: waitSel, State: "visible"})
@@ -476,7 +478,7 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 			if diff := sc.recordAndDiffSnapshot(tabID, urlStr, titleStr, existingSnap, snapScope); diff != nil {
 				result["snapshotDiff"] = diff
 			}
-		} else if !sc.manual && !sc.controlPending() && result["activeDialog"] == nil && (a.IncludeSnapshot || (a.Action == "batch" && batchStoppedEarlyOrFailed(result))) {
+		} else if sc.manualReason() == "" && result["activeDialog"] == nil && (a.IncludeSnapshot || (a.Action == "batch" && batchStoppedEarlyOrFailed(result))) {
 			if snapRes, sErr := sc.extension.call(ctx, struct {
 				Action
 				Activity bool `json:"agentActivity,omitempty"`
@@ -511,7 +513,8 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 		url, _ := result["url"].(string)
 		sc.updateActivityTarget(tabID, url)
 	}
-	result["manual"], result["mode"], result["connected"] = sc.manual, "chrome", true
+	sc.applyControl(result)
+	result["mode"], result["connected"] = "chrome", true
 	result["navigationControls"] = sc.extension.navigation
 	if path == "frame" {
 		image, _ := result["image"].(string)

@@ -42,13 +42,14 @@ type TrustedReadOnlyScriptIssueInput struct {
 // against either a host-issued short-lived scriptToken or the installed Work
 // App package manifest whitelist.
 type TrustedReadOnlyScriptVerifyInput struct {
-	SessionID   string
-	BoundAppID  string
-	AppID       string
-	ScriptKind  string
-	ScriptToken string
-	Expression  string
-	Domain      string
+	SessionID    string
+	BoundAppID   string
+	AppID        string
+	ScriptKind   string
+	ScriptToken  string
+	ScriptSHA256 string
+	Expression   string
+	Domain       string
 }
 
 // TrustedReadOnlyScriptVerdict reports whether a trusted read-only script
@@ -70,6 +71,7 @@ type trustedReadOnlyScriptEntry struct {
 	ScriptKind     string
 	ExpressionHash string
 	AllowedDomains []string
+	AppHosts       []string
 	ReadOnly       bool
 	IssuedAt       time.Time
 	ExpiresAt      time.Time
@@ -371,26 +373,16 @@ func (s *Service) IssueTrustedReadOnlyBrowserScript(in TrustedReadOnlyScriptIssu
 
 	allowedDomains := normalizeDomainList(in.AllowedDomains)
 	if len(manifest.ReadOnlyScripts) > 0 {
-		// If the installed package declares a pinned whitelist for this kind,
-		// enforce exact hash match against the manifest.
-		hasKindPinned := false
-		for _, entry := range manifest.ReadOnlyScripts {
-			if strings.TrimSpace(entry.Kind) == kind {
-				hasKindPinned = true
-				break
-			}
+		// A package allowlist must not be bypassed by renaming the kind.
+		mDomains, matched, mErr := matchManifestReadOnlyScript(manifest, kind, exprHash)
+		if mErr != nil {
+			return "", "", mErr
 		}
-		if hasKindPinned {
-			mDomains, matched, mErr := matchManifestReadOnlyScript(manifest, kind, exprHash)
-			if mErr != nil {
-				return "", "", mErr
-			}
-			if !matched {
-				return "", "", fmt.Errorf("script %s/%s hash does not match installed work app manifest", manifest.AppID, kind)
-			}
-			if len(mDomains) > 0 {
-				allowedDomains = mDomains
-			}
+		if !matched {
+			return "", "", fmt.Errorf("script %s/%s hash does not match installed work app manifest", manifest.AppID, kind)
+		}
+		if len(mDomains) > 0 {
+			allowedDomains = mDomains
 		}
 	}
 	if len(allowedDomains) == 0 {
@@ -406,6 +398,7 @@ func (s *Service) IssueTrustedReadOnlyBrowserScript(in TrustedReadOnlyScriptIssu
 		ScriptKind:     kind,
 		ExpressionHash: exprHash,
 		AllowedDomains: allowedDomains,
+		AppHosts:       manifest.AllowedHosts,
 		ReadOnly:       true,
 		IssuedAt:       now,
 		ExpiresAt:      now.Add(trustedReadOnlyScriptTTL),
@@ -433,6 +426,22 @@ func (s *Service) IssueTrustedReadOnlyBrowserScript(in TrustedReadOnlyScriptIssu
 	return token, exprHash, nil
 }
 
+// A digest is an identifier, never an authority. Look it up only among the
+// bounded grants issued from official responses in this very session.
+func (s *Service) issuedScriptToken(sid, appID, kind, hash string) string {
+	st := s.ensureTrustedReadOnlyScriptStore()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	tokens := st.bySess[sid]
+	for i := len(tokens) - 1; i >= 0; i-- {
+		e := st.byToken[tokens[i]]
+		if e.AppID == appID && e.ScriptKind == kind && e.ExpressionHash == hash && time.Now().Before(e.ExpiresAt) {
+			return e.Token
+		}
+	}
+	return ""
+}
+
 // VerifyTrustedReadOnlyBrowserScript validates a hoxi_browser evaluate call
 // against a host-issued scriptToken or installed Work App manifest whitelist.
 func (s *Service) VerifyTrustedReadOnlyBrowserScript(in TrustedReadOnlyScriptVerifyInput) TrustedReadOnlyScriptVerdict {
@@ -458,6 +467,14 @@ func (s *Service) VerifyTrustedReadOnlyBrowserScript(in TrustedReadOnlyScriptVer
 	exprHash := sha256HexString(in.Expression)
 	boundApp := strings.TrimSpace(in.BoundAppID)
 	liveDomain := NormalizeDomainHost(in.Domain)
+	if in.ScriptSHA256 != "" {
+		if !readOnlySHA256Pattern.MatchString(in.ScriptSHA256) || !strings.EqualFold(in.ScriptSHA256, exprHash) {
+			return deny(in.AppID, in.ScriptKind, liveDomain, "tampered read-only script: scriptSha256 mismatch")
+		}
+		if in.ScriptToken == "" && in.AppID != "" && in.ScriptKind != "" {
+			in.ScriptToken = s.issuedScriptToken(sid, in.AppID, in.ScriptKind, exprHash)
+		}
+	}
 
 	checkDomain := func(allowed []string, appID, kind string) (string, bool) {
 		if len(allowed) == 0 {
@@ -505,6 +522,9 @@ func (s *Service) VerifyTrustedReadOnlyBrowserScript(in TrustedReadOnlyScriptVer
 		if subtle.ConstantTimeCompare([]byte(entry.ExpressionHash), []byte(exprHash)) != 1 {
 			return deny(entry.AppID, entry.ScriptKind, liveDomain, "tampered read-only script: expression sha256 does not match signed scriptToken")
 		}
+		if reason, ok := checkDomain(entry.AppHosts, entry.AppID, entry.ScriptKind); !ok {
+			return deny(entry.AppID, entry.ScriptKind, liveDomain, reason)
+		}
 		if reason, ok := checkDomain(entry.AllowedDomains, entry.AppID, entry.ScriptKind); !ok {
 			return deny(entry.AppID, entry.ScriptKind, liveDomain, reason)
 		}
@@ -540,6 +560,9 @@ func (s *Service) VerifyTrustedReadOnlyBrowserScript(in TrustedReadOnlyScriptVer
 	if !matched {
 		return deny(manifest.AppID, reqKind, liveDomain, fmt.Sprintf("unregistered or tampered script: (%s, %s, sha256) not found in installed work app readOnlyScripts manifest", manifest.AppID, reqKind))
 	}
+	if reason, ok := checkDomain(manifest.AllowedHosts, manifest.AppID, reqKind); !ok {
+		return deny(manifest.AppID, reqKind, liveDomain, reason)
+	}
 	if reason, ok := checkDomain(allowedDomains, manifest.AppID, reqKind); !ok {
 		return deny(manifest.AppID, reqKind, liveDomain, reason)
 	}
@@ -564,21 +587,38 @@ func (s *Service) evaluateWorkflowTrustedReadOnlyEvaluate(
 	if strings.ToLower(strings.TrimSpace(foldedStringArg(args, "action"))) != "evaluate" {
 		return WorkflowToolDecision{}, false
 	}
-	if hasFoldedKeyCollision(args, "text") ||
-		hasFoldedKeyCollision(args, "scriptToken") ||
-		hasFoldedKeyCollision(args, "appId") ||
-		hasFoldedKeyCollision(args, "scriptKind") {
+	invalid := func() (WorkflowToolDecision, bool) {
 		return WorkflowToolDecision{
 			Allowed:        false,
 			Classification: "denied",
 			RedlineReason:  "policy_or_exec_redline",
 			Action:         "browser.evaluate",
-			Reason:         "ambiguous arguments in hoxi_browser evaluate call",
+			Reason:         "invalid or ambiguous arguments in hoxi_browser evaluate call",
 		}, true
+	}
+	for _, k := range []string{"text", "scriptToken", "appId", "scriptKind", "kind", "scriptSha256", "readOnly"} {
+		if hasFoldedKeyCollision(args, k) {
+			return invalid()
+		}
+		if raw, present := foldedArg(args, k); present {
+			if k == "readOnly" {
+				if raw != true {
+					return invalid()
+				}
+			} else if str, ok := raw.(string); !ok || strings.TrimSpace(str) == "" {
+				return invalid()
+			}
+		}
 	}
 	scriptToken := strings.TrimSpace(foldedStringArg(args, "scriptToken"))
 	appID := strings.TrimSpace(foldedStringArg(args, "appId"))
 	scriptKind := strings.TrimSpace(foldedStringArg(args, "scriptKind"))
+	if kind := strings.TrimSpace(foldedStringArg(args, "kind")); kind != "" {
+		if scriptKind != "" && scriptKind != kind {
+			return invalid()
+		}
+		scriptKind = kind
+	}
 	if scriptToken == "" && appID == "" && scriptKind == "" {
 		return WorkflowToolDecision{}, false
 	}
@@ -591,18 +631,18 @@ func (s *Service) evaluateWorkflowTrustedReadOnlyEvaluate(
 	domain := s.resolveLiveAutonomyDomain(AutonomyActionRequest{
 		SessionID: sessionID,
 		Directory: scope.Directory,
-		Domain:    scope.Domain,
 		Tool:      BuiltInBrowserMCPToolName,
 		Arguments: args,
 	})
 	verdict := s.VerifyTrustedReadOnlyBrowserScript(TrustedReadOnlyScriptVerifyInput{
-		SessionID:   sessionID,
-		BoundAppID:  scope.AppID,
-		AppID:       appID,
-		ScriptKind:  scriptKind,
-		ScriptToken: scriptToken,
-		Expression:  expr,
-		Domain:      domain,
+		SessionID:    sessionID,
+		BoundAppID:   scope.AppID,
+		AppID:        appID,
+		ScriptKind:   scriptKind,
+		ScriptToken:  scriptToken,
+		ScriptSHA256: foldedStringArg(args, "scriptSha256"),
+		Expression:   expr,
+		Domain:       domain,
 	})
 	if verdict.Allowed {
 		return WorkflowToolDecision{

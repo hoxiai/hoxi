@@ -11,7 +11,7 @@ For full user-facing behavior, mode semantics, and plugin build instructions, se
 - `New()` creates a service without launching Chrome. The initial agent token is random and undisclosed; callers must invoke `SetAgentToken(token)` to enable agent tool access (an empty token disables agent access).
 - HTTP UI access requires exact origin configuration via `SetUIOrigins(origins ...string)`. Built-in native Wails origins (`wails://wails`, `wails://wails.localhost`, `wails://app.wails.localhost`) are always trusted on loopback/Wails hosts.
 - Origin-less UI requests must send `X-Hoxi-Browser: true` and `Sec-Fetch-Site: same-origin` (or empty `Sec-Fetch-Site` on native Wails hosts).
-- Agent requests must send `Authorization: Bearer <token>` and `X-Hoxi-Agent: true`, and must not include browser `Origin`, `Sec-Fetch-Site`, or `X-Hoxi-Browser` headers. While `manual: true`, all agent requests are denied.
+- Agent requests must send `Authorization: Bearer <token>` and `X-Hoxi-Agent: true`, and must not include browser `Origin`, `Sec-Fetch-Site`, or `X-Hoxi-Browser` headers. During takeover, `action: diagnostics` returns ownership only (`manual: true`, `manualReason`, empty tabs, no logs); all other agent requests including snapshots are denied with the same reason. Reasons: `user_takeover`, `user_stop`, `control_pending`, `needs_login`, `needs_human_verify`. Idle cleanup skips manual and pending scopes. Restart restores window/profile preferences, not the previous process's control lock.
 
 ## Engine and desktop control
 

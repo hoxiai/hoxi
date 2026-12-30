@@ -152,6 +152,17 @@ func TestWorkAppPrimarySkillUserPromptDedupAcrossTurnsAndCompaction(t *testing.T
 		t.Fatalf("unexpected Turn 2 deduplicated prompt:\n%s", out2)
 	}
 
+	// Each identity dimension independently invalidates a previous injection.
+	for _, changed := range []string{
+		strings.Replace(userTurn, "1.10.2", "1.11.0", 1),
+		strings.Replace(userTurn, skillText, skillText+" Updated", 1),
+		strings.Replace(userTurn, "1688", "other", 1),
+	} {
+		if got, _, found, dedup := svc.deduplicateAppSkillInUserPrompt(rec, changed); !found || dedup || got != changed {
+			t.Fatalf("app/version/body changes must each invalidate dedup: found=%v dedup=%v", found, dedup)
+		}
+	}
+
 	// After compaction: cursor invalidated -> Turn 3 injects full primary_skill again!
 	svc.InvalidateAppSkillCursor(rec.ID)
 	out3, _, _, dedup3 := svc.deduplicateAppSkillInUserPrompt(rec, userTurn)

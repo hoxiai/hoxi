@@ -172,7 +172,11 @@ func (s *Service) hasSavedWindowPreference(callerKey, unifiedKey scopeKey) bool 
 			return pref.Mode == DefaultModeWindow
 		}
 	}
-	return false
+	// An idle window is a restart, not a first launch. Its profile may not
+	// have had a writable preference store (or may predate persistence).
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.idleClosed[unifiedKey].window || s.idleClosed[callerKey].window
 }
 
 // effectiveProfileKey resolves the live store profile key for (sessionID, dir)

@@ -128,6 +128,8 @@ export const inspector = {
     openInExternal: "Open in external browser",
     tabs: "Browser tabs", untitled: "Untitled tab", closeTab: "Close tab", newTab: "New tab",
     takeOver: "Take over", giveBackAI: "Return to AI", youControl: "You have control", aiCanControl: "AI access enabled",
+    controlLogin: "Sign-in required", controlVerify: "Verification required",
+    controlPending: "Transferring control", controlStopped: "Automation stopped",
     takeoverFailed: "Manual takeover failed; try taking control again before interacting",
     verificationHint: "Take over for sign-in or site verification; return control when finished",
     stopLoading: "Stop loading", retry: "Retry",

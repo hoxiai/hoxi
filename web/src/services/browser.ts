@@ -17,6 +17,7 @@ export interface BrowserState {
   tabs: Array<{ id: string; title: string; url: string }>;
   tabID: string;
   manual: boolean;
+  manualReason?: "user_takeover" | "user_stop" | "control_pending" | "needs_login" | "needs_human_verify";
   // The scope's Chrome was stopped after idleMinutes without use.
   idleClosed?: boolean;
   idleMinutes?: number;

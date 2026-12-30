@@ -378,7 +378,7 @@ func (g *Gateway) executeWorkflowCore(
 		decision := g.runner.EvaluateWorkflowToolCallWithContext(grant.sessionID, grant.mode, entry.Meta, callReq.Arguments, scopeCtx)
 		stepApprovedViaResume := false
 		if !decision.Allowed {
-			if opts.DurableRunID != "" && g.durableStepAlreadyApproved(opts.DurableRunID, stepKey) {
+			if decision.RequiresApproval && opts.DurableRunID != "" && g.durableStepAlreadyApproved(opts.DurableRunID, stepKey) {
 				stepApprovedViaResume = true
 			} else if !decision.RequiresApproval {
 				auditMu.Lock()

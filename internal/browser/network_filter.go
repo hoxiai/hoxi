@@ -133,10 +133,9 @@ func effectiveNetworkBodyBytes(e NetworkEntry) int {
 }
 
 func sanitizeNetworkEntryForOutput(e NetworkEntry) NetworkEntry {
-	if clean := sanitizeNetworkURL(e.URL); clean != "" {
-		e.URL = clean
-	}
-	if sensitiveEndpointRe.MatchString(e.URL) {
+	e.URL = sanitizeNetworkURL(e.URL)
+	e.ErrorText = redactBodySecrets(e.ErrorText)
+	if e.URL == "" || sensitiveEndpointRe.MatchString(e.URL) {
 		e.BodyPreview = ""
 		e.BodyTruncated = false
 		return e

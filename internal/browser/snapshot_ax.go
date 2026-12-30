@@ -374,43 +374,12 @@ func locateBackendNodeActionable(ctx context.Context, backendID cdp.BackendNodeI
 
 	const fn = `function(opts){
 		if (!this || !this.isConnected) return { status: "stale" };
-		if (opts.scroll) {
-			try { this.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); } catch {}
-		}
-		const rects = this.getClientRects ? this.getClientRects() : null;
-		if (!rects || !rects.length) return { status: "not_visible" };
-		const r = this.getBoundingClientRect();
-		if (!r || r.width < 1 || r.height < 1) return { status: "not_visible" };
-		const cs = getComputedStyle(this);
-		if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse" || parseFloat(cs.opacity) <= 0.01) {
-			return { status: "not_visible" };
-		}
-		if (opts.requireEnabled && (this.disabled || this.getAttribute?.("aria-disabled") === "true")) {
-			return { status: "disabled", tag: this.localName || "" };
-		}
-		let focused = false;
-		if (opts.focus) {
-			try { this.focus({ preventScroll: true }); } catch { try { this.focus(); } catch {} }
-			focused = true;
-		}
-		const vw = window.innerWidth || document.documentElement?.clientWidth || 0;
-		const vh = window.innerHeight || document.documentElement?.clientHeight || 0;
-		const cx = Math.max(0.5, Math.min(Math.max(1, vw - 0.5), r.left + r.width / 2));
-		const cy = Math.max(0.5, Math.min(Math.max(1, vh - 0.5), r.top + r.height / 2));
-		return {
-			status: "ok",
-			x: cx,
-			y: cy,
-			width: r.width,
-			height: r.height,
-			focused,
-			isContentEditable: Boolean(this.isContentEditable),
-			tag: this.localName || "",
-		};
-	}`
+		const el = this;
+	` + elementActionabilityJS + `}`
 	argJSON, _ := json.Marshal(map[string]any{
 		"scroll":         opts.scroll,
 		"requireEnabled": opts.requireEnabled,
+		"checkOcclusion": opts.checkOcclusion,
 		"focus":          opts.focus,
 	})
 	rem, exp, err := cdpruntime.CallFunctionOn(fn).

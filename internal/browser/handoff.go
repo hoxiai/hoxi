@@ -40,6 +40,7 @@ type HandoffSignal struct {
 // HandoffRequest creates or updates a human-in-the-loop browser handoff.
 type HandoffRequest struct {
 	HandoffID     string
+	RestoreOnly   bool // Recover a suspended workflow, not ownership of a new browser.
 	SessionID     string
 	Directory     string
 	AppID         string
@@ -280,7 +281,10 @@ func (s *Service) TriggerHandoff(req HandoffRequest) (HandoffRecord, <-chan Hand
 	sid := strings.TrimSpace(req.SessionID)
 	dir := strings.TrimSpace(req.Directory)
 
-	visiblePromoted := s.freezeScopeForHandoff(sid, dir, req.URL)
+	visiblePromoted := false
+	if !req.RestoreOnly {
+		visiblePromoted = s.freezeScopeForHandoff(sid, dir, req.URL, reason, id)
+	}
 
 	rec := HandoffRecord{
 		ID:              id,
@@ -320,7 +324,7 @@ func (s *Service) TriggerHandoff(req HandoffRequest) (HandoffRecord, <-chan Hand
 	return rec, entry.done
 }
 
-func (s *Service) freezeScopeForHandoff(sessionID, directory, rawURL string) bool {
+func (s *Service) freezeScopeForHandoff(sessionID, directory, rawURL, reason, id string) bool {
 	if s == nil || sessionID == "" {
 		return false
 	}
@@ -328,8 +332,21 @@ func (s *Service) freezeScopeForHandoff(sessionID, directory, rawURL string) boo
 	if sc == nil {
 		return false
 	}
-	promoted := false
+	// Serialize with launch, teardown, explicit ownership changes and probes.
+	select {
+	case <-sc.ctx.Done():
+		return false
+	case sc.gate <- struct{}{}:
+	}
+	defer func() { <-sc.gate }()
+	if sc.closed || (sc.browser == nil && sc.extension == nil) {
+		return false
+	}
 	sc.activity.mu.Lock()
+	if sc.activity.view.Pending || (sc.manual && (sc.activity.reason != reason || sc.activity.owner.session != sessionID)) {
+		sc.activity.mu.Unlock()
+		return false
+	}
 	if sc.activity.view.Handle == "" {
 		sc.activity.view = Activity{
 			Handle:    requestID(),
@@ -339,15 +356,17 @@ func (s *Service) freezeScopeForHandoff(sessionID, directory, rawURL string) boo
 			Updated:   time.Now(),
 		}
 	}
-	sc.activity.owner = scopeKey{directory: directory, session: sessionID}
-	sc.activity.view.Waiting = true
-	sc.commitManualLocked(true)
-	if !sc.window && os.Getenv("HOXI_BROWSER_HEADLESS") != "1" {
-		sc.window = true
-		sc.background = false
-		promoted = true
+	if !sc.manual {
+		sc.activity.owner = scopeKey{directory: directory, session: sessionID}
 	}
+	sc.activity.view.Waiting = true
+	sc.commitManualLocked(reason)
+	sc.activity.handoffID = id
 	sc.activity.mu.Unlock()
+	promoted := !sc.window && os.Getenv("HOXI_BROWSER_HEADLESS") != "1"
+	if promoted {
+		sc.setMode(true, false)
+	}
 	sc.notifyControl()
 	return promoted
 }
@@ -393,7 +412,7 @@ func (s *Service) resolveHandoff(handoffID, targetStatus, detail string) (Handof
 	hm.mu.Unlock()
 
 	if targetStatus == HandoffStatusResumed {
-		s.unfreezeScopeAfterHandoff(rec.SessionID, rec.Directory)
+		s.unfreezeScopeAfterHandoff(rec.SessionID, rec.Directory, rec.ID)
 	}
 	select {
 	case done <- rec:
@@ -406,7 +425,7 @@ func (s *Service) resolveHandoff(handoffID, targetStatus, detail string) (Handof
 	return rec, nil
 }
 
-func (s *Service) unfreezeScopeAfterHandoff(sessionID, directory string) {
+func (s *Service) unfreezeScopeAfterHandoff(sessionID, directory, id string) {
 	if s == nil || sessionID == "" {
 		return
 	}
@@ -414,9 +433,17 @@ func (s *Service) unfreezeScopeAfterHandoff(sessionID, directory string) {
 	if sc == nil {
 		return
 	}
+	select {
+	case <-sc.ctx.Done():
+		return
+	case sc.gate <- struct{}{}:
+	}
+	defer func() { <-sc.gate }()
 	sc.activity.mu.Lock()
-	sc.activity.view.Waiting = false
-	sc.commitManualLocked(false)
+	// A delayed workflow resume must not release a newer explicit takeover.
+	if !sc.closed && !sc.activity.view.Pending && sc.activity.owner.session == sessionID && sc.activity.handoffID == id {
+		sc.commitManualLocked("")
+	}
 	sc.activity.mu.Unlock()
 	sc.notifyControl()
 }
@@ -436,8 +463,14 @@ func (s *Service) notifyManualReturned(sessionID string) {
 		}
 	}
 	s.handoffs.mu.Unlock()
-	for _, id := range toResume {
-		_, _ = s.ResumeHandoff(id)
+	// Snapshot under the control lock, but never call listeners or reacquire
+	// gate there. A later handoff must not be consumed by this return.
+	if len(toResume) != 0 {
+		go func() {
+			for _, id := range toResume {
+				_, _ = s.ResumeHandoff(id)
+			}
+		}()
 	}
 }
 

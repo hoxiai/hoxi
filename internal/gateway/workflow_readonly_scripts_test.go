@@ -1,9 +1,12 @@
 package gateway
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,11 +28,11 @@ func (f *fakeWorkAppMCPExtension) HasSessionContext(string) bool { return false 
 func (f *fakeWorkAppMCPExtension) ForgetSession(string)          {}
 func (f *fakeWorkAppMCPExtension) RegisterRoutes(*http.ServeMux) {}
 func (f *fakeWorkAppMCPExtension) Close()                        {}
-func (f *fakeWorkAppMCPExtension) SessionMCPServers(string, string) map[string]any {
+func (f *fakeWorkAppMCPExtension) SessionMCPServers(session, dir string) map[string]any {
 	return map[string]any{
 		f.serverName: map[string]any{
 			"type":    "remote",
-			"url":     f.mcpURL,
+			"url":     f.mcpURL + "?" + url.Values{"sessionID": {session}, "directory": {dir}}.Encode(),
 			"enabled": true,
 		},
 	}
@@ -45,7 +48,7 @@ func TestWorkflowRunAllowsSignedWorkAppReadOnlyScriptAndBlocksArbitraryEvaluate(
 	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	pkgManifest := `{"id":"1688","session":{"browserPolicy":{"allowedHosts":["*.1688.com"]}}}`
+	pkgManifest := `{"id":"1688","version":"1.11.0","session":{"browserPolicy":{"allowedHosts":["*.1688.com"]}}}`
 	if err := os.WriteFile(filepath.Join(pkgDir, "work-package.json"), []byte(pkgManifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +56,7 @@ func TestWorkflowRunAllowsSignedWorkAppReadOnlyScriptAndBlocksArbitraryEvaluate(
 	const validReadOnlyJS = `(()=>({offers:[{id:"offer-1",price:12.5}]}))()`
 
 	// Official local Work App MCP server exposing a script builder tool.
-	workAppMCP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	workAppMCP := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var rpc struct {
 			ID     any    `json:"id"`
 			Method string `json:"method"`
@@ -72,7 +75,7 @@ func TestWorkflowRunAllowsSignedWorkAppReadOnlyScriptAndBlocksArbitraryEvaluate(
 				"result": map[string]any{
 					"tools": []map[string]any{
 						{
-							"name":        "1688_build_collect_script",
+							"name":        "1688_browser_script",
 							"description": "Build read-only 1688 collector script",
 							"annotations": map[string]any{"readOnlyHint": true},
 						},
@@ -89,6 +92,17 @@ func TestWorkflowRunAllowsSignedWorkAppReadOnlyScriptAndBlocksArbitraryEvaluate(
 			if mode == "mutating" {
 				payload["expression"] = `document.querySelector('#submit-order').click()`
 			}
+			payload["scriptSha256"] = fmt.Sprintf("%x", sha256.Sum256([]byte(payload["expression"].(string))))
+			switch mode {
+			case "wrong_hash":
+				payload["scriptSha256"] = strings.Repeat("0", 64)
+			case "missing_hash":
+				delete(payload, "scriptSha256")
+			case "wrong_app":
+				payload["appId"] = "other"
+			case "wrong_kind":
+				payload["scriptKind"] = "other"
+			}
 			raw, _ := json.Marshal(payload)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"jsonrpc": "2.0",
@@ -99,8 +113,7 @@ func TestWorkflowRunAllowsSignedWorkAppReadOnlyScriptAndBlocksArbitraryEvaluate(
 				},
 			})
 		}
-	}))
-	defer workAppMCP.Close()
+	})
 
 	runnerSvc := runner.NewService(wsDir, worktree.NewManager(wsDir), statusbar.NewTracker(), filepath.Join(hoxiHome, "sessions"))
 	t.Cleanup(runnerSvc.CloseAll)
@@ -113,7 +126,9 @@ func TestWorkflowRunAllowsSignedWorkAppReadOnlyScriptAndBlocksArbitraryEvaluate(
 	gw.SetWSBaseURL("ws://127.0.0.1:5491")
 	gw.SetGatewayToken("gw_tok")
 	gw.browserAgentToken = "br_tok"
-	gw.AttachExtension(&fakeWorkAppMCPExtension{serverName: "work-local-1688", mcpURL: workAppMCP.URL})
+	const appRoute = "/api/hoxi/work/apps/1688/mcp"
+	gw.mux.Handle(appRoute, workAppMCP)
+	gw.AttachExtension(&fakeWorkAppMCPExtension{serverName: "work-local-1688", mcpURL: gw.LoopbackBaseURL() + appRoute})
 	gw.mux.HandleFunc(workflowMCPPath, gw.handleWorkflowMCP)
 
 	// Intercept /api/hoxi/browser/action to verify strict policy stripping & actual evaluate payload.
@@ -126,7 +141,7 @@ func TestWorkflowRunAllowsSignedWorkAppReadOnlyScriptAndBlocksArbitraryEvaluate(
 			return
 		}
 		// Policy-only fields must have been stripped before reaching browser action handler!
-		for _, forbidden := range []string{"scriptToken", "appId", "scriptKind"} {
+		for _, forbidden := range []string{"scriptToken", "appId", "scriptKind", "kind", "scriptSha256", "readOnly"} {
 			if _, exists := body[forbidden]; exists {
 				w.WriteHeader(http.StatusBadRequest)
 				_ = json.NewEncoder(w).Encode(map[string]any{"error": "unexpected policy field " + forbidden})
@@ -152,6 +167,28 @@ func TestWorkflowRunAllowsSignedWorkAppReadOnlyScriptAndBlocksArbitraryEvaluate(
 		t.Fatal(err)
 	}
 	rec, _ := runnerSvc.Store().Meta(info.ID)
+	// A configured MCP with the same name, a different tool, or a different
+	// session may not confer trust, even with an internally consistent digest.
+	grant := &workflowMCPGrant{sessionID: info.ID, directory: wsDir}
+	for _, variant := range []string{"configured", "other-tool", "other-session", "remote"} {
+		ep := gw.workflowSessionEndpoints(info.ID, wsDir)[0]
+		name := "1688_browser_script"
+		switch variant {
+		case "configured":
+			ep.fromExtension = false
+		case "other-tool":
+			name = "1688_get_status"
+		case "other-session":
+			ep.URL = strings.Replace(ep.URL, info.ID, "ses_other", 1)
+		case "remote":
+			ep.URL = strings.Replace(ep.URL, gw.LoopbackBaseURL(), "https://example.org", 1)
+		}
+		payload := map[string]any{"kind": "competitor_list", "readOnly": true, "expression": validReadOnlyJS, "scriptSha256": fmt.Sprintf("%x", sha256.Sum256([]byte(validReadOnlyJS)))}
+		got := gw.maybeSignWorkAppReadOnlyScript(grant, workflowToolEntry{Endpoint: ep, Meta: runner.WorkflowToolMetadata{Name: name}}, payload)
+		if got.(map[string]any)["scriptToken"] != nil {
+			t.Fatalf("unexpected grant for %s", variant)
+		}
+	}
 	entry, cleanup := gw.issueWorkflowMCPEntry(rec, "build", "msg_ro_1")
 	defer cleanup()
 	authHdr := entry["headers"].(map[string]string)["Authorization"]
@@ -188,11 +225,19 @@ func TestWorkflowRunAllowsSignedWorkAppReadOnlyScriptAndBlocksArbitraryEvaluate(
 
 	// 1. Signed read-only script from work-local-1688 executes cleanly; arbitrary & tampered evaluate are blocked!
 	sc := runScript(`
-spec = call_tool("1688_build_collect_script", mode="readonly")
+spec = call_tool("1688_browser_script", mode="readonly")
 assert spec.get("scriptToken"), f"expected host-issued scriptToken, got {spec}"
 
 # Allowed: exact signed expression + host-issued scriptToken
 eval_res = call_tool("hoxi_browser", action="evaluate", text=spec["expression"], scriptToken=spec["scriptToken"])
+args_ro = dict(action="evaluate", text=spec["expression"], appId=spec["appId"], kind=spec["kind"], scriptSha256=spec["scriptSha256"], readOnly=True)
+assert call_tool("hoxi_browser", args_ro).get("result") == eval_res.get("result")
+for change in [dict(kind="other"), dict(appId="other"), dict(scriptSha256="0"*64), dict(readOnly=False), dict(text="document.title")]:
+    try:
+        call_tool("hoxi_browser", dict(args_ro, **change))
+        raise AssertionError("invalid tuple reached browser")
+    except ToolError as e:
+        assert e.denied
 
 # Blocked: arbitrary hand-written evaluate
 arb_denied = False
@@ -208,13 +253,8 @@ try:
 except ToolError as e:
     tamper_denied = bool(e.denied)
 
-# Blocked: Work App tool with readOnly=false receives NO scriptToken
-write_spec = call_tool("1688_build_collect_script", mode="write")
-assert not write_spec.get("scriptToken"), "readOnly=false must not get scriptToken"
-
-# Blocked: Work App tool emitting click/write JS receives NO scriptToken
-mut_spec = call_tool("1688_build_collect_script", mode="mutating")
-assert not mut_spec.get("scriptToken"), "mutating JS must not get scriptToken"
+for mode in ["write", "mutating", "wrong_hash", "missing_hash", "wrong_app", "wrong_kind"]:
+    assert not call_tool("1688_browser_script", mode=mode).get("scriptToken"), mode
 
 result = {
     "evalResult": eval_res.get("result"),
@@ -235,8 +275,8 @@ result = {
 	evalMu.Lock()
 	gotCount := len(receivedBrowserPayloads)
 	evalMu.Unlock()
-	if gotCount != 1 {
-		t.Fatalf("expected exactly 1 browser evaluate call to reach backend, got %d", gotCount)
+	if gotCount != 2 {
+		t.Fatalf("expected only the token and the signed tuple to reach backend, got %d", gotCount)
 	}
 
 	// 2. Verify policy audit log clearly recorded appId + scriptKind + domain!

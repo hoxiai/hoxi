@@ -50,6 +50,8 @@ type Activity struct {
 // wait even while the request owns gate. Never wait for gate with mu held.
 type controlActivity struct {
 	mu        sync.Mutex
+	reason    string // Cause of the committed manual lock, independent of HUD lifetime.
+	handoffID string // Only this live workflow handoff can release the lock.
 	view      Activity
 	cancel    context.CancelFunc
 	lost      <-chan struct{}
@@ -82,6 +84,38 @@ func (sc *scope) controlPending() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.view.Pending
+}
+
+// All control transitions hold activity.mu; committed changes also hold gate.
+// The HUD may disappear before ownership is returned (e.g. Stop or tab close).
+func (sc *scope) manualReason() string {
+	a := &sc.activity
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.view.Pending {
+		return "control_pending"
+	}
+	if !sc.manual {
+		return ""
+	}
+	if a.reason != "" {
+		return a.reason
+	}
+	return "user_takeover"
+}
+
+func (sc *scope) applyControl(result map[string]any) {
+	reason := sc.manualReason()
+	result["manual"] = reason != ""
+	delete(result, "manualReason")
+	if reason != "" {
+		result["manualReason"] = reason
+	}
+}
+
+func (sc *scope) baseState() State {
+	reason := sc.manualReason()
+	return State{Mode: sc.mode(), Tabs: []Tab{}, Manual: reason != "", ManualReason: reason}
 }
 
 // Called only after resolving the authenticated caller's tab, with gate held.
@@ -237,6 +271,21 @@ func (a *controlActivity) forgetTabLocked(sc *scope, id string) {
 	}
 }
 
+// A rejected pinned selection never reaches beginActivity. Retire only the
+// caller's stale HUD target, without disturbing another caller or a takeover.
+func (sc *scope) rejectActivitySelection(session, directory string) {
+	a := &sc.activity
+	a.mu.Lock()
+	if a.view.Pending || a.view.Manual || a.view.SessionID != session || a.view.Directory != directory {
+		a.mu.Unlock()
+		return
+	}
+	a.view, a.cancel, a.lost = Activity{}, nil, nil
+	a.mu.Unlock()
+	sc.notifyControl()
+	sc.clearOutline()
+}
+
 func (sc *scope) clearActivity(session string) {
 	a := &sc.activity
 	a.mu.Lock()
@@ -273,22 +322,30 @@ func (sc *scope) handOff(session, directory string, manual bool) bool {
 			sc.notifyControl()
 		}
 	}
-	sc.commitManualLocked(manual)
+	reason := ""
+	if manual {
+		reason = "user_takeover"
+	}
+	sc.commitManualLocked(reason)
 	a.mu.Unlock()
 	sc.clearOutline()
 	return true
 }
 
-func (sc *scope) commitManualLocked(manual bool) {
+func (sc *scope) commitManualLocked(reason string) {
+	manual := reason != ""
 	prevManual := sc.manual
 	sc.manual = manual
 	a := &sc.activity
+	a.reason = reason
+	a.handoffID = ""
 	prevSession := a.owner.session
 	if prevSession == "" {
 		prevSession = a.view.SessionID
 	}
 	if !manual {
 		a.owner = scopeKey{}
+		a.view.Waiting = false
 	}
 	if a.view.Handle != "" {
 		a.view.Manual, a.view.Pending = manual, false
@@ -296,7 +353,7 @@ func (sc *scope) commitManualLocked(manual bool) {
 		sc.notifyControl()
 	}
 	if prevManual && !manual && sc.service != nil && prevSession != "" {
-		go sc.service.notifyManualReturned(prevSession)
+		sc.service.notifyManualReturned(prevSession)
 	}
 }
 
@@ -398,7 +455,13 @@ func (s *Service) ControlFromDesktop(handle, command string) bool {
 			return false
 		}
 		a.owner = scopeKey{a.view.Directory, a.view.SessionID}
-		sc.commitManualLocked(a.stop || command != "resume")
+		reason := "user_takeover"
+		if a.stop {
+			reason = "user_stop"
+		} else if command == "resume" {
+			reason = ""
+		}
+		sc.commitManualLocked(reason)
 		if a.stop {
 			a.view, a.cancel, a.lost = Activity{}, nil, nil
 		}

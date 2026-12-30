@@ -156,7 +156,7 @@ func (sc *scope) performBatch(ctx context.Context, callerDir string, a Action) (
 			}
 			return buildBatchResponse(false, true, "canceled", i+1, rawStep.Action, err.Error()), nil
 		}
-		if sc.manual || sc.controlPending() {
+		if sc.manualReason() != "" {
 			if completed == 0 {
 				return nil, actionConflictError{msg: "manual control is active"}
 			}
@@ -278,7 +278,7 @@ func (s *Service) executeExtensionBatch(ctx context.Context, sc *scope, a Action
 			}
 			return attachBatch(lastResult, false, true, "canceled", i+1, rawStep.Action, err.Error()), nil
 		}
-		if sc.manual || sc.controlPending() {
+		if sc.manualReason() != "" {
 			if completed == 0 {
 				return nil, errors.New("manual control is active")
 			}

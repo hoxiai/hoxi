@@ -354,6 +354,53 @@ func TestNetworkFilterRedactionAndSaveTo(t *testing.T) {
 	}
 }
 
+func TestChromeNetworkFilteredSaveAndRedaction(t *testing.T) {
+	if os.Getenv("HOXI_BROWSER_TEST") != "1" {
+		t.Skip("set HOXI_BROWSER_TEST=1 for Chrome network capture")
+	}
+	t.Setenv("HOXI_BROWSER_HEADLESS", "1")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<main>Loading</main><script>
+Promise.all(['/offers?sign=queryFixture','/tiny','/beacon'].map(u=>fetch(u).then(r=>r.text())))
+.then(()=>document.querySelector('main').id='loaded');</script>`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/tiny" {
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"item":"Widget","password":123456789,"accessToken":"bodyFixture","next":"/page?refresh_token=nextFixture"}`))
+	}))
+	defer srv.Close()
+	s := New()
+	defer s.Close()
+	s.SetAgentToken("secret")
+	dir := t.TempDir()
+	call := func(body string) map[string]any {
+		t.Helper()
+		return decodeState(t, request(t, s, dir, "ses_net", "action", body, true))
+	}
+	call(fmt.Sprintf(`{"action":"navigate","url":%q,"waitForSelector":"#loaded"}`, srv.URL))
+	res := call(`{"action":"network","resourceTypes":["Fetch"],"excludeUrl":"beacon","minBodyBytes":64,"saveTo":".hoxi/tmp/offers.json"}`)
+	raw, err := os.ReadFile(filepath.Join(dir, ".hoxi", "tmp", "offers.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, _ := json.Marshal(res)
+	if res["matchedCount"] != float64(1) || res["savedTo"] != ".hoxi/tmp/offers.json" || strings.Contains(string(receipt), "Widget") ||
+		!strings.Contains(string(raw), "Widget") || !strings.Contains(string(raw), "/offers?") || !strings.Contains(string(raw), "[REDACTED]") {
+		t.Fatalf("incorrect filtered receipt or dump: %s %s", receipt, raw)
+	}
+	for _, forbidden := range []string{"queryFixture", "bodyFixture", "nextFixture", "123456789", "/tiny", "/beacon"} {
+		if strings.Contains(string(raw), forbidden) || strings.Contains(string(receipt), forbidden) {
+			t.Fatalf("unfiltered field %q", forbidden)
+		}
+	}
+}
+
 func TestSnapshotMainScopeRealChromeNoiseReduction(t *testing.T) {
 	if os.Getenv("HOXI_BROWSER_TEST") != "1" {
 		t.Skip("set HOXI_BROWSER_TEST=1 to run real Chrome snapshot scope E2E test")

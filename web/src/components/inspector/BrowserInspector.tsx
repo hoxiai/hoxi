@@ -84,6 +84,7 @@ export default function BrowserInspector() {
   }
 
   const showStatusBar = () => {
+    if (state()?.manual) return true;
     const active = running() || busy() || Boolean(error()) || Boolean(pollError()) || chromeLinked();
     if (!active) return false;
     const nav = state()?.navigation;
@@ -145,7 +146,7 @@ export default function BrowserInspector() {
               <ExternalLink size={13} />
             </button>
           </Show>
-          <Show when={running()}>
+          <Show when={running() || state()?.manual}>
             <button type="button"
               class={`flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] cursor-pointer select-none transition-colors ${
                 state()?.manual
@@ -154,11 +155,13 @@ export default function BrowserInspector() {
               }`}
               title={t(state()?.manual ? "inspector.browser.manualHint" : browser.passivePreview() ? "inspector.browser.backgroundPreview" : "inspector.browser.agentHint")}
               aria-pressed={state()?.manual ?? false}
-              disabled={busy() || browser.stopping()}
+              disabled={busy() || browser.stopping() || state()?.manualReason === "control_pending"}
               onClick={() => send({ action: "control", manual: !state()?.manual })}
             >
               {t(state()?.manual ? "inspector.browser.giveBackAI" : "inspector.browser.takeOver")}
             </button>
+          </Show>
+          <Show when={running()}>
             <button
               type="button"
               class={`relative ${iconBtn} ${browser.developer.open() ? "bg-[var(--accent-surface)] text-[var(--accent-primary)]" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"}`}
@@ -183,7 +186,7 @@ export default function BrowserInspector() {
           {/* Connection notices must not change the measured viewport and trigger another resize. */}
           <div classList={{ "absolute inset-x-0 bottom-0 z-10 bg-[var(--bg-panel)]": ["connecting", "reconnecting", "delayed"].includes(browser.phase()) }}>
             <BrowserStatusBar phase={browser.phase()} stream={browser.streamPhase()} navigation={state()?.navigation}
-              manual={state()?.manual ?? false} disabled={busy() || browser.stopping()} onRetry={browser.retry} />
+              manual={state()?.manual ?? false} manualReason={state()?.manualReason} disabled={busy() || browser.stopping()} onRetry={browser.retry} />
           </div>
         </Show>
         <BrowserWindowCard browser={browser} />

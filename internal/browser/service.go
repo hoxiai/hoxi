@@ -217,6 +217,7 @@ func newService(now func() time.Time, interval time.Duration) *Service {
 		headlessPool:   newHeadlessPool(),
 		keychain:       newBrowserKeychain(),
 		controlChanged: make(chan struct{}, 1),
+		handoffs:       newHandoffManager(),
 		metrics:        newBrowserMetrics(),
 		pointerHold:    defaultPointerHold,
 	}
@@ -350,7 +351,10 @@ func (s *Service) requestScopeWithCaller(r *http.Request) (scopeKey, string, err
 		s.mu.Unlock()
 		return scopeKey{}, "", errSessionDeleting
 	}
-	if existing := s.scopes[key]; existing != nil && (existing.linkOnly || !existing.window || effMode != DefaultModeWindow) {
+	// A live session-local takeover (including a promoted background browser)
+	// must remain reachable when the store binding appears or changes. Otherwise
+	// probes would see an idle store but cold-start would hit the local lock.
+	if existing := s.scopes[key]; existing != nil && (existing.linkOnly || !existing.window || effMode != DefaultModeWindow || existing.manualReason() != "") {
 		s.mu.Unlock()
 		return key, callerSession, nil
 	}
@@ -459,7 +463,7 @@ func (s *Service) evictIdleScopeLocked() bool {
 		default:
 			continue
 		}
-		if sc.browser != nil || sc.extension != nil || (sc.pairToken != "" && now.Before(sc.pairExpires)) || sc.manual || sc.closed {
+		if sc.browser != nil || sc.extension != nil || (sc.pairToken != "" && now.Before(sc.pairExpires)) || sc.manualReason() != "" || sc.closed {
 			<-sc.gate
 			continue
 		}
@@ -478,7 +482,7 @@ func (s *Service) evictIdleScopeLocked() bool {
 		default:
 			continue
 		}
-		if sc.closed || sc.manual || sc.extension != nil || (sc.pairToken != "" && now.Before(sc.pairExpires)) ||
+		if sc.closed || sc.manualReason() != "" || sc.extension != nil || (sc.pairToken != "" && now.Before(sc.pairExpires)) ||
 			sc.stream != nil || sc.hasBusySession(key.session, isBusy) || now.Sub(sc.lastUsed) < s.idleTimeout {
 			<-sc.gate
 			continue

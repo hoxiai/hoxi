@@ -54,7 +54,7 @@ func TestActivityHandoffInterruptsWaitAndRejectsOldHandles(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Error("takeover waited for the scope lock before interrupting the request")
 		}
-		if !sc.controlPending() || s.ControlFromDesktop(view.Handle, "resume") {
+		if !sc.controlPending() || sc.baseState().ManualReason != "control_pending" || s.ControlFromDesktop(view.Handle, "resume") {
 			t.Error("pending takeover must block racing commands")
 		}
 	})
@@ -81,6 +81,9 @@ func TestActivityHandoffInterruptsWaitAndRejectsOldHandles(t *testing.T) {
 	}
 	if !s.ControlFromDesktop(onlyActivity(t, s).Handle, "stop") || !sc.manual || other.manual || len(s.ControlActivities()) != 0 {
 		t.Fatal("stop must leave only this browser locked and dismiss the HUD")
+	}
+	if diag := decodeState(t, request(t, s, dir, "ses_a", "action", `{"action":"diagnostics"}`, true)); diag["manual"] != true || diag["manualReason"] != "user_stop" {
+		t.Fatalf("HUD dismissal lost the stop reason: %v", diag)
 	}
 }
 
@@ -352,7 +355,12 @@ func TestChromeActivitySharedTargetsAndNewTabHandoff(t *testing.T) {
 	s.SetDefaultWindowMode(true)
 	s.SetProfileResolver(func(_, _ string) string { return "shared" })
 	dir := t.TempDir()
+	// A fresh agent navigation otherwise starts a private background browser.
+	decodeState(t, request(t, s, dir, "ses_a", "action", `{"action":"mode","window":true}`, false))
 	first := decodeState(t, request(t, s, dir, "ses_a", "action", `{"action":"navigate","url":"`+page.URL+`/private"}`, true))
+	if first["mode"] != "window" {
+		t.Fatalf("expected a shared Desktop Window, got %v", first["mode"])
+	}
 	id := first["tabID"].(string)
 	assertIsolated := func() {
 		t.Helper()

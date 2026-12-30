@@ -1,6 +1,9 @@
 package gateway
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"net/url"
 	"strings"
 
 	"github.com/hoxiai/hoxi/internal/runner"
@@ -13,20 +16,10 @@ func stripBrowserPolicyOnlyArgs(callArgs map[string]any) map[string]any {
 	if len(callArgs) == 0 {
 		return callArgs
 	}
-	hasPolicyArg := false
-	for k := range callArgs {
-		switch strings.ToLower(strings.TrimSpace(k)) {
-		case "scripttoken", "appid", "scriptkind":
-			hasPolicyArg = true
-		}
-	}
-	if !hasPolicyArg {
-		return callArgs
-	}
 	cleaned := make(map[string]any, len(callArgs))
 	for k, v := range callArgs {
-		switch strings.ToLower(strings.TrimSpace(k)) {
-		case "scripttoken", "appid", "scriptkind":
+		switch strings.ToLower(k) {
+		case "scripttoken", "appid", "scriptkind", "kind", "scriptsha256", "readonly":
 			continue
 		default:
 			cleaned[k] = v
@@ -87,13 +80,22 @@ func parseWorkAppReadOnlyScriptPayload(m map[string]any) (readOnly bool, kind, e
 // mints a short-lived session-scoped scriptToken bound to (appId, kind, sha256)
 // and attaches it to the returned map for subsequent hoxi_browser evaluate calls.
 func (g *Gateway) maybeSignWorkAppReadOnlyScript(grant *workflowMCPGrant, entry workflowToolEntry, res any) any {
-	if g == nil || g.runner == nil || grant == nil || !entry.Endpoint.IsLocalWorkServer {
+	if g == nil || g.runner == nil || grant == nil || !entry.Endpoint.IsLocalWorkServer || !entry.Endpoint.fromExtension {
 		return res
 	}
 	srv := strings.TrimSpace(entry.Endpoint.ServerName)
 	appID, ok := strings.CutPrefix(srv, "work-local-")
 	appID = strings.TrimSpace(appID)
 	if !ok || appID == "" {
+		return res
+	}
+	// Only the extension's authenticated, session-bound Work App route may
+	// attest script output. Never sign a response from a network MCP server.
+	uri, local := g.isLocalGatewayLoopbackURL(entry.Endpoint.URL)
+	u, err := url.ParseRequestURI(uri)
+	if !local || err != nil || u.EscapedPath() != "/api/hoxi/work/apps/"+url.PathEscape(appID)+"/mcp" ||
+		u.Query().Get("sessionID") != grant.sessionID || u.Query().Get("directory") != grant.directory ||
+		(entry.Meta.Name != appID+"_browser_script" && entry.Meta.Name != appID+"_build_collect_script") {
 		return res
 	}
 	m, ok := res.(map[string]any)
@@ -103,6 +105,20 @@ func (g *Gateway) maybeSignWorkAppReadOnlyScript(grant *workflowMCPGrant, entry 
 	signMap := func(target map[string]any) (map[string]any, bool) {
 		ro, kind, expr, domains := parseWorkAppReadOnlyScriptPayload(target)
 		if !ro {
+			return target, false
+		}
+		if claimed, present := target["appId"]; present && claimed != appID {
+			return target, false
+		}
+		if claimed, present := target["kind"]; present && claimed != kind {
+			return target, false
+		}
+		if claimed, present := target["scriptKind"]; present && claimed != kind {
+			return target, false
+		}
+		claimedHash, _ := target["scriptSha256"].(string)
+		sum := sha256.Sum256([]byte(expr))
+		if !strings.EqualFold(claimedHash, hex.EncodeToString(sum[:])) {
 			return target, false
 		}
 		tok, hash, err := g.runner.IssueTrustedReadOnlyBrowserScript(runner.TrustedReadOnlyScriptIssueInput{

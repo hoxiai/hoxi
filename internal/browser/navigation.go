@@ -627,7 +627,7 @@ func (sc *scope) waitPostActionReady(ctx context.Context, hiddenText, waitSel st
 	}
 
 	for {
-		if sc.manual || sc.controlPending() {
+		if sc.manualReason() != "" {
 			return map[string]any{"matched": false, "interrupted": true, "waitedMs": int(time.Since(start).Milliseconds())}, nil
 		}
 		if sc.workflows != nil && sc.tabID != "" {

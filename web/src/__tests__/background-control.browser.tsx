@@ -59,6 +59,7 @@ export async function runBrowserTest(): Promise<string[]> {
     }
     if (path.endsWith("/browser/state") || path.endsWith("/browser/action")) {
       return Response.json({ mode: background ? "background" : "window", manual, tabID: "", url: "",
+        manualReason: manual ? (background ? "user_takeover" : "user_stop") : undefined,
         tabs: background ? [{ id: "one", title: "fixture", url: "about:blank" }] : [] });
     }
     return Response.json({ downloads: [] });
@@ -111,6 +112,13 @@ export async function runBrowserTest(): Promise<string[]> {
     button(t("inspector.browser.retry"))!.click();
     await wait(() => actions.length === 2 && !root.textContent!.includes(t("inspector.browser.keychainLocked")), "explicit retry");
     if (actions.join(",") !== "navigate,navigate") throw new Error("retry did not preserve desktop mode");
+    dispose();
+    manual = true;
+    dispose = render(() => <BrowserInspector />, root);
+    await wait(() => !!button(t("inspector.browser.giveBackAI")) && root.textContent!.includes(t("inspector.browser.controlStopped")), "reason and release button without open tabs");
+    button(t("inspector.browser.giveBackAI"))!.click();
+    await wait(() => !manual && !button(t("inspector.browser.giveBackAI")), "return control without launching Chrome");
+    if (actions.join(",") !== "navigate,navigate,control") throw new Error("empty window implicitly navigated or took control");
     actions.length = 0;
     button(backgroundLabel)!.click();
     await wait(() => button(backgroundLabel)?.getAttribute("aria-pressed") === "true", "background mode");

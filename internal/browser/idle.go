@@ -31,6 +31,7 @@ const (
 type idleNotice struct {
 	at      time.Time
 	minutes int
+	window  bool
 }
 
 // Settings holds persisted lifecycle preferences for the built-in browser.
@@ -295,7 +296,7 @@ func (s *Service) closeIdleScopes() int {
 		default:
 			continue
 		}
-		if sc.closed || sc.browser == nil || sc.manual || sc.extension != nil || sc.pairToken != "" ||
+		if sc.closed || sc.browser == nil || sc.manualReason() != "" || sc.extension != nil || sc.pairToken != "" ||
 			sc.stream != nil || sc.hasBusySession(key.session, isBusy) || now.Sub(sc.lastUsed) < timeout {
 			<-sc.gate
 			continue
@@ -315,7 +316,8 @@ func (s *Service) closeIdleScopes() int {
 }
 
 func (s *Service) noteIdleClosedLocked(key scopeKey, at time.Time, minutes int) {
-	s.idleClosed[key] = idleNotice{at: at, minutes: minutes}
+	sc := s.scopes[key]
+	s.idleClosed[key] = idleNotice{at: at, minutes: minutes, window: sc != nil && sc.window}
 	if len(s.idleClosed) <= maxIdleNotices {
 		return
 	}

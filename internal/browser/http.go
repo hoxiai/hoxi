@@ -80,13 +80,15 @@ type Tab struct {
 }
 
 type State struct {
-	Navigation *Navigation `json:"navigation,omitempty"`
-	Mode       string      `json:"mode,omitempty"`
-	URL        string      `json:"url"`
-	Title      string      `json:"title"`
-	Tabs       []Tab       `json:"tabs"`
-	TabID      string      `json:"tabID"`
-	Manual     bool        `json:"manual"`
+	Navigation   *Navigation `json:"navigation,omitempty"`
+	Mode         string      `json:"mode,omitempty"`
+	URL          string      `json:"url"`
+	Title        string      `json:"title"`
+	Tabs         []Tab       `json:"tabs"`
+	TabID        string      `json:"tabID"`
+	Manual       bool        `json:"manual"`
+	ManualReason string      `json:"manualReason,omitempty"`
+	Pairing      bool        `json:"pairing,omitempty"`
 	// Set on a scope that no longer exists because its Chrome went unused
 	// for IdleMinutes, until a new scope is created for the same key.
 	IdleClosed    bool   `json:"idleClosed,omitempty"`
@@ -355,9 +357,22 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, ctx.Err())
 		return
 	}
-	if agent && (sc.manual || sc.controlPending()) {
-		fail(w, 403, errors.New("manual control is active; stop browser actions and ask the user to hand control back before retrying"))
-		return
+	if agent {
+		if status := sc.baseState(); status.Manual {
+			// Report ownership without touching Chrome, reading logs, or exposing
+			// any page content (including other callers' tabs in a shared store).
+			if action.Action == "diagnostics" {
+				if sc.extension != nil {
+					status.Mode = "chrome"
+				}
+				s.applyStoreMetadata(sc.sessionID, sc.directory, &status)
+				writeJSON(w, 200, status)
+			} else {
+				writeJSON(w, 403, map[string]any{"manual": true, "manualReason": status.ManualReason,
+					"error": "manual control is active (" + status.ManualReason + "); stop browser actions and ask the user to hand control back before retrying"})
+			}
+			return
+		}
 	}
 	if action.Action == "control" && !sc.handOff(callerSession, callerDir, *action.Manual) {
 		fail(w, 409, errors.New("another conversation controls this browser"))
@@ -492,30 +507,9 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 404, errors.New("browser not started"))
 			return
 		}
-		state := emptyState()
-		state.Manual = sc.manual
-		state.Mode = sc.mode()
+		state := sc.baseState()
+		state.Pairing = sc.pairToken != ""
 		s.applyStoreMetadata(sc.sessionID, sc.directory, &state)
-		if sc.pairToken != "" {
-			resp := map[string]any{"tabs": []Tab{}, "tabID": "", "url": "", "title": "", "manual": sc.manual, "pairing": true}
-			if state.Mode != "" {
-				resp["mode"] = state.Mode
-			}
-			if state.StoreID != "" {
-				resp["storeId"] = state.StoreID
-			}
-			if state.StoreProxy != "" {
-				resp["storeProxy"] = state.StoreProxy
-			}
-			if state.StoreTimezone != "" {
-				resp["storeTimezone"] = state.StoreTimezone
-			}
-			if state.StoreLocale != "" {
-				resp["storeLocale"] = state.StoreLocale
-			}
-			writeJSON(w, 200, resp)
-			return
-		}
 		writeJSON(w, 200, state)
 		return
 	}
@@ -530,8 +524,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			if path == "frame" {
 				fail(w, 404, errors.New("browser not started"))
 			} else {
-				idle := emptyState()
-				idle.Mode = sc.mode()
+				idle := sc.baseState()
 				writeJSON(w, 200, idle)
 			}
 			return
@@ -613,14 +606,15 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		var hasTab bool
 		action, hasTab = sc.resolveCallerAction(opctx, callerSession, action, agent)
 		if !hasTab {
+			if agent && action.Action == "tab_select" {
+				sc.rejectActivitySelection(callerSession, callerDir)
+			}
 			if action.TabID != "" {
 				fail(w, http.StatusConflict, errors.New("requested tab is unavailable; refresh browser state"))
 				return
 			}
 			if readOnlyProbe {
-				idle := emptyState()
-				idle.Manual = sc.manual
-				idle.Mode = sc.mode()
+				idle := sc.baseState()
 				s.applyStoreMetadata(sc.sessionID, sc.directory, &idle)
 				writeJSON(w, 200, idle)
 				return
@@ -640,7 +634,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		extra, err = runWithTransientNavRetry(
 			opctx,
 			action.Action,
-			func() bool { return !sc.controlPending() && !sc.manual },
+			func() bool { return sc.manualReason() == "" },
 			sc.waitBriefNavigationSettle,
 			func() (map[string]any, error) {
 				return sc.performInDir(opctx, callerDir, action)
@@ -703,9 +697,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if path == "state" && sc.browser != nil && sc.browser.Err() != nil {
 			sc.resetBrowser()
-			fallback := emptyState()
-			fallback.Manual = sc.manual
-			fallback.Mode = sc.mode()
+			fallback := sc.baseState()
 			s.applyStoreMetadata(sc.sessionID, sc.directory, &fallback)
 			writeJSON(w, 200, fallback)
 			return
@@ -724,7 +716,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if agent && sc.window && action.Action != "tab_close" {
 		sc.updateActivityTarget(state.TabID, state.URL)
 	}
-	result := map[string]any{"url": state.URL, "title": state.Title, "tabs": state.Tabs, "tabID": state.TabID, "manual": state.Manual}
+	result := map[string]any{"url": state.URL, "title": state.Title, "tabs": state.Tabs, "tabID": state.TabID}
 	if sc.workflows != nil && state.TabID != "" {
 		wf := sc.workflows.snapshot(state.TabID)
 		if wf.Dialog != nil {
@@ -774,10 +766,12 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if agent && path == "action" && action.Action != "close" && action.Action != "control" && action.Action != "mode" {
 		applyHandoff := func(sig HandoffSignal) {
 			sc.activity.mu.Lock()
-			sc.activity.view.Waiting = true
-			sc.commitManualLocked(true)
+			if !sc.activity.view.Pending {
+				sc.activity.owner = scopeKey{callerDir, callerSession}
+				sc.activity.view.Waiting = true
+				sc.commitManualLocked(sig.Reason)
+			}
 			sc.activity.mu.Unlock()
-			result["manual"] = true
 			result["handoffRequired"] = sig
 		}
 		if sig, needed := DetectHandoffSignal(state.URL, state.Title, extractSnapshotTextForHandoff(extra)); needed {
@@ -790,5 +784,6 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	sc.applyControl(result)
 	writeJSON(w, 200, result)
 }

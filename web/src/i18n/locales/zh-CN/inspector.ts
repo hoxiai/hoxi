@@ -129,6 +129,8 @@ export const inspector: InspectorI18n = {
     openInExternal: "在外部浏览器中打开",
     tabs: "标签页", untitled: "无标题标签页", closeTab: "关闭标签页", newTab: "新建标签页",
     takeOver: "接管", giveBackAI: "交还 AI", youControl: "你正在控制", aiCanControl: "AI 可操作",
+    controlLogin: "等待手动登录", controlVerify: "等待人工验证",
+    controlPending: "正在交接控制权", controlStopped: "已手动停止自动化",
     takeoverFailed: "手动接管失败，请重新接管后再操作网页",
     verificationHint: "登录或网站验证时请接管，完成后可交还 AI",
     stopLoading: "停止加载", retry: "重试",

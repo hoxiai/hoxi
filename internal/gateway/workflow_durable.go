@@ -605,6 +605,7 @@ func (g *Gateway) RecoverDurableWorkflows(ctx context.Context) {
 		}
 		g.browser.TriggerHandoff(browser.HandoffRequest{
 			HandoffID:     run.Suspension.HandoffID,
+			RestoreOnly:   true,
 			SessionID:     run.SessionID,
 			Directory:     run.Directory,
 			AppID:         run.AppID,

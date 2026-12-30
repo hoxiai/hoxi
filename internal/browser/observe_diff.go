@@ -321,7 +321,7 @@ func batchStoppedEarlyOrFailed(extra map[string]any) bool {
 // @eN refs) and attaches both snapshot + compact snapshotDiff to result when
 // requested via includeSnapshot or triggered automatically by batch early-stop.
 func (sc *scope) attachPostActionSnapshot(ctx context.Context, state State, action Action, result map[string]any) {
-	if sc == nil || state.TabID == "" || sc.manual || sc.controlPending() {
+	if sc == nil || state.TabID == "" || sc.manualReason() != "" {
 		return
 	}
 	if result["activeDialog"] != nil || result["handoffRequired"] != nil {

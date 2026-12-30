@@ -25,7 +25,8 @@ func (g *Gateway) workflowSessionEndpoints(sessionID, directory string) []workfl
 	for k, v := range g.ConfiguredMCPServers(directory) {
 		merged[k] = v
 	}
-	for k, v := range g.extensionSessionMCPServers(sessionID, directory) {
+	extensions := g.extensionSessionMCPServers(sessionID, directory)
+	for k, v := range extensions {
 		merged[k] = v
 	}
 	names := make([]string, 0, len(merged))
@@ -71,6 +72,7 @@ func (g *Gateway) workflowSessionEndpoints(sessionID, directory string) []workfl
 			URL:               rawURL,
 			Headers:           hdrs,
 			IsLocalWorkServer: strings.HasPrefix(name, "work-local-"),
+			fromExtension:     extensions[name] != nil,
 			StartupTimeoutMs:  extractWorkflowTimeoutMs(cfg),
 		})
 	}

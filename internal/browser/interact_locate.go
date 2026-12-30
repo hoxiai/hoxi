@@ -198,7 +198,10 @@ const locateElementJS = `((opts)=>{` + querySelectorHelperJS + `
  if (found.invalid) return { status: "invalid_selector", blocker: found.invalid };
  const el = found.el;
  if (!el) return { status: "not_found" };
+` + elementActionabilityJS + `})`
 
+// DOM and AX snapshot refs must use the same visibility and hit tests.
+const elementActionabilityJS = `
  if (opts.scroll) {
   try { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); }
   catch { try { el.scrollIntoView({ block: "center", inline: "center" }); } catch {} }
@@ -230,11 +233,17 @@ const locateElementJS = `((opts)=>{` + querySelectorHelperJS + `
   focused = active === el || (el.contains && el.contains(active));
  }
 
+ const shadowRoots = new Map();
+ for (let root = el.getRootNode(); root.host; root = root.host.getRootNode()) {
+  shadowRoots.set(root.host, root);
+ }
  const deepHit = (x, y) => {
   let hit = document.elementFromPoint(x, y);
   let depth = 0;
-  while (hit && hit.shadowRoot && depth < 6) {
-   const inner = hit.shadowRoot.elementFromPoint(x, y);
+  while (hit && depth < 6) {
+   const shadow = shadowRoots.get(hit) || hit.shadowRoot;
+   if (!shadow) break;
+   const inner = shadow.elementFromPoint(x, y);
    if (!inner || inner === hit) break;
    hit = inner;
    depth++;
@@ -316,7 +325,7 @@ const locateElementJS = `((opts)=>{` + querySelectorHelperJS + `
   isContentEditable: Boolean(el.isContentEditable),
   tag: el.localName,
  };
-})`
+`
 
 func (sc *scope) ensureFrameWorld(ctx context.Context, frameID cdp.FrameID) (cdpruntime.ExecutionContextID, error) {
 	if frameID == "" {

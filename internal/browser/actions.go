@@ -20,9 +20,7 @@ func (sc *scope) state(ctx context.Context) (State, error) {
 	if err != nil {
 		return State{}, err
 	}
-	state := emptyState()
-	state.Manual = sc.manual
-	state.Mode = sc.mode()
+	state := sc.baseState()
 	state.StoreID = sc.env.StoreID
 	if sc.env.RedactedProxy != "" {
 		state.StoreProxy = sc.env.RedactedProxy

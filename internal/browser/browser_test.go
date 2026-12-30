@@ -513,12 +513,14 @@ func TestReadOnlyProbesAndUnstartedActionsNeverColdStartChrome(t *testing.T) {
 		t.Fatalf("unstarted mutation reserved %d scope(s)", len(s.scopes))
 	}
 
-	// Once UI enables manual takeover lazily, agent probes and mutations must still get 403,
-	// while UI snapshot stays lazy (200, manual=true, no Chrome process).
+	// Only status-only diagnostics remains available to the agent during takeover.
 	if w := request(t, s, dir, "ses_manual_probe", "action", `{"action":"control","manual":true}`, false); w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	for _, body := range []string{`{"action":"snapshot"}`, `{"action":"screenshot"}`, `{"action":"diagnostics"}`, `{"action":"click","selector":"#btn"}`} {
+	if status := decodeState(t, request(t, s, dir, "ses_manual_probe", "action", `{"action":"diagnostics"}`, true)); status["manual"] != true || status["manualReason"] != "user_takeover" {
+		t.Fatalf("missing manual status: %v", status)
+	}
+	for _, body := range []string{`{"action":"snapshot"}`, `{"action":"screenshot"}`, `{"action":"click","selector":"#btn"}`} {
 		if w := request(t, s, dir, "ses_manual_probe", "action", body, true); w.Code != 403 {
 			t.Fatalf("manual takeover bypassed for %s: got %d %s", body, w.Code, w.Body.String())
 		}

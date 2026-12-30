@@ -138,6 +138,28 @@ func TestTrustedReadOnlyBrowserScriptTokenAndManifestVerification(t *testing.T) 
 		t.Fatalf("expected manifest-verified readonly script allow, got %+v", manifestOK)
 	}
 
+	for _, tc := range []struct {
+		key   string
+		value any
+	}{
+		{"scriptSha256", strings.Repeat("0", 64)}, {"scriptSha256", nil}, {"SCRIPTsha256", exprHash},
+		{"kind", "different"}, {"appId", "other"}, {"readOnly", false}, {"scriptToken", "unknown"},
+	} {
+		args := map[string]any{"action": "evaluate", "text": readExpr, "appId": "1688", "scriptKind": "competitor_list", "scriptSha256": exprHash}
+		args[tc.key] = tc.value
+		d := svc.EvaluateWorkflowToolCallWithContext(info.ID, "build", browserMeta, args, scope)
+		if d.Allowed || d.RequiresApproval || d.RedlineReason != "policy_or_exec_redline" {
+			t.Fatalf("invalid %s must be hard denied: %+v", tc.key, d)
+		}
+	}
+	selfSigned := svc.EvaluateWorkflowToolCallWithContext(info.ID, "build", browserMeta, map[string]any{
+		"action": "evaluate", "text": "document.title", "appId": "1688", "kind": "competitor_list", "readOnly": true,
+		"scriptSha256": sha256HexString("document.title"),
+	}, scope)
+	if selfSigned.Allowed || selfSigned.RequiresApproval || selfSigned.RedlineReason != "policy_or_exec_redline" {
+		t.Fatalf("self-declared hash must not grant access: %+v", selfSigned)
+	}
+
 	// 6. Wrong domain outside allowedHosts MUST be hard-denied!
 	svc.SetBrowserDomainResolver(func(string, string) string { return "https://evil.example.com/checkout" })
 	badDomain := svc.EvaluateWorkflowToolCallWithContext(info.ID, "build", browserMeta, map[string]any{

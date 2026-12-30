@@ -18,10 +18,21 @@ export default function BrowserStatusBar(props: {
   stream: BrowserStreamPhase;
   navigation?: BrowserState["navigation"];
   manual: boolean;
+  manualReason?: BrowserState["manualReason"];
   onRetry: () => void;
   disabled: boolean;
 }) {
   const canRetry = () => ["failed", "stopped", "reconnecting", "delayed", "disconnected"].includes(props.phase);
+  const controlLabel = () => {
+    if (!props.manual) return t("inspector.browser.aiCanControl");
+    switch (props.manualReason) {
+      case "needs_login": return t("inspector.browser.controlLogin");
+      case "needs_human_verify": return t("inspector.browser.controlVerify");
+      case "control_pending": return t("inspector.browser.controlPending");
+      case "user_stop": return t("inspector.browser.controlStopped");
+      default: return t("inspector.browser.youControl");
+    }
+  };
   const spinning = () => ["starting", "loading", "slow", "connecting", "reconnecting"].includes(props.phase);
   const detail = () => props.navigation?.error === "navigation_timeout" ? t("inspector.browser.navigationTimeout") :
     props.navigation?.error || ((props.navigation?.httpStatus ?? 0) >= 400 ? t("inspector.browser.httpError", { status: props.navigation!.httpStatus! }) : "");
@@ -34,7 +45,7 @@ export default function BrowserStatusBar(props: {
       <span>{t("inspector.browser.statusReconnecting")}</span>
     </Show>
     <span title={t(props.manual ? "inspector.browser.manualHint" : "inspector.browser.verificationHint")} classList={{ "text-[var(--accent-primary)]": props.manual }}>
-      {t(props.manual ? "inspector.browser.youControl" : "inspector.browser.aiCanControl")}
+      {controlLabel()}
     </span>
     <Show when={canRetry()}><button type="button" disabled={props.disabled} class="shrink-0 cursor-pointer rounded border border-[var(--border-subtle)] px-2 py-0.5 hover:bg-[var(--bg-hover)] disabled:opacity-40" onClick={props.onRetry}>{t("inspector.browser.retry")}</button></Show>
   </div>;
