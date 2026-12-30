@@ -581,10 +581,25 @@ func TestExtensionRegionCropErrorsSnapshotDiffAndFailedBatchMetrics(t *testing.T
 					_ = writeWS(map[string]any{"error": "Target #fail-step is disabled"})
 					continue
 				}
+			case "wait":
+				// worker.js returns matched at the top level, not under wait.
+				if cmd["selector"] != "#malformed" {
+					res["matched"] = cmd["selector"] == "#ready"
+				}
 			}
 			_ = writeWS(map[string]any{"result": res})
 		}
 	}()
+	if w := request(t, s, dir, "ext_parity", "action", `{"action":"click","selector":"#save","tabID":"999"}`, true); w.Code != 409 {
+		t.Fatalf("legacy extension must not ignore explicit target: %d", w.Code)
+	}
+	for _, sel := range []string{"#missing", "#malformed", "#ready"} {
+		res := decodeState(t, request(t, s, dir, "ext_parity", "action", `{"action":"click","selector":"#save","waitForSelector":"`+sel+`"}`, true))
+		wait, _ := res["postWait"].(map[string]any)
+		if wait["matched"] != (sel == "#ready") {
+			t.Errorf("postWait %s: %v", sel, wait)
+		}
+	}
 
 	// 1. screenshot(region=...) uses result["width"]/result["height"] (1600x900) and fails 409 when out of viewport.
 	wOK := request(t, s, dir, "ext_parity", "action", `{"action":"screenshot","region":{"x":1400,"y":700,"width":150,"height":100}}`, true)

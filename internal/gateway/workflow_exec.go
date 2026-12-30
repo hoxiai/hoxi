@@ -82,12 +82,7 @@ func (g *Gateway) executeWorkflowMCPTool(
 		if err := g.validateWorkflowMCPResume(grant, runID); err != nil {
 			return workflowMCPTextResult(map[string]any{"ok": false, "denied": true, "error": err.Error()}, true), nil
 		}
-		run, err := g.ResumeDurableWorkflow(r.Context(), runID, true)
-		if err != nil {
-			return workflowMCPTextResult(map[string]any{"ok": false, "error": err.Error()}, true), nil
-		}
-		payload, failed := durableRunToMCPPayload(run)
-		return workflowMCPTextResult(payload, failed), nil
+		return g.waitDurableWorkflowMCP(r.Context(), grant, runID), nil
 	}
 	if strings.TrimSpace(params.Script) == "" {
 		return workflowMCPTextResult(map[string]any{"ok": false, "error": "script is required"}, true), nil
@@ -100,7 +95,7 @@ func (g *Gateway) executeWorkflowMCPTool(
 		return workflowMCPTextResult(map[string]any{"ok": false, "denied": true, "error": scopeErr.Error()}, true), nil
 	}
 	if params.Durable || params.SuspendOnApproval {
-		run, err := g.StartDurableWorkflow(r.Context(), workflow.CreateRunInput{
+		run, err := g.createDurableWorkflow(workflow.CreateRunInput{
 			SessionID:      grant.sessionID,
 			Directory:      grant.directory,
 			Runtime:        grant.runtime,
@@ -114,12 +109,11 @@ func (g *Gateway) executeWorkflowMCPTool(
 			TimeoutSeconds: params.TimeoutSeconds,
 			ResumePolicy:   params.ResumePolicy,
 			Checkpoint:     params.Checkpoint,
-		}, true)
+		})
 		if err != nil {
 			return workflowMCPTextResult(map[string]any{"ok": false, "error": err.Error()}, true), nil
 		}
-		payload, failed := durableRunToMCPPayload(run)
-		return workflowMCPTextResult(payload, failed), nil
+		return g.waitDurableWorkflowMCP(r.Context(), grant, run.ID), nil
 	}
 
 	payload, failed := g.executeWorkflowCore(r.Context(), grant, workflowRunOptions{
@@ -203,7 +197,19 @@ func (g *Gateway) executeWorkflowCore(
 		return map[string]any{"ok": false, "error": "python3 is required for hoxi_run_workflow but was not found on PATH"}, true
 	}
 
-	catalog := g.discoverWorkflowCatalog(ctx, grant)
+	// Durable calls have a separate RPC waiter. Their stored runtime is not
+	// evidence that a client is still waiting (e.g. startup recovery).
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+	runStartedAt := time.Now()
+	isExternalCLI := !opts.Durable && !strings.EqualFold(strings.TrimSpace(grant.runtime), string(runner.RuntimeNative))
+	var wallBudget *workflowWallBudget
+	if isExternalCLI && workflowExternalCLIWallBudget > 0 {
+		wallBudget = newWorkflowWallBudget(workflowExternalCLIWallBudget, cancelRun)
+		wallBudget.Start()
+		defer wallBudget.Stop()
+	}
+	catalog := g.discoverWorkflowCatalog(runCtx, grant)
 	byName := make(map[string]workflowToolEntry, len(catalog))
 	for _, entry := range catalog {
 		byName[entry.Meta.Name] = entry
@@ -221,18 +227,8 @@ func (g *Gateway) executeWorkflowCore(
 	}
 	defer ln.Close()
 
-	runCtx, cancelRun := context.WithCancel(ctx)
-	defer cancelRun()
-	runStartedAt := time.Now()
-	isExternalCLI := !strings.EqualFold(strings.TrimSpace(grant.runtime), string(runner.RuntimeNative))
 	execBudget := newWorkflowExecBudget(time.Duration(timeoutSec)*time.Second, cancelRun)
 	defer execBudget.Stop()
-	var wallBudget *workflowWallBudget
-	if isExternalCLI && workflowExternalCLIWallBudget > 0 {
-		wallBudget = newWorkflowWallBudget(workflowExternalCLIWallBudget, cancelRun)
-		wallBudget.Start()
-		defer wallBudget.Stop()
-	}
 	appID, storeID, leaseID := g.resolveWorkflowScope(grant, opts)
 	traceID := firstNonEmptyGateway(opts.TraceID, "trc_"+runToken[:12])
 	opts.TraceID = traceID
@@ -577,7 +573,8 @@ func (g *Gateway) executeWorkflowCore(
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": res})
 	})
 
-	cbServer := &http.Server{Handler: cbMux, ReadHeaderTimeout: 10 * time.Second}
+	cbServer := &http.Server{Handler: cbMux, ReadHeaderTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return runCtx }}
 	go func() { _ = cbServer.Serve(ln) }()
 	defer func() {
 		shutCtx, shutCancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -658,7 +655,7 @@ func (g *Gateway) executeWorkflowCore(
 	var procMu sync.Mutex
 	procReaped := false
 	procDone := make(chan struct{})
-	configureWorkflowCommandProcessGroup(cmd, func() bool {
+	configureWorkflowCommandProcessGroup(cmd, resultPath, func() bool {
 		procMu.Lock()
 		defer procMu.Unlock()
 		return procReaped

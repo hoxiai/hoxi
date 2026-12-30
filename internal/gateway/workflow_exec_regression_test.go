@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,8 @@ import (
 
 	"github.com/hoxiai/hoxi/internal/runner"
 	"github.com/hoxiai/hoxi/internal/statusbar"
+	"github.com/hoxiai/hoxi/internal/subproc"
+	"github.com/hoxiai/hoxi/internal/workflow"
 	"github.com/hoxiai/hoxi/internal/worktree"
 )
 
@@ -383,6 +387,150 @@ func TestWorkflowExternalCLIApprovalTimeoutCancelsPendingAndEmitsSSEProgress(t *
 	if len(logs) < 2 {
 		t.Fatalf("expected completed logs to be preserved, got %+v", logs)
 	}
+}
+
+// Exercise the Windows cancellation protocol with the real Python harness on
+// every platform, without relying on SIGTERM or timing interpreter startup.
+func TestWorkflowCancelMarkerPreservesPartialResult(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	path := filepath.Join(t.TempDir(), "result.json")
+	cmd := subproc.CommandContext(ctx, "python3", "-u", "-c", workflowPythonHarness)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOXI_WF_RESULT_PATH=" + path, "HOXI_WF_TOKEN=test", "HOXI_WF_URL=http://127.0.0.1/"}
+	cmd.Stdin = strings.NewReader("result = {'count': 7}\nlog('checkpoint')\ntime.sleep(30)")
+	configureWorkflowCancelMarker(cmd, path)
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	scanner := bufio.NewScanner(stderr)
+	ready := scanner.Scan() && scanner.Text() == "checkpoint"
+	cancel()
+	if err := cmd.Wait(); !ready || err == nil {
+		t.Fatalf("expected interruption after checkpoint: ready=%v err=%v", ready, err)
+	}
+	out, ok, _ := readWorkflowResultFile("ses_cancel", path, ctx.Err())
+	result, _ := out["result"].(map[string]any)
+	if !ok || out["ok"] != false || result["count"] != float64(7) || strings.Join(extractStringSlice(out["logs"]), "") != "checkpoint" {
+		t.Fatalf("missing partial result or logs: %+v", out)
+	}
+}
+
+func TestDurableWorkflowRPCDetachesWithoutCancellingWorker(t *testing.T) {
+	orig := workflowExternalCLIWallBudget
+	workflowExternalCLIWallBudget = 150 * time.Millisecond
+	t.Cleanup(func() { workflowExternalCLIWallBudget = orig })
+	g, _, rec, auth, cleanup := setupWorkflowRegressionGateway(t, nil, nil)
+	defer cleanup()
+	defer g.closeDurableWorkflows()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	body := `{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"hoxi_run_workflow","arguments":{"durable":true,"script":"time.sleep(0.5)\nresult = 'complete'"}}}`
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:5495"+workflowMCPPath, strings.NewReader(body))
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", auth)
+	w := httptest.NewRecorder()
+	g.mux.ServeHTTP(w, req)
+	cancel() // the HTTP request is gone, not the durable job
+	var resp struct {
+		Result struct {
+			StructuredContent map[string]any `json:"structuredContent"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	payload := resp.Result.StructuredContent
+	id, _ := payload["runId"].(string)
+	if id == "" || payload["ok"] != true || payload["background"] != true || (payload["status"] != "running" && payload["status"] != "pending") {
+		t.Fatalf("expected background receipt: %s", w.Body)
+	}
+	for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); {
+		run, ok := g.DurableWorkflowStore().Get(id)
+		if ok && run.Status.IsTerminal() {
+			if run.SessionID != rec.ID || run.Status != workflow.StatusCompleted || run.Result != "complete" {
+				t.Fatalf("detached worker failed: %+v", run)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("detached workflow did not finish")
+}
+
+func TestDurableWorkflowRPCCancelWhileQueuedDoesNotResume(t *testing.T) {
+	g, _, rec, _, cleanup := setupWorkflowRegressionGateway(t, nil, nil)
+	defer cleanup()
+	defer g.closeDurableWorkflows()
+	lock, err := g.StoreLockManager().Acquire(context.Background(), "app", "store", "owner", "test", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	run, err := g.createDurableWorkflow(workflow.CreateRunInput{
+		SessionID: rec.ID, Runtime: rec.Runtime, Directory: rec.ProjectDir,
+		AppID: "app", StoreID: "store", Script: "result = 'should not run'",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	done := make(chan map[string]any, 1)
+	go func() {
+		done <- g.waitDurableWorkflowMCP(ctx, &workflowMCPGrant{runtime: rec.Runtime}, run.ID)
+	}()
+	for {
+		g.durableWorkflow.mu.Lock()
+		active := g.durableWorkflow.activeRuns[run.ID] != nil
+		g.durableWorkflow.mu.Unlock()
+		if active {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("worker never entered lock queue")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	if resp := <-done; resp["isError"] != true {
+		t.Fatalf("cancelled RPC reported success: %v", resp)
+	}
+	stored, _ := g.DurableWorkflowStore().Get(run.ID)
+	if stored.Status != workflow.StatusCancelled || len(g.DurableWorkflowStore().PlanStartupRecovery().AutoResume) != 0 {
+		t.Fatalf("cancelled request left resumable run: %s", stored.Status)
+	}
+}
+
+func TestWorkflowBackgroundRecoveryHasNoExternalRPCDeadline(t *testing.T) {
+	orig := workflowExternalCLIWallBudget
+	workflowExternalCLIWallBudget = 100 * time.Millisecond
+	t.Cleanup(func() { workflowExternalCLIWallBudget = orig })
+	g, _, rec, _, cleanup := setupWorkflowRegressionGateway(t, nil, nil)
+	defer cleanup()
+	defer g.closeDurableWorkflows()
+	in := workflow.CreateRunInput{Directory: rec.ProjectDir, SessionID: rec.ID, Runtime: string(runner.RuntimeAntigravity),
+		TimeoutSeconds: 5, Script: "time.sleep(0.25)\nresult = 'finished'"}
+	run, err := g.DurableWorkflowStore().Create(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.RecoverDurableWorkflows(context.Background())
+	for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); {
+		current, _ := g.DurableWorkflowStore().Get(run.ID)
+		if current.Status.IsTerminal() {
+			if current.Status != workflow.StatusCompleted || current.Result != "finished" {
+				t.Fatalf("background recovery inherited RPC deadline: %s %s", current.Status, current.Error)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("background workflow did not finish")
 }
 
 func TestWorkflowExternalCLIWallClockBudgetFlushesPartialResult(t *testing.T) {

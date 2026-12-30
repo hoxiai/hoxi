@@ -462,6 +462,64 @@ func (g *Gateway) recordWorkflowAutonomyAudit(
 	})
 }
 
+// Only the external RPC waiter has a wall deadline. A durable worker remains
+// owned by the gateway after that deadline, including while waiting for a lock.
+// Before detaching, an explicit request cancellation still stops the worker.
+func (g *Gateway) waitDurableWorkflowMCP(ctx context.Context, grant *workflowMCPGrant, id string) map[string]any {
+	finish := func(run workflow.RunRecord, err error) map[string]any {
+		if err != nil {
+			return workflowMCPTextResult(map[string]any{"ok": false, "runId": id, "error": err.Error()}, true)
+		}
+		payload, failed := durableRunToMCPPayload(run)
+		return workflowMCPTextResult(payload, failed)
+	}
+	limit := workflowExternalCLIWallBudget
+	if limit <= 0 || strings.EqualFold(strings.TrimSpace(grant.runtime), string(runner.RuntimeNative)) {
+		return finish(g.executeDurableRunSync(ctx, id))
+	}
+	g.durableWorkflow.mu.Lock()
+	if g.durableWorkflow.closed {
+		g.durableWorkflow.mu.Unlock()
+		return finish(workflow.RunRecord{}, errors.New("gateway is shutting down"))
+	}
+	g.durableWorkflow.wg.Add(1)
+	g.durableWorkflow.mu.Unlock()
+	workerCtx, cancel := context.WithCancel(context.Background())
+	if ctx.Err() != nil {
+		cancel()
+	}
+	done := make(chan map[string]any, 1)
+	go func() {
+		defer g.durableWorkflow.wg.Done()
+		defer cancel()
+		done <- finish(g.executeDurableRunSync(workerCtx, id))
+	}()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case result := <-done:
+		return result
+	case <-ctx.Done():
+	case <-timer.C:
+		if ctx.Err() == nil {
+			run, ok := g.DurableWorkflowStore().Get(id)
+			if !ok {
+				cancel()
+				return finish(workflow.RunRecord{}, workflow.ErrRunNotFound)
+			}
+			if run.Status != workflow.StatusRunning && run.Status != workflow.StatusPending {
+				return finish(run, nil)
+			}
+			return workflowMCPTextResult(map[string]any{
+				"ok": true, "background": true, "runId": id, "traceId": run.TraceID,
+				"status": string(run.Status), "checkpoint": run.Checkpoint,
+			}, false)
+		}
+	}
+	cancel()
+	return <-done
+}
+
 func durableRunToMCPPayload(run workflow.RunRecord) (map[string]any, bool) {
 	out := map[string]any{
 		"ok":         run.Status == workflow.StatusCompleted || run.Status == workflow.StatusSuspendedApproval || run.Status == workflow.StatusSuspendedHandoff,

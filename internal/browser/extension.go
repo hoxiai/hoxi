@@ -32,6 +32,7 @@ type extensionBridge struct {
 	navigation bool
 	clipboard  bool
 	developer  bool
+	strictTab  bool
 	// The extension can render the tab at the inspector's size.
 	viewport bool
 }
@@ -150,7 +151,7 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request) {
 	b := &extensionBridge{conn: conn, done: make(chan struct{}), responses: make(chan extensionReply, 1),
 		pointer: slices.Contains(hello.Features, "pointer"), zoom: slices.Contains(hello.Features, "zoom"), navigation: slices.Contains(hello.Features, "navigation"),
 		clipboard: slices.Contains(hello.Features, "clipboard"), developer: slices.Contains(hello.Features, "developer"),
-		viewport: slices.Contains(hello.Features, "viewport")}
+		viewport: slices.Contains(hello.Features, "viewport"), strictTab: slices.Contains(hello.Features, "strictTab")}
 	owner.clearLastSnapshots()
 	owner.extension, owner.pairToken = b, ""
 	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
@@ -240,6 +241,10 @@ func (b *extensionBridge) call(ctx context.Context, action any) (map[string]any,
 }
 
 func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Context, sc *scope, callerDir, path string, a Action, agent bool) {
+	if a.TabID != "" && a.Action != "tab_select" && a.Action != "tab_close" && !sc.extension.strictTab {
+		fail(w, 409, errors.New("reload Hoxi Browser Link to use explicit tabID, or select the tab with tab_select first"))
+		return
+	}
 	if a.Action == "upload_cancel" {
 		fail(w, 409, errors.New("use the native Chrome file dialog"))
 		return
@@ -343,6 +348,14 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 		fail(w, 502, err)
 		return
 	}
+	// A click or tab_new may deliberately switch to a child. Keep the returned
+	// tab fixed across follow-ups, even if it detaches before the next call.
+	followupTab := a.TabID
+	if followupTab != "" {
+		if id, _ := result["tabID"].(string); id != "" {
+			followupTab = id
+		}
+	}
 	if saveToPath != "" {
 		rawEval, _ := result["result"].(string)
 		var unquoted string
@@ -370,6 +383,10 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 				budgetMs = 5000
 			}
 			deadline := waitStart.Add(time.Duration(budgetMs) * time.Millisecond)
+			// Leave time for the reply; expiring the parent in call closes the bridge.
+			if outer, ok := ctx.Deadline(); ok && outer.Add(-time.Second).Before(deadline) {
+				deadline = outer.Add(-time.Second)
+			}
 			matched := true
 			runWaitStep := func(step Action) (bool, error) {
 				remMs := int(time.Until(deadline).Milliseconds())
@@ -377,6 +394,7 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 					return false, nil
 				}
 				step.TimeoutMs = remMs
+				step.TabID = followupTab
 				res, wErr := sc.extension.call(ctx, struct {
 					Action
 					Activity bool `json:"agentActivity,omitempty"`
@@ -384,12 +402,13 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 				if wErr != nil {
 					return false, wErr
 				}
-				if wRes, ok := res["wait"].(map[string]any); ok {
-					if m, ok := wRes["matched"].(bool); ok {
-						return m, nil
+				for _, key := range []string{"url", "title", "tabID", "tabs"} {
+					if value, ok := res[key]; ok {
+						result[key] = value
 					}
 				}
-				return true, nil
+				m, _ := res["matched"].(bool)
+				return m, nil
 			}
 			if waitHiddenText != "" {
 				okStep, wErr := runWaitStep(Action{Action: "wait", Text: waitHiddenText, State: "hidden"})
@@ -461,7 +480,7 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 			if snapRes, sErr := sc.extension.call(ctx, struct {
 				Action
 				Activity bool `json:"agentActivity,omitempty"`
-			}{Action{Action: "snapshot", ViewportOnly: true}, false}); sErr == nil && snapRes != nil {
+			}{Action{Action: "snapshot", TabID: followupTab, ViewportOnly: true}, false}); sErr == nil && snapRes != nil {
 				if snap, ok := snapRes["snapshot"].(map[string]any); ok {
 					applySnapshotOptionsToMap(snap, maxTextChars, snapScope, maxControls)
 					result["snapshot"] = snap

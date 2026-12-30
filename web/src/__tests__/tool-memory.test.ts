@@ -1,5 +1,6 @@
 import { describe, it, assertEqual, assertTrue } from "./test-harness";
 import {
+  compactSettledPartUnderPressure,
   compactToolPartOutputInPlace,
   forgetSessionToolOutputs,
   getFullToolOutput,
@@ -19,6 +20,30 @@ import type { ToolPart } from "../services/sse-types";
 import type { MessageTurn } from "../store/workspace-state";
 
 describe("tool-memory long-session compaction & media bounds", () => {
+  it("keeps tail-only edits and patch inputs lossless and trims non-edit previews only once", () => {
+    const prefix = "const a = 1;\n".repeat(200);
+    const edit = { oldString: prefix + "old", newString: prefix + "new" };
+    const part: ToolPart = {
+      id: "prt_tail", sessionID: "ses_tail", messageID: "msg_tail", type: "tool", callID: "call_tail", tool: "edit",
+      state: { status: "completed", input: { filePath: "demo.ts", ...edit, extra: [prefix] }, output: "ok", metadata: {},
+        title: "Edit", time: { start: 1, end: 2 } },
+    };
+    const before = resolveToolFileDiffs(part, true, "demo.ts");
+    assertEqual(before.length, 1);
+    assertEqual(before[0].additions, 1);
+    assertTrue(compactSettledPartUnderPressure(part, true));
+    assertEqual(JSON.stringify(resolveToolFileDiffs(part, true, "demo.ts")), JSON.stringify(before));
+    const preview = (part.state.input.extra as string[])[0];
+    assertTrue(preview.includes(`${prefix.length - 2048} chars trimmed`));
+    assertTrue(!compactSettledPartUnderPressure(part, true));
+    assertEqual((part.state.input.extra as string[])[0], preview);
+    const patch = prefix + "@@\n-old\n+new";
+    part.state.input = { patch, edits: [{ ...edit }] };
+    compactSettledPartUnderPressure(part, true);
+    assertEqual(part.state.input.patch, patch);
+    assertEqual((part.state.input.edits as typeof edit[])[0].newString, edit.newString);
+  });
+
   it("compacts running, error, and completed stdout/stderr and oversized non-edit inputs while preserving edit diffs", () => {
     const huge = "x".repeat(MAX_REACTIVE_TOOL_OUTPUT_CHARS + 5000);
     const hugeInput = "a".repeat(MAX_REACTIVE_TOOL_INPUT_FIELD_CHARS + 4000);

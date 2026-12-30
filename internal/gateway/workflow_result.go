@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -28,12 +29,29 @@ const (
 
 var workflowSessionSegRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
+// Windows cannot send SIGTERM to the Python harness. Signal via a marker in
+// the per-run scratch directory instead. WaitDelay bounds both an unresponsive
+// interpreter (e.g. blocked in a native call) and inherited output pipes.
+func configureWorkflowCancelMarker(cmd *exec.Cmd, resultPath string) {
+	marker := resultPath + ".cancel"
+	cmd.Env = append(cmd.Env, "HOXI_WF_CANCEL_PATH="+marker)
+	cmd.WaitDelay = time.Second
+	cmd.Cancel = func() error {
+		f, err := os.OpenFile(marker, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return cmd.Process.Kill()
+		}
+		return f.Close()
+	}
+}
+
 const workflowPythonHarness = `
 import json, os, signal, sys, threading, time, traceback, urllib.request, urllib.error
 
 _WF_ARGS = json.loads(os.environ.pop("HOXI_WF_ARGS", "{}") or "{}")
 _WF_WORKSPACES = json.loads(os.environ.pop("HOXI_WF_WORKSPACES", "[]") or "[]")
 _WF_RESULT_PATH = os.environ.pop("HOXI_WF_RESULT_PATH", "")
+_WF_CANCEL_PATH = os.environ.pop("HOXI_WF_CANCEL_PATH", "")
 _WF_CHECKPOINT = json.loads(os.environ.pop("HOXI_WF_CHECKPOINT", "{}") or "{}")
 _WF_CHECKPOINT_URL = os.environ.pop("HOXI_WF_CHECKPOINT_URL", "")
 _WF_RUN_ID = os.environ.pop("HOXI_WF_RUN_ID", "")
@@ -186,6 +204,24 @@ def _write_result_atomic(path, doc):
         os.fsync(f.fileno())
     os.replace(tmp_path, path)
 
+# Windows: snapshot even when the main thread is asleep or waiting for a
+# callback. Join on normal exit so only one writer ever owns the result file.
+def _watch_cancel():
+    while not _finished.wait(0.05):
+        if os.path.exists(_WF_CANCEL_PATH):
+            try:
+                _write_result_atomic(_WF_RESULT_PATH, {
+                    "ok": False, "error": "workflow interrupted", "logs": list(_WF_LOGS),
+                    "result": _ns.get("result"),
+                })
+            finally:
+                os._exit(1)
+
+if _WF_CANCEL_PATH:
+    _finished = threading.Event()
+    _watcher = threading.Thread(target=_watch_cancel, daemon=True)
+    _watcher.start()
+
 _out = {"ok": True, "result": None, "logs": _WF_LOGS, "error": ""}
 try:
     exec(compile(_WF_SCRIPT, "<hoxi_workflow>", "exec"), _ns, _ns)
@@ -219,6 +255,9 @@ except Exception:
     _out["ok"] = False
     _out["error"] = traceback.format_exc()
 finally:
+    if _WF_CANCEL_PATH:
+        _finished.set()
+        _watcher.join()
     try:
         sys.stdout.flush()
         sys.stderr.flush()

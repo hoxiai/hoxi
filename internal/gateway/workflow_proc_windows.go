@@ -4,4 +4,6 @@ package gateway
 
 import "os/exec"
 
-func configureWorkflowCommandProcessGroup(_ *exec.Cmd, _ func() bool, _ <-chan struct{}) {}
+func configureWorkflowCommandProcessGroup(cmd *exec.Cmd, resultPath string, _ func() bool, _ <-chan struct{}) {
+	configureWorkflowCancelMarker(cmd, resultPath)
+}

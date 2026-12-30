@@ -138,6 +138,8 @@ test("worker confines commands to the selected tab and detaches without closing 
       return socket.sent.at(-1);
     }
     assert.equal((await action({ action: "state" })).result.tabs.length, 1);
+    assert.match((await action({ action: "type", tabID: "99", text: "wrong tab" })).error, /not active/);
+    assert.equal((await action({ action: "state", tabID: "42" })).result.tabID, "42");
     assert.match((await action({ action: "tab_select", tabID: "99" })).error, /only the selected tab/);
     assert.match((await action({ action: "tab_close", tabID: "42" })).error, /only the selected tab/);
     assert.match((await action({ action: "navigate", url: "file:///private.txt" })).error, /HTTP/);
@@ -153,7 +155,7 @@ test("worker confines commands to the selected tab and detaches without closing 
     assert.ok(commands.some(c => c.method === "Input.dispatchKeyEvent" && c.params.type === "keyDown" && c.params.key === "." && c.params.code === "Period" && c.params.windowsVirtualKeyCode === 190));
     assert.ok(commands.some(c => c.method === "Input.dispatchKeyEvent" && c.params.type === "keyDown" && c.params.key === "z" && c.params.commands?.[0] === "undo"));
     assert.ok(commands.some(c => c.method === "Input.dispatchKeyEvent" && c.params.type === "keyDown" && c.params.key === "z" && c.params.commands?.[0] === "redo"));
-    assert.deepEqual(hello.features, ["pointer", "zoom", "navigation", "clipboard", "developer", "viewport"]);
+    assert.deepEqual(hello.features, ["pointer", "zoom", "navigation", "clipboard", "developer", "viewport", "strictTab"]);
 
     await action({ action: "resize", width: 480, height: 720 });
     assert.deepEqual(commands.filter(c => c.method === "Emulation.setDeviceMetricsOverride").at(-1).params,

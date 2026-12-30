@@ -174,6 +174,21 @@ func durableStepKey(seq int, toolName string, args map[string]any) string {
 // either synchronously (wait=true, returning on completion or suspension) or
 // asynchronously in the background (wait=false).
 func (g *Gateway) StartDurableWorkflow(ctx context.Context, in workflow.CreateRunInput, wait bool) (workflow.RunRecord, error) {
+	run, err := g.createDurableWorkflow(in)
+	if err != nil {
+		return workflow.RunRecord{}, err
+	}
+	if wait {
+		return g.executeDurableRunSync(ctx, run.ID)
+	}
+	g.launchDurableRunAsync(run.ID)
+	if latest, ok := g.DurableWorkflowStore().Get(run.ID); ok {
+		return latest, nil
+	}
+	return run, nil
+}
+
+func (g *Gateway) createDurableWorkflow(in workflow.CreateRunInput) (workflow.RunRecord, error) {
 	if g == nil {
 		return workflow.RunRecord{}, errors.New("gateway unavailable")
 	}
@@ -187,18 +202,7 @@ func (g *Gateway) StartDurableWorkflow(ctx context.Context, in workflow.CreateRu
 	if strings.TrimSpace(in.Runtime) == "" {
 		in.Runtime = string(runner.RuntimeNative)
 	}
-	run, err := g.DurableWorkflowStore().Create(in)
-	if err != nil {
-		return workflow.RunRecord{}, err
-	}
-	if wait {
-		return g.executeDurableRunSync(ctx, run.ID)
-	}
-	g.launchDurableRunAsync(run.ID)
-	if latest, ok := g.DurableWorkflowStore().Get(run.ID); ok {
-		return latest, nil
-	}
-	return run, nil
+	return g.DurableWorkflowStore().Create(in)
 }
 
 // ResumeDurableWorkflow resumes a suspended or interrupted durable workflow
@@ -340,13 +344,24 @@ func (g *Gateway) executeDurableRunSync(ctx context.Context, runID string) (work
 
 	// Acquire (appId, storeId) store lock before touching store browser or writes.
 	lockLease, lockErr := g.StoreLockManager().Acquire(runCtx, run.AppID, run.StoreID, run.ID, "workflow", "durable workflow execution")
+	if lockLease != nil {
+		defer lockLease.Release()
+	}
+	// A stopped caller must not leave a pending job that would run on the
+	// next restart. Gateway shutdown cancels runCtx, not the owning caller.
+	if ctx.Err() == context.Canceled && !g.isDurableWorkflowClosing() && !g.UpdateDraining() {
+		return g.CancelDurableWorkflow(runID, "workflow request cancelled while waiting for store lock")
+	}
 	if lockErr != nil {
 		return run, lockErr
 	}
-	defer lockLease.Release()
 
 	// Mark running on disk.
 	run, err := st.Update(runID, func(r *workflow.RunRecord) error {
+		// Cancellation may have won while we were waiting for the store lock.
+		if r.Status.IsTerminal() {
+			return nil
+		}
 		r.Status = workflow.StatusRunning
 		if r.Suspension != nil && (r.Suspension.Approved || r.Suspension.Resumed) {
 			r.Suspension = nil
@@ -355,6 +370,9 @@ func (g *Gateway) executeDurableRunSync(ctx context.Context, runID string) (work
 	})
 	if err != nil {
 		return workflow.RunRecord{}, err
+	}
+	if run.Status.IsTerminal() {
+		return run, nil
 	}
 	enteredRunning = true
 	if g.runner != nil {
@@ -438,6 +456,9 @@ func (g *Gateway) executeDurableRunSync(ctx context.Context, runID string) (work
 		if okVal {
 			r.Status = workflow.StatusCompleted
 			r.Error = ""
+		} else if ctx.Err() == context.Canceled {
+			r.Status = workflow.StatusCancelled
+			r.Error = "workflow request cancelled"
 		} else {
 			r.Status = workflow.StatusFailed
 			r.Error = errStr

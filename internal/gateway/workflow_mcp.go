@@ -549,7 +549,7 @@ func workflowMCPToolDefinitionWithMounted(
 				},
 				"durable": map[string]any{
 					"type":        "boolean",
-					"description": "Persist state machine, step cache, and checkpoints so this workflow survives restarts and can suspend/resume on approval or browser handoff",
+					"description": "Persist steps and checkpoints across restarts and approval or browser handoff. Near the external CLI timeout, background=true with runId means still running, not completed; check status instead of resubmitting.",
 				},
 				"suspendOnApproval": map[string]any{
 					"type":        "boolean",

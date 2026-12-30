@@ -36,6 +36,14 @@ func validateAction(a Action, agent bool) error {
 	if a.Action != "resize" && (a.Width != nil || a.Height != nil || a.DeviceScaleFactor != nil) {
 		return errors.New("width and height are only valid for resize")
 	}
+	if a.TabID != "" {
+		switch a.Action {
+		case "close":
+			return errors.New("close stops the whole browser; use tab_close with tabID")
+		case "mode", "control", "pair", "resize", "viewport_reset":
+			return errors.New("tabID is not valid for browser-wide actions")
+		}
+	}
 	if a.FullPage != nil && a.Action != "resize" {
 		return errors.New("fullPage is only valid for resize")
 	}

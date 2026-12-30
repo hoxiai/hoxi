@@ -331,33 +331,43 @@ function compactInputString(v: string): string | null {
 function compactNestedInputValue(
   value: unknown,
   depth: number,
-  seen: WeakSet<object>
-): void {
-  if (!value || typeof value !== "object" || depth > MAX_TOOL_INPUT_COMPACT_DEPTH) return;
-  if (seen.has(value)) return;
+  seen: WeakSet<object>,
+  compact: (text: string) => string | null = compactInputString
+): boolean {
+  if (!value || typeof value !== "object" || depth > MAX_TOOL_INPUT_COMPACT_DEPTH || seen.has(value)) return false;
   seen.add(value);
+  let changed = false;
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i++) {
       const item = value[i];
       if (typeof item === "string") {
-        const compacted = compactInputString(item);
-        if (compacted !== null) value[i] = compacted;
+        const compacted = compact(item);
+        if (compacted !== null) {
+          value[i] = compacted;
+          changed = true;
+        }
       } else if (item && typeof item === "object") {
-        compactNestedInputValue(item, depth + 1, seen);
+        if (compactNestedInputValue(item, depth + 1, seen, compact)) changed = true;
       }
     }
-    return;
+    return changed;
   }
   const obj = value as Record<string, unknown>;
   for (const [k, v] of Object.entries(obj)) {
+    // The timeline derives file lists and diffs from these fields, even
+    // after releasing cached outputs and background session diffs.
     if (depth === 0 && EDIT_PAYLOAD_KEY_SET.has(k)) continue;
     if (typeof v === "string") {
-      const compacted = compactInputString(v);
-      if (compacted !== null) obj[k] = compacted;
+      const compacted = compact(v);
+      if (compacted !== null) {
+        obj[k] = compacted;
+        changed = true;
+      }
     } else if (v && typeof v === "object") {
-      compactNestedInputValue(v, depth + 1, seen);
+      if (compactNestedInputValue(v, depth + 1, seen, compact)) changed = true;
     }
   }
+  return changed;
 }
 
 function compactToolInputInPlace(input: Record<string, unknown> | undefined): void {
@@ -485,55 +495,31 @@ export function compactToolPartOutputInPlace(part: MessagePart): void {
   }
 }
 
-function compactNestedValueUnderPressure(
-  value: unknown,
-  limit: number,
-  depth: number,
-  seen: WeakSet<object>
-): boolean {
-  if (!value || typeof value !== "object" || depth > MAX_TOOL_INPUT_COMPACT_DEPTH) return false;
-  if (seen.has(value)) return false;
-  seen.add(value);
-  let changed = false;
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i++) {
-      const item = value[i];
-      if (typeof item === "string" && item.length > limit) {
-        value[i] = detachSlicedString(`${item.slice(0, limit)}\n… [${item.length - limit} chars trimmed under memory pressure]`);
-        changed = true;
-      } else if (item && typeof item === "object") {
-        if (compactNestedValueUnderPressure(item, limit, depth + 1, seen)) changed = true;
-      }
-    }
-    return changed;
-  }
-  const obj = value as Record<string, unknown>;
-  for (const [k, v] of Object.entries(obj)) {
-    if (typeof v === "string" && v.length > limit) {
-      obj[k] = detachSlicedString(`${v.slice(0, limit)}\n… [${v.length - limit} chars trimmed under memory pressure]`);
-      changed = true;
-    } else if (v && typeof v === "object") {
-      if (compactNestedValueUnderPressure(v, limit, depth + 1, seen)) changed = true;
-    }
-  }
-  return changed;
+function pressurePreview(text: string, limit = 2048): string | null {
+  if (text.length <= limit) return null;
+  // A repeated sample must not count the previous marker as payload. When
+  // escalating from level 1 to 2 carry forward the original omitted count.
+  const marker = /\n… \[(\d{1,10}) chars (?:truncated|trimmed under memory pressure)\]$/.exec(text.slice(-80));
+  const retained = text.length - (marker?.[0].length ?? 0);
+  if (retained <= limit) return null;
+  const omitted = retained - limit + Number(marker?.[1] ?? 0);
+  return detachSlicedString(`${text.slice(0, limit)}\n… [${omitted} chars trimmed under memory pressure]`);
 }
 
 /**
  * Aggressively shrinks settled older parts inside resident protected/active
  * sessions under renderer memory pressure (mode 1 / mode 2) so long 300-500
  * step runs do not push WKWebView past its 4 GiB termination limit.
- * Full payloads remain durable on disk and reload on demand.
+ * Preserve source fields needed for computing edit diffs.
  */
 export function compactSettledPartUnderPressure(part: MessagePart, aggressive: boolean): boolean {
   let changed = false;
   if (part.type === "reasoning") {
     const limit = aggressive ? 1024 : 4096;
-    if (typeof part.text === "string" && part.text.length > limit) {
-      part.text = detachSlicedString(`${part.text.slice(0, limit)}\n… [${part.text.length - limit} chars trimmed under memory pressure]`);
-      changed = true;
-    }
-    return changed;
+    const preview = typeof part.text === "string" ? pressurePreview(part.text, limit) : null;
+    if (preview === null) return false;
+    part.text = preview;
+    return true;
   }
   if (part.type !== "tool") return false;
   const state = part.state;
@@ -574,7 +560,7 @@ export function compactSettledPartUnderPressure(part: MessagePart, aggressive: b
   }
 
   if (aggressive && state.input && typeof state.input === "object") {
-    if (compactNestedValueUnderPressure(state.input, 2048, 0, new WeakSet<object>())) {
+    if (compactNestedInputValue(state.input, 0, new WeakSet<object>(), pressurePreview)) {
       changed = true;
     }
   }

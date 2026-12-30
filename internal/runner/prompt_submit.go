@@ -648,6 +648,9 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 		deliveryParts = replaceFirstTextDeliveryPart(deliveryParts, cliPrompt[parsedPromptSkill.FullStart:parsedPromptSkill.FullEnd], dedupPrompt[parsedPromptSkill.FullStart:len(dedupPrompt)-(len(cliPrompt)-parsedPromptSkill.FullEnd)])
 		cliPrompt = dedupPrompt
 	}
+	// A handled launch failure still returns a successful HTTP receipt. Only
+	// advance the skill cursor when this prompt was actually handed off.
+	var promptDelivered bool
 	var err error
 	if s.IsVideoModel(rec.ProviderID, modelID) {
 		err = s.startVideoGenerationTurn(rec, mode, modelID, userInfo, storedParts, deliveryParts, asstMsgID, promptText, body.ImageOptions)
@@ -655,6 +658,7 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 		err = s.startImageGenerationTurn(rec, mode, modelID, userInfo, storedParts, deliveryParts, asstMsgID, promptText, body.ImageOptions)
 	} else if rec.Runtime == "opencode" && openCodeDaemonUp {
 		err = s.startOpenCodeTurn(rec, mode, modelID, effort, joinPromptSections(body.System, turnDirective), userInfo, storedParts, deliveryParts)
+		promptDelivered = err == nil
 	} else if rec.Runtime == string(RuntimeNative) {
 		nativeSystem := sessionPrompt{text: body.System, workflowGuidance: resolvedPrompt.workflowGuidance}
 		if clearedFailedAsst != nil {
@@ -678,6 +682,7 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 			}
 			attachNativeModelText(storedParts, promptInput)
 			err = s.launchNativeTurn(rec, mode, modelID, effort, nativeSystem, promptInput, userInfo, storedParts, asstMsgID, nativeLaunchNew, toNativeOrchestrator(orchSpec), deliveryParts...)
+			promptDelivered = err == nil
 		}
 	} else {
 		input := runtimeMemoryContext(rec) + runtimeContext(rec)
@@ -692,13 +697,14 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 		}
 		err = s.startTurnProcessWithMode(rec, binPath, mode, modelID, effort, input+withTurnDirective(turnDirective, cliPrompt), userInfo, storedParts, deliveryParts, asstMsgID, true, clientReqID)
 		if err == nil {
+			promptDelivered = true
 			s.recordCLISystemDeliveredForTurn(rec, callerSystem)
 		} else if failure := agyLaunchError(err); failure != nil {
 			s.publishBlockedAgyTurn(rec, mode, modelID, asstMsgID, clientReqID, userInfo, storedParts, failure)
 			err = nil
 		}
 	}
-	if err == nil && hasPromptSkill && !promptSkillDeduped && !rec.Subagent {
+	if promptDelivered && hasPromptSkill && !promptSkillDeduped && !rec.Subagent {
 		s.recordAppSkillCursor(rec.ID, rec.Runtime, parsedPromptSkill)
 	}
 	if err != nil {

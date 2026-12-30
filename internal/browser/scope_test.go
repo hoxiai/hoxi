@@ -323,6 +323,87 @@ func TestHeadlessModeIsolatesFromSharedDefaultWindowScope(t *testing.T) {
 	}
 }
 
+func TestExtensionPinnedActionKeepsTargetAcrossFollowups(t *testing.T) {
+	s := New()
+	defer s.Close()
+	s.SetAgentToken("secret")
+	s.SetBridgeURL("ws://127.0.0.1:5420")
+	dir := t.TempDir()
+	received := linkChrome(t, s, dir, []string{"strictTab"})
+	for _, body := range []string{
+		`{"action":"click","tabID":"42","selector":"#save","waitForSelector":"#ready","includeSnapshot":true}`,
+		`{"action":"batch","tabID":"42","steps":[{"action":"click","selector":"#save"}]}`,
+	} {
+		if w := request(t, s, dir, "a", "action", body, true); w.Code != 200 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	got := received()
+	want := []string{"click", "wait", "snapshot", "state", "click"}
+	if len(got) != len(want) {
+		t.Fatalf("expected %v, received %+v", want, got)
+	}
+	for i, a := range got {
+		if a.Action != want[i] || a.TabID != "42" {
+			t.Errorf("expected pinned %s, got %s tabID=%q", want[i], a.Action, a.TabID)
+		}
+	}
+}
+
+func TestExplicitTabNeverFallsBack(t *testing.T) {
+	s := New()
+	defer s.Close()
+	s.SetAgentToken("secret")
+	dir := t.TempDir()
+	call := func(body string) *httptest.ResponseRecorder {
+		return request(t, s, dir, "ses_target", "action", body, true)
+	}
+	if w := call(`{"action":"snapshot","tabID":"missing"}`); w.Code != http.StatusConflict {
+		t.Errorf("explicit tab on idle scope: %d %s", w.Code, w.Body)
+	}
+	if w := call(`{"action":"close","tabID":"missing"}`); w.Code != http.StatusBadRequest {
+		t.Errorf("tab-targeted close must not close the whole browser: %d", w.Code)
+	}
+	if w := request(t, s, dir, "ses_target", "action", `{"action":"resize","tabID":"missing","width":640,"height":480}`, false); w.Code != http.StatusBadRequest {
+		t.Errorf("tab-targeted resize must not change the browser-wide viewport: %d", w.Code)
+	}
+	if os.Getenv("HOXI_BROWSER_TEST") != "1" {
+		return
+	}
+	t.Setenv("HOXI_BROWSER_HEADLESS", "1")
+	first := decodeState(t, call(`{"action":"navigate","url":"about:blank"}`))["tabID"].(string)
+	second := decodeState(t, call(`{"action":"tab_new"}`))["tabID"].(string)
+	if first == second {
+		t.Fatal("expected two distinct tabs")
+	}
+	id := strconvQuote(first)
+	if res := decodeState(t, call(`{"action":"snapshot","tabID":`+id+`}`)); res["tabID"] != first {
+		t.Fatalf("explicit live target ignored: %v", res["tabID"])
+	}
+	decodeState(t, call(`{"action":"tab_close","tabID":`+id+`}`))
+	for _, body := range []string{
+		`{"action":"evaluate","text":"document.title = 'wrong tab'","tabID":` + id + `}`,
+		`{"action":"snapshot","tabID":` + id + `}`,
+		`{"action":"navigate","url":"about:blank","tabID":` + id + `}`,
+	} {
+		if w := call(body); w.Code != http.StatusConflict {
+			t.Errorf("stale tab accepted: %d %s", w.Code, body)
+		}
+	}
+	if res := decodeState(t, call(`{"action":"snapshot"}`)); res["tabID"] != second || res["title"] == "wrong tab" {
+		t.Fatalf("wrong tab modified: %v", res)
+	}
+	// If the page closes itself on the first click, even a same-URL fallback
+	// must not receive a second click or supply the automatically attached snapshot.
+	child := decodeState(t, call(`{"action":"tab_new"}`))["tabID"].(string)
+	decodeState(t, call(`{"action":"evaluate","text":"document.body.innerHTML = '<button id=bye onclick=window.close()>close</button>'"}`))
+	res := decodeState(t, call(`{"action":"batch","tabID":`+strconvQuote(child)+`,"includeSnapshot":true,"steps":[{"action":"click","selector":"#bye"},{"action":"click","x":5,"y":5}]}`))
+	batch, _ := res["batch"].(map[string]any)
+	if batch["completedSteps"] != float64(1) || res["snapshot"] != nil || res["tabID"] == second {
+		t.Fatalf("pinned batch followed a fallback: %v", res)
+	}
+}
+
 func TestConversationsUseDifferentTabsForSameURL(t *testing.T) {
 	if os.Getenv("HOXI_BROWSER_TEST") != "1" {
 		t.Skip("set HOXI_BROWSER_TEST=1 to run Chrome integration tests")

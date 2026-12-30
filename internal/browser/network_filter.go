@@ -148,6 +148,9 @@ func sanitizeNetworkEntryForOutput(e NetworkEntry) NetworkEntry {
 }
 
 func (sc *scope) performNetworkAction(ctx context.Context, callerDir string, a Action) (map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	saveTo := strings.TrimSpace(a.SaveTo)
 	worktreeDir := strings.TrimSpace(callerDir)
 	if worktreeDir == "" && sc != nil {
@@ -194,29 +197,40 @@ func (sc *scope) performNetworkAction(ctx context.Context, callerDir string, a A
 	}
 
 	wantBodies := a.IncludeBody || saveTo != ""
-	needBodyProbeForSize := a.MinBodyBytes > 0 && sc != nil && sc.browser != nil
-	if (wantBodies || needBodyProbeForSize) && len(candidates) > 0 && sc != nil && sc.browser != nil {
+	probeLimitReached := false
+	if (wantBodies || a.MinBodyBytes > 0) && len(candidates) > 0 && sc != nil && sc.browser != nil {
 		maxBodies := maxNetworkBodies
 		maxPreview := maxNetworkBodyBytes
 		maxScan := maxNetworkScanBytes
+		budget := 5 * time.Second
 		if saveTo != "" {
 			maxBodies = maxNetworkSaveBodies
 			maxPreview = maxNetworkSaveBodyBytes
 			maxScan = maxNetworkSaveScanBytes
+			budget = 10 * time.Second
 		}
-		fetched := 0
-		for i := len(candidates) - 1; i >= 0 && (fetched < maxBodies || needBodyProbeForSize); i-- {
+		probeCtx, stop := context.WithTimeout(ctx, budget)
+		defer stop()
+		// Bound attempts too: failed and empty responses don't count as previews.
+		attempts, fetched := 0, 0
+		for i := len(candidates) - 1; i >= 0; i-- {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			entry := &candidates[i]
 			if entry.cdpReqID == "" || entry.Status == 0 || !isPreviewableMime(entry.MimeType) || sensitiveEndpointRe.MatchString(entry.URL) {
 				continue
 			}
-			if !wantBodies && entry.BodyBytes > 0 {
+			needSize := a.MinBodyBytes > 0 && entry.BodyBytes == 0
+			if !needSize && (!wantBodies || fetched >= maxBodies) {
 				continue
 			}
-			if wantBodies && fetched >= maxBodies && entry.BodyBytes > 0 {
-				continue
+			if attempts >= maxBodies+maxNetworkBodies || probeCtx.Err() != nil {
+				probeLimitReached = true
+				break
 			}
-			bodyCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			attempts++
+			bodyCtx, cancel := context.WithTimeout(probeCtx, 1500*time.Millisecond)
 			var rawBody []byte
 			bErr := sc.withTab(bodyCtx, chromedp.ActionFunc(func(tctx context.Context) error {
 				var getErr error
@@ -245,6 +259,9 @@ func (sc *scope) performNetworkAction(ctx context.Context, callerDir string, a A
 
 	filtered := make([]NetworkEntry, 0, len(candidates))
 	for _, entry := range candidates {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		entry = sanitizeNetworkEntryForOutput(entry)
 		if a.MinBodyBytes > 0 && effectiveNetworkBodyBytes(entry) < a.MinBodyBytes {
 			continue
@@ -256,6 +273,9 @@ func (sc *scope) performNetworkAction(ctx context.Context, callerDir string, a A
 		filtered = append(filtered, entry)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if saveTo != "" {
 		dump := map[string]any{
 			"capturedAt":   time.Now().UnixMilli(),
@@ -263,9 +283,15 @@ func (sc *scope) performNetworkAction(ctx context.Context, callerDir string, a A
 			"networkTotal": len(all),
 			"entries":      filtered,
 		}
+		if probeLimitReached {
+			dump["bodyProbeLimitReached"] = true
+		}
 		data, mErr := json.MarshalIndent(dump, "", "  ")
 		if mErr != nil {
 			return nil, mErr
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		savedRel, wErr := writeEvaluateSaveFile(worktreeDir, saveTo, data)
 		if wErr != nil {
@@ -294,18 +320,26 @@ func (sc *scope) performNetworkAction(ctx context.Context, callerDir string, a A
 			}
 			summary = append(summary, row)
 		}
-		return map[string]any{
+		out := map[string]any{
 			"ok":             true,
 			"savedTo":        savedRel,
 			"matchedCount":   len(filtered),
 			"bytes":          len(data),
 			"entriesSummary": summary,
 			"networkTotal":   len(all),
-		}, nil
+		}
+		if probeLimitReached {
+			out["bodyProbeLimitReached"] = true
+		}
+		return out, nil
 	}
 
-	return map[string]any{
+	out := map[string]any{
 		"network":      filtered,
 		"networkTotal": len(all),
-	}, nil
+	}
+	if probeLimitReached {
+		out["bodyProbeLimitReached"] = true
+	}
+	return out, nil
 }

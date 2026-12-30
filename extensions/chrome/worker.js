@@ -388,6 +388,12 @@ async function settleChildPopup(link, openerTabID) {
 
 async function execute(link, a) {
   if (current !== link) throw new Error("Chrome connection ended");
+  // Check inside the serialized action, not in a separate state request:
+  // a detach or popup can change the active tab between messages.
+  if (a.tabID && a.action !== "tab_select" && a.action !== "tab_close" &&
+      (a.tabID !== String(link.tabID) || !link.attachedTabs.has(link.tabID))) {
+    throw new Error("Requested Chrome tab is not active; refresh state and use tab_select first");
+  }
   if (a.action === "tab_select") {
     if (a.tabID === String(link.tabID)) return state(link);
     const targetID = Number(a.tabID);
@@ -692,7 +698,7 @@ async function connect(code, tabID) {
       const timer = setTimeout(() => { reject(new Error("Hoxi handshake timed out")); socket.close(); }, 6000);
       let connected = false;
       // Features tell Hoxi which actions this extension version understands.
-      socket.onopen = () => socket.send(JSON.stringify({ token, features: ["pointer", "zoom", "navigation", "clipboard", "developer", "viewport"] }));
+      socket.onopen = () => socket.send(JSON.stringify({ token, features: ["pointer", "zoom", "navigation", "clipboard", "developer", "viewport", "strictTab"] }));
       socket.onerror = () => reject(new Error("Cannot reach local Hoxi"));
       socket.onclose = () => { clearTimeout(timer); if (!connected) reject(new Error("Connection code expired or rejected")); void disconnect(link); };
       socket.onmessage = event => {

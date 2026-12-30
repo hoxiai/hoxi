@@ -365,7 +365,7 @@ describe("Resident session transcript budget", () => {
       tool: "edit",
       state: {
         status: "completed" as const,
-        input: { Content: "c".repeat(12_000), Path: `/repo/file_${i}.ts` },
+        input: { Content: "c".repeat(12_000), Path: `/repo/file_${i}.ts`, description: "d".repeat(12_000) },
         output: "o".repeat(12_000),
         metadata: { stdout: "s".repeat(12_000) },
         time: { start: 1, end: 2 },
@@ -390,10 +390,11 @@ describe("Resident session transcript budget", () => {
       assertTrue(workspace.diffsBySession.busy !== undefined, "mode 1 preserves busy diffs");
 
       notify(2);
-      const oldPartMode2 = workspace.messagesBySession.active[0].parts[0] as unknown as { state: { output: string; input: { Content: string } } };
+      const oldPartMode2 = workspace.messagesBySession.active[0].parts[0] as unknown as { state: { output: string; input: { Content: string; description: string } } };
       const tailPartMode2 = workspace.messagesBySession.active[0].parts[29] as unknown as { state: { output: string; input: { Content: string } } };
       assertTrue(oldPartMode2.state.output.length <= 1536, "mode 2 should aggressively shrink settled early tool output");
-      assertTrue(oldPartMode2.state.input.Content.length < 3000, "mode 2 should shrink huge settled edit payloads");
+      assertEqual(oldPartMode2.state.input.Content.length, 12_000, "mode 2 must retain the source of the edit diff");
+      assertTrue(oldPartMode2.state.input.description.length < 3000, "mode 2 still shrinks non-edit fields");
       assertEqual(tailPartMode2.state.input.Content.length, 12_000, "mode 2 must preserve live tail parts");
       assertEqual(workspace.diffsBySession.busy, undefined, "mode 2 drops background busy diffs");
       assertTrue(workspace.diffsBySession.active !== undefined, "mode 2 keeps active foreground diffs");

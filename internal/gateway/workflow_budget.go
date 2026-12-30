@@ -191,5 +191,5 @@ func (b *workflowWallBudget) TimeoutMessage() string {
 	if secs <= 0 {
 		secs = 1
 	}
-	return fmt.Sprintf("workflow reached external CLI wall-clock budget (%ds) before completing; partial logs and results were flushed before the external MCP client timeout — split remaining items into a follow-up batch or set durable=true", secs)
+	return fmt.Sprintf("workflow reached external CLI wall-clock budget (%ds) before completing; check any partial logs and results before retrying — split remaining items into a follow-up batch or set durable=true", secs)
 }

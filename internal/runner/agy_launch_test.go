@@ -112,7 +112,11 @@ echo '{"event":"result","result":{"status":"ERROR","error":"LOCATION_NOT_ELIGIBL
 		defer unsub()
 		id := fmt.Sprintf("prompt_00000000000000%d", n)
 		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/hoxi/runner/sessions/"+sessionID+"/prompt", strings.NewReader(`{"text":"hello","clientRequestId":"`+id+`"}`)))
+		text := "hello"
+		if kind == "proxyUnavailable" {
+			text = "<primary_skill>new skill not delivered</primary_skill> hello"
+		}
+		mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/hoxi/runner/sessions/"+sessionID+"/prompt", strings.NewReader(`{"text":"`+text+`","clientRequestId":"`+id+`"}`)))
 		if w.Code != 200 {
 			t.Fatalf("submit: %d %s", w.Code, w.Body)
 		}
@@ -142,6 +146,10 @@ echo '{"event":"result","result":{"status":"ERROR","error":"LOCATION_NOT_ELIGIBL
 	}
 	t.Setenv("HTTPS_PROXY", "invalid")
 	check(session.ID, 5, "proxyUnavailable", false)
+	rec, _ := s.store.Get(session.ID)
+	if _, found := s.lookupAppSkillCursor(rec); found {
+		t.Fatal("blocked CLI launch recorded an undelivered skill")
+	}
 	if buf, err := os.ReadFile(count); err != nil || strings.Count(string(buf), "run") != 4 {
 		t.Fatalf("unexpected CLI launches: %s %v", buf, err)
 	}

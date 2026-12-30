@@ -13,7 +13,7 @@ var workflowGracefulShutdownWait = 500 * time.Millisecond
 // configureWorkflowCommandProcessGroup puts the Python workflow in its own
 // process group and uses a graceful SIGTERM window before SIGKILL so the
 // harness can flush logs and partial results to HOXI_WF_RESULT_PATH on timeout.
-func configureWorkflowCommandProcessGroup(cmd *exec.Cmd, isReaped func() bool, waitDone <-chan struct{}) {
+func configureWorkflowCommandProcessGroup(cmd *exec.Cmd, _ string, isReaped func() bool, waitDone <-chan struct{}) {
 	if cmd == nil {
 		return
 	}

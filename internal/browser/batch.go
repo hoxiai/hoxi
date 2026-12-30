@@ -162,6 +162,14 @@ func (sc *scope) performBatch(ctx context.Context, callerDir string, a Action) (
 			}
 			return buildBatchResponse(false, true, "manual_control", i+1, rawStep.Action, "manual control is active"), nil
 		}
+		// state() can select a fallback between steps if the target closes.
+		if sc.tabID != startTab || (a.TabID != "" && sc.tabID != a.TabID) {
+			const msg = "requested tab is unavailable; refresh browser state"
+			if completed == 0 {
+				return nil, actionConflictError{msg: msg}
+			}
+			return buildBatchResponse(false, true, "tab_changed", i+1, rawStep.Action, msg), nil
+		}
 		if sc.workflows != nil && sc.tabID != "" {
 			if wf := sc.workflows.snapshot(sc.tabID); wf.Dialog != nil {
 				return buildBatchResponse(true, true, "active_dialog", 0, "", ""), nil
@@ -227,13 +235,12 @@ func (s *Service) executeExtensionBatch(ctx context.Context, sc *scope, a Action
 	}
 	var startURL, startTab string
 	var lastResult map[string]any
-	if initRes, err := sc.extension.call(ctx, struct {
-		Action
-		Activity bool `json:"agentActivity,omitempty"`
-	}{Action{Action: "state"}, false}); err == nil && initRes != nil {
+	if initRes, err := sc.extension.call(ctx, Action{Action: "state", TabID: a.TabID}); err == nil {
 		startURL, _ = initRes["url"].(string)
 		startTab, _ = initRes["tabID"].(string)
 		lastResult = initRes
+	} else if a.TabID != "" {
+		return nil, err
 	}
 
 	results := make([]batchStepOutcome, 0, len(a.Steps))
@@ -281,6 +288,7 @@ func (s *Service) executeExtensionBatch(ctx context.Context, sc *scope, a Action
 			return attachBatch(lastResult, true, true, "active_dialog", 0, "", ""), nil
 		}
 		stepAct := rawStep.toAction()
+		stepAct.TabID = a.TabID
 		res, err := sc.extension.call(ctx, struct {
 			Action
 			Activity bool `json:"agentActivity,omitempty"`

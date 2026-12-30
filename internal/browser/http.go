@@ -272,7 +272,9 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	liveInput := isLiveInputAction(action.Action)
 	readOnlyProbe := action.Action == "snapshot" || action.Action == "screenshot" || action.Action == "diagnostics" || action.Action == "network" || action.Action == "downloads"
-	canColdStart := action.Action == "navigate" || action.Action == "tab_new"
+	// A newly started browser cannot contain the requested tab. This also
+	// disables the windowless-Chrome restart/replay path for pinned requests.
+	canColdStart := action.TabID == "" && (action.Action == "navigate" || action.Action == "tab_new")
 	autoBackground := false
 	if path == "action" && agent && canColdStart &&
 		strings.HasPrefix(key.session, "workstore_") && callerSession != "" && key.session != callerSession &&
@@ -318,6 +320,10 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if sc == nil {
+		if action.TabID != "" {
+			fail(w, http.StatusConflict, errors.New("requested tab is unavailable; refresh browser state"))
+			return
+		}
 		if path == "frame" {
 			fail(w, 404, errors.New("browser not started"))
 			return
@@ -388,6 +394,10 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if sc.browser != nil && sc.browser.Err() != nil {
 		sc.resetBrowser()
+	}
+	if action.TabID != "" && sc.browser == nil {
+		fail(w, http.StatusConflict, errors.New("requested tab is unavailable; refresh browser state"))
+		return
 	}
 	var coldStarted bool
 	if path == "action" && action.Action == "mode" {
@@ -561,6 +571,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var extra map[string]any
+	replyTabID := action.TabID
 	if path == "action" && action.Action != "control" && action.Action != "mode" {
 		// Recover from a windowless Chrome instance (e.g., macOS Chrome left
 		// running with 0 open tabs after its window closed) so navigate/tab_new
@@ -602,6 +613,10 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		var hasTab bool
 		action, hasTab = sc.resolveCallerAction(opctx, callerSession, action, agent)
 		if !hasTab {
+			if action.TabID != "" {
+				fail(w, http.StatusConflict, errors.New("requested tab is unavailable; refresh browser state"))
+				return
+			}
 			if readOnlyProbe {
 				idle := emptyState()
 				idle.Manual = sc.manual
@@ -669,7 +684,18 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 502, err)
 			return
 		}
-		if callerSession != "" && sc.tabID != "" && (action.Action == "navigate" || action.Action == "tab_new" || action.Action == "tab_select" || ((action.Action == "click" || action.Action == "batch") && sc.tabID != prevTab)) {
+		openedTabID, _ := extra["openedTabID"].(string)
+		switch {
+		case action.Action == "tab_close":
+			replyTabID = ""
+		case action.Action == "tab_new":
+			replyTabID = sc.tabID
+		case openedTabID != "":
+			replyTabID = openedTabID
+		case action.Action == "batch":
+			replyTabID = prevTab
+		}
+		if callerSession != "" && sc.tabID != "" && (action.Action == "navigate" || action.Action == "tab_new" || action.Action == "tab_select" || openedTabID == sc.tabID) {
 			sc.bindCallerTab(callerSession, sc.tabID)
 		}
 	}
@@ -689,6 +715,11 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if agent {
 		sc.filterAgentTabs(&state, callerSession)
+	}
+	// A self-closing page can leave state() on an unrelated tab. Keep the
+	// action receipt, but never attribute it or a new snapshot to that tab.
+	if replyTabID != "" && state.TabID != replyTabID {
+		state.TabID, state.Title, state.URL, state.Navigation = "", "", "", nil
 	}
 	if agent && sc.window && action.Action != "tab_close" {
 		sc.updateActivityTarget(state.TabID, state.URL)

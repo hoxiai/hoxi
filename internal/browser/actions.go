@@ -340,31 +340,32 @@ func (sc *scope) prepareCallerTab(ctx context.Context, callerSession string, a A
 func (sc *scope) resolveCallerAction(ctx context.Context, callerSession string, a Action, agent bool) (Action, bool) {
 	callerSession = strings.TrimSpace(callerSession)
 	if callerSession == "" || sc.browser == nil {
-		return a, true
+		return a, a.TabID == ""
 	}
 	state, err := sc.state(ctx)
 	if err != nil || len(state.Tabs) == 0 {
-		return a, !agent || (err == nil && (a.Action == "tab_new" || a.Action == "navigate"))
+		return a, a.TabID == "" && (!agent || (err == nil && (a.Action == "tab_new" || a.Action == "navigate")))
 	}
-	if agent && (a.Action == "tab_select" || a.Action == "tab_close") &&
-		(!sc.agentTabAllowed(a.TabID, callerSession) || sc.tabOwnedByOtherSession(a.TabID, callerSession)) {
-		return a, false
-	}
-	// Honor an explicit tabID (e.g. from navigate/snapshot/evaluate) when the
-	// tab exists and belongs to or is allowed for this caller, while refusing
-	// cross-session tab hijacking.
-	if a.TabID != "" && a.Action != "tab_select" && a.Action != "tab_close" {
+	// An explicit target is mandatory, not a hint. A closed tab has already
+	// lost its owner record, so ownership alone cannot prove it is live.
+	if a.TabID != "" {
 		if agent && (!sc.agentTabAllowed(a.TabID, callerSession) || sc.tabOwnedByOtherSession(a.TabID, callerSession)) {
 			return a, false
 		}
 		for _, tab := range state.Tabs {
 			if tab.ID == a.TabID {
+				if a.Action == "tab_select" || a.Action == "tab_close" {
+					return a, true // performInDir handles selection/closure itself.
+				}
 				if sc.tabID != a.TabID {
 					sc.stopStream()
 					sc.setTabID(a.TabID)
-					_ = sc.withTab(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
+					if err := sc.withTab(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
 						return target.ActivateTarget(target.ID(a.TabID)).Do(ctx)
-					}))
+					})); err != nil {
+						sc.setTabID(state.TabID)
+						return a, false
+					}
 				}
 				if a.Action != "snapshot" && a.Action != "screenshot" && a.Action != "diagnostics" {
 					sc.bindCallerTab(callerSession, a.TabID)
@@ -372,6 +373,7 @@ func (sc *scope) resolveCallerAction(ctx context.Context, callerSession string, 
 				return a, true
 			}
 		}
+		return a, false
 	}
 	sc.tabMu.Lock()
 	if sc.sessionTabs == nil {

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chromedp/cdproto/network"
 )
 
 func TestValidateSnapshotScopeMaxControlsAndNetworkFilters(t *testing.T) {
@@ -150,6 +152,40 @@ func TestApplySnapshotOptionsToMapFiltersNoiseAndCapsControls(t *testing.T) {
 		if strings.HasPrefix(cm["selector"].(string), "nav ") {
 			t.Fatalf("nav control leaked into main scope: %+v", cm)
 		}
+	}
+}
+
+func TestNetworkMinimumUsesDecodedChunksNotTransferBytes(t *testing.T) {
+	d := &diagnosticTracker{requests: make(map[network.RequestID]string)}
+	for _, id := range []network.RequestID{"compressed", "tiny"} {
+		d.receive(&network.EventRequestWillBeSent{RequestID: id, Type: network.ResourceTypeFetch,
+			Request: &network.Request{URL: "https://example.com/" + string(id), Method: "GET"}})
+		d.receive(&network.EventResponseReceived{RequestID: id, Response: &network.Response{
+			Status: 200, MimeType: "application/json", EncodedDataLength: 300,
+			Headers: network.Headers{"content-encoding": "gzip", "content-length": "200"},
+		}})
+		d.receive(&network.EventDataReceived{RequestID: id, DataLength: 32})
+		if id == "compressed" {
+			d.receive(&network.EventDataReceived{RequestID: id, DataLength: 65536})
+		}
+		d.receive(&network.EventLoadingFinished{RequestID: id, EncodedDataLength: 500})
+	}
+	sc := &scope{tabID: "t", diagnostics: map[string]*diagnosticTracker{"t": d}}
+	for _, minBytes := range []int{128, 8192} {
+		res, err := sc.performNetworkAction(context.Background(), "", Action{MinBodyBytes: minBytes})
+		entries, _ := res["network"].([]NetworkEntry)
+		if err != nil || len(entries) != 1 || entries[0].BodyBytes != 65568 {
+			t.Errorf("minBodyBytes=%d: entries=%+v err=%v", minBytes, entries, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	ws := t.TempDir()
+	if _, err := sc.performNetworkAction(ctx, ws, Action{SaveTo: ".hoxi/tmp/partial.json"}); err != context.Canceled {
+		t.Errorf("cancelled capture returned %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(ws, ".hoxi/tmp/partial.json")); !os.IsNotExist(err) {
+		t.Error("cancelled capture must not save a partial file")
 	}
 }
 
