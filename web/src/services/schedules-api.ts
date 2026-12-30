@@ -40,6 +40,11 @@ export interface ScheduleExecutionSpec {
 
 export interface ScheduleItem {
   id: string;
+  appId?: string;
+  storeId?: string;
+  sourceSessionID?: string;
+  triggerKey?: string;
+  workflow?: { script: string };
   name: string;
   enabled: boolean;
   projectID?: string;
@@ -81,6 +86,8 @@ export interface ScheduleRunRecord {
 
 export interface ScheduleUpsertPayload {
   name: string;
+  appId?: string;
+  storeId?: string;
   enabled?: boolean;
   projectID?: string;
   directory: string;

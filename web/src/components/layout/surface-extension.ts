@@ -51,6 +51,7 @@ export interface SurfaceExtension {
   renderLeftNav?: () => JSX.Element;
   renderLaunchpad?: () => JSX.Element;
   renderComposer?: () => JSX.Element;
+  renderScheduleManager?: () => JSX.Element;
   isMainViewActive?: () => boolean;
   renderMainView?: () => JSX.Element;
   /** Full-window first-launch surface chooser; replaces `defaultMode` when the user has never picked a surface. */

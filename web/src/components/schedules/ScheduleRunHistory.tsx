@@ -69,6 +69,7 @@ function formatDuration(startMs: number, endMs?: number): string {
 export default function ScheduleRunHistory(props: {
   schedule: ScheduleItem;
   runs: ScheduleRunRecord[];
+  onOpenSession?: (item: ScheduleItem, sessionID: string) => void;
 }) {
   return (
     <Show
@@ -103,7 +104,7 @@ export default function ScheduleRunHistory(props: {
                 <Show when={run.sessionID}>
                   <button
                     type="button"
-                    onClick={() => void openScheduleRunSession(props.schedule, run.sessionID)}
+                    onClick={() => (props.onOpenSession ?? openScheduleRunSession)(props.schedule, run.sessionID!)}
                     class="ml-auto inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--accent-primary)] cursor-pointer"
                   >
                     <ExternalLink size={11} />

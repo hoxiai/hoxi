@@ -23,6 +23,7 @@ export interface ScheduleModalTarget {
   sessionID?: string;
   scheduleID?: string;
   createNew?: boolean;
+  initialPrompt?: string;
 }
 
 const [schedulesList, setSchedulesList] = createSignal<ScheduleItem[]>([]);
@@ -48,6 +49,28 @@ export {
 export const unseenScheduleAlertCount = createMemo(
   () => schedulesList().filter((item) => Boolean(item.alertUnseen)).length
 );
+
+// Both editors must show the saved destination even if its provider is offline.
+export function scheduleModelOptions(schedule?: ScheduleItem | null) {
+  const connected = new Set([...(workspace.connectedProviders || []), ...Object.keys(workspace.hoxiProviders || {})]);
+  const saved = schedule?.execution;
+  const providerID = saved?.providerID?.trim();
+  const modelID = saved?.modelID?.trim();
+  const options = new Map<string, string>();
+  for (const provider of workspace.providers) {
+    if (!provider || provider.id === "hoxi-auto" || provider.id === "hoxi-orchestrator") continue;
+    if (connected.size && !connected.has(provider.id) && provider.id !== providerID) continue;
+    for (const [id, info] of Object.entries(provider.models || {})) {
+      const value = `${provider.id}/${id}`;
+      if (!options.has(value)) options.set(value, `${provider.name || provider.id} / ${info?.name || id}`);
+    }
+  }
+  const out = Array.from(options, ([value, label]) => ({ value, label }));
+  if (providerID && modelID && !options.has(`${providerID}/${modelID}`)) {
+    out.unshift({ value: `${providerID}/${modelID}`, label: `${providerID} / ${modelID}` });
+  }
+  return out;
+}
 
 export function schedulesForWorkspace(directory?: string, projectID?: string): ScheduleItem[] {
   const cleanDir = normalizeFolderPath(directory || "");
@@ -83,6 +106,7 @@ export function openScheduleModal(target: ScheduleModalTarget = {}): void {
     sessionID: target.sessionID?.trim() || undefined,
     scheduleID: target.scheduleID?.trim() || undefined,
     createNew: Boolean(target.createNew),
+    initialPrompt: target.initialPrompt,
   });
   setScheduleModalOpen(true);
   void loadSchedules().catch(() => {});
@@ -90,6 +114,7 @@ export function openScheduleModal(target: ScheduleModalTarget = {}): void {
 
 export function closeScheduleModal(): void {
   setScheduleModalOpen(false);
+  if (scheduleModalTarget().initialPrompt !== undefined) setScheduleModalTarget({});
 }
 
 export async function loadSchedules(): Promise<ScheduleItem[]> {
@@ -132,7 +157,7 @@ export function handleScheduleUpdatedEvent(scheduleID?: string): void {
     refreshDebounceTimer = null;
     void loadSchedules().catch(() => {});
     const id = (scheduleID || "").trim();
-    if (id && scheduleModalOpen()) {
+    if (id && scheduleModalOpen() && schedulesList().some(item => item.id === id)) {
       void loadScheduleRuns(id).catch(() => {});
     }
   }, 150);
@@ -157,8 +182,15 @@ export function startSchedulesPolling(): () => void {
   };
 }
 
+// A poll or the initial modal load may have read an older snapshot. Reissue
+// only an outstanding read so its late response cannot undo the user's action.
+function supersedePendingList() {
+  if (schedulesLoading()) void loadSchedules().catch(() => {});
+}
+
 export async function createSchedule(payload: ScheduleUpsertPayload): Promise<ScheduleItem> {
   const created = await schedulesAPI.create(payload);
+  supersedePendingList();
   setSchedulesList((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
   return created;
 }
@@ -168,12 +200,15 @@ export async function updateSchedule(
   payload: SchedulePatchPayload
 ): Promise<ScheduleItem> {
   const updated = await schedulesAPI.update(id, payload);
+  supersedePendingList();
   setSchedulesList((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
   return updated;
 }
 
 export async function deleteSchedule(id: string): Promise<void> {
   await schedulesAPI.remove(id);
+  supersedePendingList();
+  delete runsSeqByID[id];
   setSchedulesList((prev) => prev.filter((item) => item.id !== id));
   setScheduleRunsByID((prev) => {
     if (!(id in prev)) return prev;
@@ -185,6 +220,7 @@ export async function deleteSchedule(id: string): Promise<void> {
 
 export async function runScheduleNow(id: string): Promise<ScheduleRunRecord> {
   const run = await schedulesAPI.runNow(id);
+  supersedePendingList();
   setSchedulesList((prev) =>
     prev.map((item) =>
       item.id === id ? { ...item, running: true, lastRunAt: run.startedAt } : item
@@ -204,6 +240,7 @@ export async function stopScheduleRun(id: string): Promise<void> {
 
 export async function acknowledgeScheduleAlert(id: string): Promise<ScheduleItem> {
   const updated = await schedulesAPI.acknowledge(id);
+  supersedePendingList();
   setSchedulesList((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
   return updated;
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/hoxiai/hoxi-agent/agent"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
@@ -112,6 +113,24 @@ func (h *gatewaySchedulerHost) IsSessionBusy(sessionID string) bool {
 	return h.g.runner.IsSessionBusy(strings.TrimSpace(sessionID))
 }
 
+// Explicit app targets are not best-effort derived sessions. Only a newly
+// provisioned session may be bound; existing sessions must match as-is.
+type ScheduledSessionExtension interface {
+	PrepareScheduledSession(appID, storeID, directory, sessionID string, fresh bool) error
+}
+
+func (h *gatewaySchedulerHost) checkScheduleTarget(appID, storeID, directory, sessionID string, fresh bool) error {
+	if appID == "" {
+		return errors.New("scheduled store requires an app")
+	}
+	for _, ext := range h.g.extensions {
+		if target, ok := ext.(ScheduledSessionExtension); ok {
+			return target.PrepareScheduledSession(appID, storeID, directory, sessionID, fresh)
+		}
+	}
+	return errors.New("scheduled app extension unavailable")
+}
+
 func (h *gatewaySchedulerHost) CreateSession(ctx context.Context, req scheduler.CreateSessionInput) (string, error) {
 	if h.g == nil || h.g.runner == nil {
 		return "", errors.New("runner is unavailable")
@@ -139,7 +158,13 @@ func (h *gatewaySchedulerHost) CreateSession(ctx context.Context, req scheduler.
 	if err != nil {
 		return "", err
 	}
-	h.g.notifyDerivedSessionCreated(req.SourceSessionID, info.ID, req.Directory)
+	if req.AppID == "" && req.StoreID == "" {
+		h.g.notifyDerivedSessionCreated(req.SourceSessionID, info.ID, req.Directory)
+	} else if err := h.checkScheduleTarget(req.AppID, req.StoreID, req.Directory, info.ID, true); err != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		return "", errors.Join(err, h.g.runner.DeleteConversation(cleanup, info.ID))
+	}
 	return info.ID, nil
 }
 
@@ -186,6 +211,15 @@ func firstNonEmptyGateway(vals ...string) string {
 func (h *gatewaySchedulerHost) RunTurn(ctx context.Context, sessionID string, req scheduler.RunTurnInput) (string, error) {
 	if h.g == nil || h.g.runner == nil {
 		return "", errors.New("runner is unavailable")
+	}
+	if req.AppID != "" || req.StoreID != "" {
+		exists, dir := h.SessionExists(sessionID)
+		if !exists || filepath.Clean(dir) != filepath.Clean(req.Directory) {
+			return "", errors.New("scheduled session workspace changed")
+		}
+		if err := h.checkScheduleTarget(req.AppID, req.StoreID, req.Directory, sessionID, false); err != nil {
+			return "", err
+		}
 	}
 	turn := runner.PromptRequest{
 		Text:    req.Prompt,

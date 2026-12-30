@@ -216,6 +216,8 @@ type PreviewResponse struct {
 type CreateSessionInput struct {
 	ScheduleID      string
 	SourceSessionID string
+	AppID           string
+	StoreID         string
 	Title           string
 	Directory       string
 	Runtime         string
@@ -229,6 +231,9 @@ type CreateSessionInput struct {
 // RunTurnInput is passed to Host.RunTurn for one scheduled conversation turn.
 type RunTurnInput struct {
 	ScheduleID     string
+	AppID          string
+	StoreID        string
+	Directory      string
 	Prompt         string
 	System         string
 	Mode           string

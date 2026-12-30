@@ -228,6 +228,8 @@ func (s *Service) executeAsync(ctx context.Context, cancel context.CancelFunc, s
 		createdID, err := s.host.CreateSession(ctx, CreateSessionInput{
 			ScheduleID:      sch.ID,
 			SourceSessionID: sch.SourceSessionID,
+			AppID:           sch.AppID,
+			StoreID:         sch.StoreID,
 			Title:           "[Schedule] " + sch.Name,
 			Directory:       sch.Directory,
 			Runtime:         sch.Execution.Runtime,
@@ -263,6 +265,9 @@ func (s *Service) executeAsync(ctx context.Context, cancel context.CancelFunc, s
 	systemPrompt := BuildTurnSystem(sch, run.Trigger, s.now())
 	reply, err := s.host.RunTurn(ctx, sessionID, RunTurnInput{
 		ScheduleID:     sch.ID,
+		AppID:          sch.AppID,
+		StoreID:        sch.StoreID,
+		Directory:      sch.Directory,
 		Prompt:         sch.Prompt,
 		System:         systemPrompt,
 		Mode:           sch.Execution.Mode,

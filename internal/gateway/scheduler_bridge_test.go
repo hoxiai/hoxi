@@ -15,6 +15,40 @@ import (
 	"github.com/hoxiai/hoxi/internal/scheduler"
 )
 
+type scheduledTargetStub struct {
+	stubDerivedExt
+	created string
+}
+
+func (s *scheduledTargetStub) PrepareScheduledSession(app, store, dir, id string, fresh bool) error {
+	if fresh {
+		s.created = id
+	}
+	return scheduler.ErrInvalidSchedule
+}
+
+func TestScheduleExplicitTargetFailsClosed(t *testing.T) {
+	t.Setenv("HOXI_HOME", t.TempDir())
+	dir := t.TempDir()
+	g := New(0, "test", dir, nil, nil)
+	defer g.CloseBrowser()
+	host := gatewaySchedulerHost{g: g}
+	if err := host.checkScheduleTarget("demo", "store", dir, "ses_missing", false); err == nil {
+		t.Fatal("missing extension accepted a scoped run")
+	}
+	ext := &scheduledTargetStub{}
+	g.AttachExtension(ext)
+	id, err := host.CreateSession(context.Background(), scheduler.CreateSessionInput{
+		AppID: "demo", StoreID: "store", Directory: dir, ProviderID: "provider", ModelID: "model",
+	})
+	if err == nil || id != "" || ext.created == "" || len(ext.calls) != 0 {
+		t.Fatalf("failed binding must not fall back to directory inheritance: id=%q err=%v ext=%+v", id, err, ext)
+	}
+	if exists, _ := host.SessionExists(ext.created); exists {
+		t.Fatal("failed binding left an unscoped conversation behind")
+	}
+}
+
 func TestInvokeNativeScheduleToolCreateBindAndRecursionBlock(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOXI_HOME", home)

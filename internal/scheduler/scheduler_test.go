@@ -175,6 +175,8 @@ func TestFreshSessionRunAndLastSummaryInjection(t *testing.T) {
 	created, err := svc.Create(UpsertInput{
 		Name:      "PR Patrol",
 		Directory: tmp,
+		AppID:     "demo",
+		StoreID:   "branch-a",
 		Trigger:   TriggerSpec{Kind: TriggerKindCron, Cron: "0 9 * * 1-5"},
 		Execution: ExecutionSpec{
 			Mode:        "plan",
@@ -202,7 +204,11 @@ func TestFreshSessionRunAndLastSummaryInjection(t *testing.T) {
 	}
 	host.mu.Lock()
 	notifCount := len(host.notifications)
+	child, turn := host.created[0], host.turns[0]
 	host.mu.Unlock()
+	if child.AppID != "demo" || child.StoreID != "branch-a" || turn.AppID != child.AppID || turn.StoreID != child.StoreID || turn.Directory != tmp {
+		t.Fatalf("explicit target not preserved: %+v %+v", child, turn)
+	}
 	if notifCount != 1 {
 		t.Fatalf("expected 1 desktop notification on alert, got %d", notifCount)
 	}

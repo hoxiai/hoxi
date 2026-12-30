@@ -11,6 +11,7 @@ import {
   loadSkillsCatalog,
   normalizeFolderPath,
   previewScheduleTrigger,
+  scheduleModelOptions,
   skillsStore,
   updateSchedule,
   workspace,
@@ -28,13 +29,6 @@ import {
   SCHEDULE_TEMPLATES,
   type ScheduleTemplate,
 } from "./schedule-helpers";
-
-interface ModelOption {
-  value: string;
-  providerID: string;
-  modelID: string;
-  label: string;
-}
 
 export default function ScheduleEditorForm(props: {
   schedule: ScheduleItem | null;
@@ -66,44 +60,7 @@ export default function ScheduleEditorForm(props: {
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
 
-  const modelOptions = createMemo<ModelOption[]>(() => {
-    const out: ModelOption[] = [];
-    const seen = new Set<string>();
-    const connectedSet = new Set<string>([
-      ...(workspace.connectedProviders || []),
-      ...Object.keys(workspace.hoxiProviders || {}),
-    ]);
-    const filterByConnected = connectedSet.size > 0;
-    const savedProviderID = props.schedule?.execution.providerID?.trim() || "";
-    const savedModelID = props.schedule?.execution.modelID?.trim() || "";
-    for (const prov of workspace.providers) {
-      if (!prov || prov.id === "hoxi-auto" || prov.id === "hoxi-orchestrator") continue;
-      if (filterByConnected && !connectedSet.has(prov.id) && prov.id !== savedProviderID) continue;
-      for (const [mid, info] of Object.entries(prov.models || {})) {
-        const val = `${prov.id}/${mid}`;
-        if (seen.has(val)) continue;
-        seen.add(val);
-        out.push({
-          value: val,
-          providerID: prov.id,
-          modelID: mid,
-          label: `${prov.name || prov.id} / ${info?.name || mid}`,
-        });
-      }
-    }
-    if (savedProviderID && savedModelID) {
-      const savedVal = `${savedProviderID}/${savedModelID}`;
-      if (!seen.has(savedVal)) {
-        out.unshift({
-          value: savedVal,
-          providerID: savedProviderID,
-          modelID: savedModelID,
-          label: `${savedProviderID} / ${savedModelID}`,
-        });
-      }
-    }
-    return out;
-  });
+  const modelOptions = createMemo(() => scheduleModelOptions(props.schedule));
 
   const workspaceDirOptions = createMemo(() => {
     const seen = new Set<string>();

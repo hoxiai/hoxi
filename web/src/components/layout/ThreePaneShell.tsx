@@ -587,7 +587,9 @@ export default function ThreePaneShell(props: ThreePaneShellProps = {}) {
           <ExternalHandoffModal />
         </Show>
         <Show when={scheduleModalEverOpened()}>
-          <ScheduleManagerModal />
+          <Show when={isWorkSurface() && surfaceExtension.renderScheduleManager} fallback={<ScheduleManagerModal />}>
+            <Show when={scheduleModalOpen()}>{surfaceExtension.renderScheduleManager?.()}</Show>
+          </Show>
         </Show>
         <Show when={delegationModalEverOpened()}>
           <DelegationModal />
