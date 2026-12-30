@@ -15,6 +15,7 @@ import { submitSessionPrompt } from "../store/session-goal";
 import { upsertTurnInfo, upsertTurnPart } from "../store/message-lookup";
 import { setWorkspace, workspace } from "../store/workspace-state";
 import { assertEqual, assertTrue } from "./test-harness";
+import { runBrowserTest as testSubagentTaskDetails } from "./subagent-task-details.browser";
 import "../styles.css";
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -781,5 +782,6 @@ export async function runBrowserTest(): Promise<string[]> {
     ["completed header shows rounded duration before step count while footer uses telemetry icon", testCompletedHeaderDurationFirstAndFooterTelemetryIcon],
     ["auto-collapse expands live steps without header duplication and collapses only after scrolling offscreen", testAutoCollapseOnlyAfterScrollingOffscreen],
   ] as const) { await run(); results.push(name); }
+  results.push(...await testSubagentTaskDetails());
   return results;
 }

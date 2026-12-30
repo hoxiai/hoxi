@@ -1,30 +1,67 @@
 // web/src/components/timeline/SubagentTaskDetails.tsx
-import { createMemo, createSignal, Show } from "solid-js";
+import { createMemo, Show } from "solid-js";
 import { t } from "../../i18n";
+import {
+  copyAttachmentTextValue, extractChildSubagentSessionId, isSubtaskRowExpanded,
+  sessionDockRequests, showAttachmentActionFeedback, toggleSubtaskRowExpanded,
+} from "../../store/workspace";
 import { Icon } from "../icons";
-import MarkdownView from "./MarkdownView";
+import MarkdownView, { stripInlineMarkdownFormatting } from "./MarkdownView";
 import type { ToolPart } from "./tool-card-helpers";
 import { resolveTaskModel } from "./tool-card-state";
 
-/** OpenCode wraps a task's result in `<task_result>`; runner subagents report plain text. */
-function extractTaskReport(part: ToolPart): string {
-  if (part.state.status !== "completed") return "";
-  const raw = part.state.output || "";
-  const match = raw.match(/<task_result>([\s\S]*?)<\/task_result>/);
-  return (match ? match[1] : raw).trim();
+// Keep protocol metadata out of the rendered Markdown and the copied report.
+// Only peel off standalone trailers, not examples in the body of the report.
+function extractTaskReport(part: ToolPart) {
+  const state = part.state;
+  const raw = state.status === "completed" ? state.output : state.status === "error" ? state.error : "";
+  const wrapped = raw?.match(/<task_result>([\s\S]*?)<\/task_result>/);
+  let text = (wrapped?.[1] ?? raw ?? "").trim();
+  const footer = text.match(/(?:^|\n)\[subagent_id:\s*(sub_[\w-]+)\]$/);
+  if (footer) text = text.slice(0, footer.index).trimEnd();
+  const trailer = text.match(/(?:^|\n)<(subtask_receipt|executor_receipt)>\r?\n([\s\S]*?)\r?\n<\/\1>$/);
+  if (trailer) text = text.slice(0, trailer.index).trimEnd();
+  return { text, receipt: trailer?.[2].trim() ?? "", id: footer?.[1] };
 }
 
-/**
- * Prompt (collapsed) and final report of one subagent, shown under its
- * inline step list so the hand-off and the result sit with the subagent.
- */
+function reportPreview(text: string) {
+  const head = text.slice(0, 512)
+    .replace(/^[ \t]*(?:```[^\n]*|~~~[^\n]*|#{1,6}\s+|[-*+>]\s+|\d+[.)]\s+)/gm, "")
+    .replace(/\s+/g, " ");
+  return stripInlineMarkdownFormatting(head) + (text.length > 512 ? "…" : "");
+}
+
+async function copyText(value: string) {
+  const ok = await copyAttachmentTextValue(value);
+  showAttachmentActionFeedback(ok ? t("common.copied") : t("timeline.copyTextFailed"), ok ? "ok" : "error");
+}
+
+const toggleClass = "flex min-w-0 items-center gap-1 py-0.5 text-left font-medium hover:text-[var(--text-primary)] cursor-pointer";
+const actionClass = "inline-flex shrink-0 items-center gap-1 py-0.5 text-[11px] hover:text-[var(--text-primary)] cursor-pointer";
+const railClass = "ml-1.5 mt-1 min-w-0 border-l-2 pl-3 [overflow-wrap:anywhere] selectable-text";
+
 export default function SubagentTaskDetails(props: { part: ToolPart; running: boolean }) {
-  const [showPrompt, setShowPrompt] = createSignal(false);
+  const key = (section: string) => `subagent:${props.part.sessionID}:${props.part.id}:${section}`;
+  const promptOpen = () => isSubtaskRowExpanded(key("prompt"));
+  const failed = () => props.part.state.status === "error";
+  const receiptOpen = () => isSubtaskRowExpanded(key("receipt"));
   const prompt = createMemo(() => {
     const value = props.part.state.input?.prompt;
     return typeof value === "string" ? value.trim() : "";
   });
   const report = createMemo(() => extractTaskReport(props.part));
+  const longReport = createMemo(() => report().text.length > 1000 || report().text.split("\n", 16).length >= 16);
+  // Short errors start open; a long log should not push the conversation off screen.
+  const openByDefault = () => failed() && !longReport();
+  const reportKey = () => key(openByDefault() ? "error-dismissed" : failed() ? "error" : "report");
+  const reportOpen = () => openByDefault() !== isSubtaskRowExpanded(reportKey());
+  const notice = createMemo(() => {
+    if (props.running) return sessionDockRequests(extractChildSubagentSessionId(props.part)).waiting;
+    const status = report().receipt.match(/^status: (\w+)\r?$/m)?.[1];
+    if (status === "step_limit_reached") return t("toolCard.subagentStepLimit");
+    if (status === "yielded_for_user_steer") return t("toolCard.subagentYielded");
+    return "";
+  });
   const routingLabel = () => {
     switch (props.part.state.metadata?.routing) {
       case "agent_config": return t("models.subagentsModelLabel");
@@ -33,48 +70,80 @@ export default function SubagentTaskDetails(props: { part: ToolPart; running: bo
       default: return t("models.subagentsExecutionModel");
     }
   };
+  let reportToggle: HTMLButtonElement | undefined;
 
   return (
-    <div class="mt-1 ml-3 pl-3 space-y-1.5 text-[12px]">
+    <div class="mt-1 ml-3 min-w-0 space-y-1 pl-3 text-[12px] text-[var(--text-muted)]">
       <Show when={resolveTaskModel(props.part)}>
-        {(model) => <div class="text-[var(--text-muted)] break-all">{routingLabel()} · <code>{model()}</code></div>}
+        {(model) => <div class="break-all">{routingLabel()} · <code>{model()}</code></div>}
       </Show>
       <Show when={prompt()}>
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            setShowPrompt(!showPrompt());
-          }}
-          class="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-        >
-          <Icon name={showPrompt() ? "chevron-down" : "chevron-right"} size="small" />
-          <span>{t("toolCard.subagentPrompt")}</span>
-        </button>
-        <Show when={showPrompt()}>
-          <pre class="text-[12px] font-mono bg-[var(--bg-code)] border border-[var(--border-subtle)] p-2.5 rounded-lg max-h-48 overflow-auto text-[var(--text-secondary)] whitespace-pre-wrap selectable-text">
-            {prompt()}
-          </pre>
-        </Show>
+        <div>
+          <button type="button" class={toggleClass} aria-expanded={promptOpen()}
+            onClick={() => toggleSubtaskRowExpanded(key("prompt"))}>
+            <Icon name={promptOpen() ? "chevron-down" : "chevron-right"} size="small" />
+            {t("toolCard.subagentPrompt")}
+          </button>
+          <Show when={promptOpen()}>
+            <pre class={`${railClass} whitespace-pre-wrap border-[var(--border-subtle)] text-[var(--text-secondary)]`}>{prompt()}</pre>
+          </Show>
+        </div>
       </Show>
-
-      <Show
-        when={report()}
-        fallback={
-          <Show when={props.running}>
-            <div class="text-[12px] text-[var(--text-faint)] italic">
-              {t("toolCard.subagentAwaitingReport")}
+      <Show when={notice()} fallback={props.running && <div class="italic text-[var(--text-faint)]">{t("toolCard.subagentAwaitingReport")}</div>}>
+        <div class="font-medium text-[var(--warn-text)]">{notice()}</div>
+      </Show>
+      <Show when={report().text || report().receipt}>
+        <div>
+          <div class="@container flex min-w-0 flex-wrap items-center gap-x-2">
+            <button ref={reportToggle} type="button" aria-expanded={reportOpen()}
+              class={`${toggleClass} ${reportOpen() ? "flex-auto" : "flex-1"} ${failed() ? "text-[var(--danger-text)]" : ""}`}
+              onClick={() => toggleSubtaskRowExpanded(reportKey())}>
+              <Icon name={reportOpen() ? "chevron-down" : "chevron-right"} size="small" />
+              <span class="shrink-0">{failed() ? t("toolCard.error") : t("toolCard.subagentReport")}</span>
+              <Show when={!reportOpen()}>
+                <span class="ml-1 truncate font-normal">{report().text ? reportPreview(report().text) : t("toolCard.subagentReceipt")}</span>
+                <Show when={longReport()}>
+                  <span class="ml-auto hidden shrink-0 text-[11px] @sm:inline">{t("toolCard.subagentFullReport")}</span>
+                </Show>
+              </Show>
+            </button>
+            <Show when={reportOpen()}>
+              <Show when={report().id}>
+                {(id) => <button type="button" class={actionClass} onClick={() => void copyText(id())}>{t("toolCard.subagentCopyID")}</button>}
+              </Show>
+              <button type="button" class={actionClass} onClick={() => void copyText(report().text || report().receipt)}>
+                <Icon name="copy" size="small" />{t("common.copy")}
+              </button>
+            </Show>
+          </div>
+          <Show when={reportOpen()}>
+            <div class={`${railClass} ${failed() ? "border-[var(--danger-border)]" : "border-[var(--border-subtle)]"}`}>
+              <Show when={report().text}>
+                <Show when={!failed()} fallback={<div class="whitespace-pre-wrap text-[var(--danger-text)]">{report().text}</div>}>
+                  <MarkdownView content={report().text} density="compact" readOnly />
+                </Show>
+              </Show>
+              <Show when={report().receipt}>
+                <Show when={report().text}>
+                  <button type="button" class={`${toggleClass} mt-1`} aria-expanded={receiptOpen()}
+                    onClick={() => toggleSubtaskRowExpanded(key("receipt"))}>
+                    <Icon name={receiptOpen() ? "chevron-down" : "chevron-right"} size="small" />
+                    {t("toolCard.subagentReceipt")}
+                  </button>
+                </Show>
+                <Show when={!report().text || receiptOpen()}>
+                  <pre class="whitespace-pre-wrap">{report().receipt}</pre>
+                </Show>
+              </Show>
+              <Show when={longReport()}>
+                <button type="button" class={`${actionClass} mt-1`} onClick={() => {
+                  toggleSubtaskRowExpanded(reportKey());
+                  reportToggle?.focus({ preventScroll: true });
+                  reportToggle?.scrollIntoView({ block: "nearest" });
+                }}>{t("toolCard.subagentCollapseReport")}</button>
+              </Show>
             </div>
           </Show>
-        }
-      >
-        <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-2">
-          <div class="text-[11px] font-medium text-[var(--text-muted)] mb-1">
-            {t("toolCard.subagentReport")}
-          </div>
-          <div class="max-h-80 overflow-auto selectable-text">
-            <MarkdownView content={report()} readOnly />
-          </div>
         </div>
       </Show>
     </div>
