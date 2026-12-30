@@ -35,11 +35,60 @@ export async function runBrowserTest(): Promise<string[]> {
     const panel = canvas?.parentElement;
     const backdrop = panel?.parentElement;
     if (!image || !canvas || !panel || !backdrop) throw new Error("Image preview did not open");
-    const controls = [...panel.querySelectorAll("button")];
-    const zoomIn = controls.find((button) => button.getAttribute("aria-label") === t("timeline.zoomIn"));
-    const close = controls.find((button) => button.getAttribute("aria-label") === t("common.close"));
-    if (!zoomIn || !close) throw new Error("Image preview toolbar did not open");
-    return { image, canvas, panel, backdrop, zoomIn, close };
+    const control = (label: string) => {
+      const button = panel.querySelector<HTMLButtonElement>(`button[aria-label="${CSS.escape(label)}"]`);
+      if (!button) throw new Error(`Missing image preview control: ${label}`);
+      return button;
+    };
+    const zoomIn = control(t("timeline.zoomIn"));
+    const close = control(t("common.close"));
+    return { image, canvas, panel, backdrop, zoomIn, close, control };
+  };
+
+  const checkFullscreen = async () => {
+    openImagePreview({
+      src: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2400' height='1600'/%3E",
+      alt: "Large image",
+    });
+    const { panel, canvas, image, zoomIn, backdrop, control } = readPreview("Large image");
+    await image.decode();
+    const enter = () => control(t("timeline.enterFullscreen")).click();
+    const press = (key: string) => window.dispatchEvent(new KeyboardEvent("keydown", { key, cancelable: true }));
+    const normalHeight = panel.offsetHeight;
+    assertTrue(normalHeight < window.innerHeight, "preview starts windowed");
+
+    enter();
+    assertEqual(panel.offsetWidth, window.innerWidth, "fullscreen must use the full window width at 100% zoom");
+    assertEqual(panel.offsetHeight, window.innerHeight, "fullscreen must use the full window height");
+    assertEqual(image.offsetHeight, canvas.clientHeight, "the image must not retain the dialog height limit");
+    assertEqual(image.offsetWidth, canvas.clientWidth, "the image should use all available width");
+    assertEqual(getComputedStyle(image).objectFit, "contain", "fullscreen must show the entire image");
+    zoomIn.click();
+    assertTrue(image.style.transform.includes("scale(1.25)"), "zoom should work in fullscreen");
+    control(t("timeline.resetZoom")).click();
+    assertTrue(image.style.transform.includes("scale(1)"), "clicking the percentage should reset zoom");
+    zoomIn.click();
+    press("0");
+    assertTrue(image.style.transform.includes("scale(1)"), "0 should still reset zoom");
+    assertEqual(panel.offsetHeight, window.innerHeight, "reset zoom should keep fullscreen");
+    control(t("timeline.exitFullscreen")).click();
+    assertEqual(panel.offsetHeight, normalHeight, "the restore button should return to the dialog");
+
+    zoomIn.click();
+    enter();
+    assertTrue(image.style.transform.includes("scale(1)"), "entering fullscreen should fit a zoomed image");
+    image.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    press("Escape");
+    assertEqual(panel.offsetHeight, window.innerHeight, "dismissing the context menu must keep fullscreen");
+    press("Escape");
+    assertEqual(panel.offsetHeight, normalHeight, "Escape in fullscreen should restore the dialog");
+    press("Escape");
+    assertTrue(!backdrop.isConnected, "Escape in the dialog should close the preview");
+
+    openFixture();
+    readPreview().control(t("timeline.enterFullscreen")).click();
+    openFixture();
+    assertTrue(readPreview().panel.offsetHeight < window.innerHeight, "a new preview should not inherit fullscreen");
   };
 
   const checkCopyFeedback = async () => {
@@ -136,11 +185,13 @@ export async function runBrowserTest(): Promise<string[]> {
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
     assertTrue(!keyboardPreview.backdrop.isConnected, "Escape should remove the whole preview immediately");
 
+    await checkFullscreen();
     await checkCopyFeedback();
 
     return [
       "open image preview follows light, dark, and custom palettes without resetting zoom",
       "close button, backdrop and Escape remove the entire image preview without leaving an empty panel",
+      "fullscreen fits the image, keeps zoom separate and restores via toolbar or Escape",
       "clipboard feedback belongs only to the preview that started the copy",
     ];
   } finally {

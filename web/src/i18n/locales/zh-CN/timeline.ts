@@ -181,6 +181,8 @@ export const timeline: TimelineI18n = {
   zoomIn: "放大",
   zoomOut: "缩小",
   resetZoom: "重置缩放",
+  enterFullscreen: "全屏预览",
+  exitFullscreen: "退出全屏",
   removeCommentTooltip: "删除批注",
   forkTooltip: "从此处新建分支对话",
   forkBtn: "分支",

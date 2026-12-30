@@ -184,6 +184,8 @@ export const timeline = {
   zoomIn: "Zoom in",
   zoomOut: "Zoom out",
   resetZoom: "Reset zoom",
+  enterFullscreen: "Enter fullscreen",
+  exitFullscreen: "Exit fullscreen",
   removeCommentTooltip: "Remove comment",
   forkTooltip: "Fork session from here",
   forkBtn: "Fork",

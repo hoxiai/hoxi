@@ -8,6 +8,7 @@ import {
   Download,
   ExternalLink,
   Maximize2,
+  Minimize2,
   X,
   ZoomIn,
   ZoomOut,
@@ -20,6 +21,7 @@ import {
   downloadAttachmentTarget,
   imageViewer,
   isLoopbackMediaURL,
+  isMacDesktopPlatform,
   openAttachmentContextMenu,
   openAttachmentTargetExternally,
   resolveAttachmentMenuActions,
@@ -192,6 +194,7 @@ function VideoPreviewStage(props: {
 }
 
 export default function ImagePreviewOverlay() {
+  const [fullscreen, setFullscreen] = createSignal(false);
   const [scale, setScale] = createSignal(1);
   const [offset, setOffset] = createSignal({ x: 0, y: 0 });
   const [dragging, setDragging] = createSignal(false);
@@ -206,17 +209,23 @@ export default function ImagePreviewOverlay() {
     copyTimer = undefined;
   };
 
-  const reset = () => {
+  const resetZoom = () => {
     setScale(1);
     setOffset({ x: 0, y: 0 });
     setDragging(false);
-    setCopied(false);
+  };
+
+  const toggleFullscreen = () => {
+    setFullscreen((prev) => !prev);
+    resetZoom();
   };
 
   createEffect(() => {
+    const payload = imageViewer();
     clearCopyTimer();
-    if (imageViewer()) reset();
-    else setCopied(false);
+    setCopied(false);
+    setFullscreen(false);
+    if (payload) resetZoom();
   });
 
   onCleanup(() => {
@@ -324,6 +333,8 @@ export default function ImagePreviewOverlay() {
       ev.stopImmediatePropagation();
       if (attachmentContextMenu()) {
         closeAttachmentContextMenu();
+      } else if (fullscreen()) {
+        toggleFullscreen();
       } else {
         closeImagePreview();
       }
@@ -346,7 +357,7 @@ export default function ImagePreviewOverlay() {
       zoomBy(1 / 1.25);
     } else if (ev.key === "0") {
       ev.preventDefault();
-      reset();
+      resetZoom();
     }
   };
 
@@ -362,23 +373,33 @@ export default function ImagePreviewOverlay() {
         const isVideo = () => payload().kind === "video";
         const downloadLabel = () =>
           isVideo() ? t("timeline.downloadVideo") : t("timeline.downloadImage");
+        const fullscreenLabel = () =>
+          fullscreen() ? t("timeline.exitFullscreen") : t("timeline.enterFullscreen");
+        const dialogSize = () => isVideo()
+          ? "max-h-[90vh] w-[min(90vw,1120px)] max-w-[94vw] min-w-[300px]"
+          : "max-h-[86vh] max-w-[92vw] min-w-[260px]";
         return (
           <Portal>
             <div
-              class="fixed inset-0 z-[120] flex items-center justify-center bg-[var(--overlay-backdrop)] p-4 sm:p-6 backdrop-blur-[2px] select-none"
+              class={`fixed inset-0 z-[120] flex items-center justify-center bg-[var(--overlay-backdrop)] select-none ${
+                fullscreen() ? "" : "p-4 sm:p-6 backdrop-blur-[2px]"
+              }`}
               onClick={(ev) => {
                 if (ev.target === ev.currentTarget) closeImagePreview();
               }}
             >
               <div
-                class={
-                  isVideo()
-                    ? "hoxi-elevation-4 flex max-h-[90vh] w-[min(90vw,1120px)] max-w-[94vw] min-w-[300px] flex-col overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)]"
-                    : "hoxi-elevation-4 flex max-h-[86vh] max-w-[92vw] min-w-[260px] flex-col overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)]"
-                }
+                class={`flex flex-col overflow-hidden bg-[var(--bg-panel)] ${
+                  fullscreen()
+                    ? "h-full w-full"
+                    : `hoxi-elevation-4 rounded-xl border border-[var(--border-subtle)] ${dialogSize()}`
+                }`}
                 onWheel={handleWheel}
               >
-                <div class="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-3.5 py-2 text-[var(--text-secondary)]">
+                <div
+                  class="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-3.5 py-2 text-[var(--text-secondary)]"
+                  classList={{ "sm:pl-[96px]": fullscreen() && isMacDesktopPlatform() }}
+                >
                   <div
                     class="min-w-0 truncate text-[12px] font-medium"
                     title={payload().filename || payload().alt}
@@ -445,12 +466,14 @@ export default function ImagePreviewOverlay() {
                       </button>
                       <button
                         type="button"
-                        onClick={reset}
-                        aria-label={t("timeline.resetZoom")}
-                        title={t("timeline.resetZoom")}
+                        onClick={toggleFullscreen}
+                        aria-label={fullscreenLabel()}
+                        title={fullscreenLabel()}
                         class="rounded-lg p-2 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                       >
-                        <Maximize2 size={15} />
+                        <Show when={fullscreen()} fallback={<Maximize2 size={15} />}>
+                          <Minimize2 size={15} />
+                        </Show>
                       </button>
                     </Show>
                     <button
@@ -470,7 +493,9 @@ export default function ImagePreviewOverlay() {
                   fallback={
                     <>
                       <div
-                        class="flex min-h-[120px] flex-1 items-center justify-center overflow-hidden bg-[var(--bg-canvas)] p-3"
+                        class={`flex flex-1 items-center justify-center overflow-hidden bg-[var(--bg-canvas)] ${
+                          fullscreen() ? "min-h-0" : "min-h-[120px] p-3"
+                        }`}
                         onPointerDown={handlePointerDown}
                         onPointerMove={handlePointerMove}
                         onPointerUp={handlePointerUp}
@@ -485,7 +510,7 @@ export default function ImagePreviewOverlay() {
                           src={payload().src}
                           alt={payload().alt}
                           draggable={false}
-                          class="max-h-[70vh] max-w-full object-contain"
+                          class={`object-contain ${fullscreen() ? "h-full w-full" : "max-h-[70vh] max-w-full"}`}
                           style={{
                             transform: `translate3d(${offset().x}px, ${offset().y}px, 0) scale(${scale()})`,
                             transition: dragging()
@@ -495,9 +520,15 @@ export default function ImagePreviewOverlay() {
                           }}
                         />
                       </div>
-                      <div class="shrink-0 pb-2 pt-1 text-center font-mono text-[11px] text-[var(--text-muted)]">
+                      <button
+                        type="button"
+                        onClick={resetZoom}
+                        aria-label={t("timeline.resetZoom")}
+                        title={t("timeline.resetZoom")}
+                        class="shrink-0 self-center cursor-pointer rounded-lg px-3 py-1.5 font-mono text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      >
                         {Math.round(scale() * 100)}%
-                      </div>
+                      </button>
                     </>
                   }
                 >
