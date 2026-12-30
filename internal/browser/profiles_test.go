@@ -315,3 +315,64 @@ func TestForgetSessionCleansSharedWindowCallerBindings(t *testing.T) {
 		t.Fatal("expected tab_1 ownership released after ses_deleted was forgotten")
 	}
 }
+
+func TestPruneStaleBackgroundProfilesReclaimsOrphansAndOldIdleWhilePreservingActiveAndShared(t *testing.T) {
+	now := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	root := filepath.Join(t.TempDir(), "browser-profile")
+	s := newService(func() time.Time { return now }, time.Hour)
+	t.Cleanup(s.Close)
+	s.SetProfileRoot(root)
+
+	mkBgProfile := func(sessionID string, payloadBytes int, age time.Duration) string {
+		sessDir := backgroundSessionDir(root, sessionID)
+		profDir := filepath.Join(sessDir, profileHash("dir-"+sessionID))
+		dataFile := filepath.Join(profDir, "Default", "History")
+		writeProfileFile(t, dataFile, payloadBytes)
+		ts := now.Add(-age)
+		for _, p := range []string{dataFile, filepath.Dir(dataFile), profDir, sessDir} {
+			_ = os.Chtimes(p, ts, ts)
+		}
+		return sessDir
+	}
+
+	// Shared project profile & desktop/store profiles must never be touched.
+	projDir := filepath.Join(root+"-background", "projects", profileHash("proj-a"))
+	writeProfileFile(t, filepath.Join(projDir, "Default", "Cookies"), 2048)
+	writeProfileFile(t, filepath.Join(root, "Default", "Cookies"), 2048)
+	writeProfileFile(t, filepath.Join(root+"-stores", "store-1", "Default", "Cookies"), 2048)
+
+	orphanDir := mkBgProfile("ses_deleted_orphan", 4096, 2*time.Hour)
+	oldIdleDir := mkBgProfile("ses_old_idle", 4096, 10*24*time.Hour)
+	lruVictimDir := mkBgProfile("ses_lru_victim", 8192, 48*time.Hour)
+	recentDir := mkBgProfile("ses_recent_today", 8192, 2*time.Hour)
+	liveDir := mkBgProfile("ses_live_scope", 8192, 12*24*time.Hour)
+
+	// Register ses_live_scope as an active live scope so even an old mtime is protected.
+	liveScopeObj, err := s.acquire(context.Background(), scopeKey{directory: t.TempDir(), session: "ses_live_scope"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-liveScopeObj.gate
+
+	known := map[string]bool{
+		"ses_old_idle":     true,
+		"ses_lru_victim":   true,
+		"ses_recent_today": true,
+		"ses_live_scope":   true,
+	}
+	// Cap kept bytes at 10 KiB so lruVictim (48h old, 8 KiB) + recent (2h old, 8 KiB) = 16 KiB > 10 KiB -> evicts lruVictim only.
+	pruned, freed := s.PruneStaleBackgroundProfiles(known, 7*24*time.Hour, 10*1024)
+	if pruned != 3 || freed < 4096+4096+8192 {
+		t.Fatalf("PruneStaleBackgroundProfiles = (pruned=%d, freed=%d), want pruned=3 freed>=16384", pruned, freed)
+	}
+	for _, gone := range []string{orphanDir, oldIdleDir, lruVictimDir} {
+		if exists(gone) {
+			t.Fatalf("expected stale background dir %s to be pruned", gone)
+		}
+	}
+	for _, kept := range []string{recentDir, liveDir, projDir, root, filepath.Join(root+"-stores", "store-1")} {
+		if !exists(kept) {
+			t.Fatalf("expected protected/shared dir %s to remain intact", kept)
+		}
+	}
+}

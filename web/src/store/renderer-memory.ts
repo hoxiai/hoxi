@@ -20,7 +20,7 @@ export function watchRendererMemory(
     if (page?.hidden) setBackgroundRenderingSuspended(true);
     releaseMarkdownImageCache();
     releaseToolMemoryCaches(aggressive);
-    releaseIdleSessionMemory();
+    releaseIdleSessionMemory(aggressive);
   };
   const visibilityChanged = () => {
     if (!page?.hidden) setBackgroundRenderingSuspended(false);

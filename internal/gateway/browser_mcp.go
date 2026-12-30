@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net"
@@ -484,6 +485,11 @@ func (g *Gateway) callBrowserMCPTool(
 	if len(bytes.TrimSpace(rawArgs)) == 0 {
 		rawArgs = json.RawMessage(`{}`)
 	}
+	normalizedArgs, normErr := normalizeBrowserMCPActionArgs(rawArgs)
+	if normErr != nil {
+		return browserMCPToolResult(normErr.Error(), nil, true), nil
+	}
+	rawArgs = normalizedArgs
 	if g.runner == nil {
 		return browserMCPToolResult("Hoxi runner service is unavailable", nil, true), nil
 	}
@@ -519,6 +525,68 @@ func (g *Gateway) callBrowserMCPTool(
 	}
 	g.maybeTriggerStandaloneBrowserHandoff(grant.sessionID, grant.directory, res.Metadata)
 	return browserMCPToolResult(res.Output, res.Media, false), nil
+}
+
+// normalizeBrowserMCPActionArgs maps common LLM tab-identifier aliases
+// (targetId / tabId) to canonical tabID before gating and strict JSON decoding,
+// while failing closed on conflicting alias values and leaving unknown keys untouched.
+func normalizeBrowserMCPActionArgs(rawArgs json.RawMessage) (json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(rawArgs)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return rawArgs, nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil || obj == nil {
+		return rawArgs, nil
+	}
+	var aliasKeys []string
+	for _, k := range []string{"targetId", "tabId"} {
+		if _, ok := obj[k]; ok {
+			aliasKeys = append(aliasKeys, k)
+		}
+	}
+	if len(aliasKeys) == 0 {
+		return rawArgs, nil
+	}
+	var canonical string
+	hasCanonical := false
+	if rawTabID, ok := obj["tabID"]; ok {
+		var s string
+		if err := json.Unmarshal(rawTabID, &s); err != nil {
+			return rawArgs, nil
+		}
+		canonical = strings.TrimSpace(s)
+		hasCanonical = canonical != ""
+	}
+	for _, k := range aliasKeys {
+		var s string
+		if err := json.Unmarshal(obj[k], &s); err != nil {
+			return nil, errors.New(k + " must be a string tab identifier (use tabID)")
+		}
+		val := strings.TrimSpace(s)
+		if val == "" {
+			delete(obj, k)
+			continue
+		}
+		if hasCanonical && val != canonical {
+			return nil, errors.New("conflicting tab identifier fields: pass tabID only")
+		}
+		canonical = val
+		hasCanonical = true
+		delete(obj, k)
+	}
+	if hasCanonical {
+		encoded, err := json.Marshal(canonical)
+		if err != nil {
+			return rawArgs, nil
+		}
+		obj["tabID"] = encoded
+	}
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return rawArgs, nil
+	}
+	return out, nil
 }
 
 func browserMCPToolDefinition() map[string]any {

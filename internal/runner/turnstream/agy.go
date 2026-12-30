@@ -483,15 +483,25 @@ func (t *TurnTranslator) handleAgyToolStep(su *agyStepUpdate, now int64) []SSEEv
 		}
 	}
 	normTool, title, cleanInput := normalizeRunnerTool(rawName, rawParams)
+	part, exists := t.partsByID[partID]
+	var prevState *ToolState
+	if exists && part != nil {
+		prevState = part.State
+	}
 	endMs := now
 	if su.DurationSeconds > 0 {
 		endMs = startMs + int64(su.DurationSeconds*1000)
 		if endMs <= startMs {
 			endMs = startMs + 1
 		}
+	} else if prevState != nil && (prevState.Status == "completed" || prevState.Status == "error") &&
+		prevState.Time != nil && prevState.Time.End > 0 {
+		// Late duplicate DONE/ERROR step_update replays from agy often omit
+		// duration_seconds; keep the original completion timestamp so ToolCard
+		// elapsed time does not jump to the end of the entire turn.
+		endMs = prevState.Time.End
 	}
 
-	part, exists := t.partsByID[partID]
 	if !exists {
 		pendingPart := MessagePart{
 			ID:        partID,
@@ -531,6 +541,9 @@ func (t *TurnTranslator) handleAgyToolStep(su *agyStepUpdate, now int64) []SSEEv
 		if errMsg == "" {
 			errMsg = "tool execution failed"
 		}
+	}
+	if prevState != nil && prevState.Status == status && strings.TrimSpace(output) == "" && strings.TrimSpace(prevState.Output) != "" {
+		output = prevState.Output
 	}
 	normalizeQuestionToolResult(normTool, &status, &output, &errMsg)
 

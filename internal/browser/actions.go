@@ -350,6 +350,29 @@ func (sc *scope) resolveCallerAction(ctx context.Context, callerSession string, 
 		(!sc.agentTabAllowed(a.TabID, callerSession) || sc.tabOwnedByOtherSession(a.TabID, callerSession)) {
 		return a, false
 	}
+	// Honor an explicit tabID (e.g. from navigate/snapshot/evaluate) when the
+	// tab exists and belongs to or is allowed for this caller, while refusing
+	// cross-session tab hijacking.
+	if a.TabID != "" && a.Action != "tab_select" && a.Action != "tab_close" {
+		if agent && (!sc.agentTabAllowed(a.TabID, callerSession) || sc.tabOwnedByOtherSession(a.TabID, callerSession)) {
+			return a, false
+		}
+		for _, tab := range state.Tabs {
+			if tab.ID == a.TabID {
+				if sc.tabID != a.TabID {
+					sc.stopStream()
+					sc.setTabID(a.TabID)
+					_ = sc.withTab(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
+						return target.ActivateTarget(target.ID(a.TabID)).Do(ctx)
+					}))
+				}
+				if a.Action != "snapshot" && a.Action != "screenshot" && a.Action != "diagnostics" {
+					sc.bindCallerTab(callerSession, a.TabID)
+				}
+				return a, true
+			}
+		}
+	}
 	sc.tabMu.Lock()
 	if sc.sessionTabs == nil {
 		sc.sessionTabs = make(map[string]string)

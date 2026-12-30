@@ -257,7 +257,7 @@ func (s *Service) EvaluateHostScriptFiltered(
 		return nil, emptyState(), errBindingChanged
 	}
 	if sc.background && sc.manual {
-		return nil, emptyState(), errors.New("manual control is active")
+		return nil, emptyState(), errors.New("manual control is active; stop browser actions and ask the user to hand control back before retrying")
 	}
 
 	if sc.extension != nil {

@@ -213,15 +213,19 @@ func TestSlogStaticEventsAndExitCode(t *testing.T) {
 	t.Cleanup(func() { global.Lock(); global.s = previous; global.Unlock() })
 	logger := slog.New(NewHandler(nil)).With("exitCode", 17)
 	logger.Error("failed to start opencode daemon", "error", errors.New("private prompt echoed"), "output", "private output")
+	logger.Warn("retrying antigravity turn after empty final reply", "sessionID", "ses_1", "error", errors.New("private detail"))
 	logger.Error("failed to start opencode daemon: private prompt")
 	entries, err := s.entries(filter{limit: 10})
-	if err != nil || len(entries) != 2 {
+	if err != nil || len(entries) != 3 {
 		t.Fatalf("%v %v", entries, err)
 	}
-	if entries[0].Message != "system log event" || entries[1].Message != "failed to start opencode daemon" {
+	if entries[0].Message != "system log event" || entries[1].Message != "retrying antigravity turn after empty final reply" || entries[2].Message != "failed to start opencode daemon" {
 		t.Fatalf("%v", entries)
 	}
-	if entries[1].ExitCode == nil || *entries[1].ExitCode != 17 {
+	if entries[1].SessionID != "ses_1" {
+		t.Fatalf("expected sessionID preserved on static slog event, got %+v", entries[1])
+	}
+	if entries[2].ExitCode == nil || *entries[2].ExitCode != 17 {
 		t.Fatal("exit code missing")
 	}
 	b, _ := json.Marshal(entries)

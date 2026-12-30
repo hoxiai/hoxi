@@ -4,7 +4,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"time"
 )
 
 // Disk management for the persistent Chrome profiles under the profile root:
@@ -322,4 +324,120 @@ func clearProfileCaches(profile string) (freed int64) {
 		}
 	}
 	return freed
+}
+
+const minBackgroundLRUEvictAge = 24 * time.Hour
+
+func newestDirModTime(root string) time.Time {
+	var newest time.Time
+	if info, err := os.Lstat(root); err == nil {
+		newest = info.ModTime()
+	}
+	_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if info, iErr := d.Info(); iErr == nil && info.ModTime().After(newest) {
+			newest = info.ModTime()
+		}
+		return nil
+	})
+	return newest
+}
+
+// PruneStaleBackgroundProfiles reclaims orphaned, tombstoned, or long-idle
+// per-session directories under <root>-background/<sessionHash>. It never
+// touches shared Desktop Window (<root>), Work store (<root>-stores),
+// project-scoped (<root>-background/projects), or currently locked profiles.
+func (s *Service) PruneStaleBackgroundProfiles(
+	knownSessionIDs map[string]bool,
+	maxIdleAge time.Duration,
+	maxTotalBytes int64,
+) (prunedDirs int, freedBytes int64) {
+	root := s.currentProfileRoot()
+	if root == "" {
+		return 0, 0
+	}
+	bgRoot := root + "-background"
+	if !isRealDir(bgRoot) {
+		return 0, 0
+	}
+	now := s.now()
+	liveHashes := make(map[string]bool)
+	s.mu.Lock()
+	for key := range s.scopes {
+		if key.session != "" {
+			liveHashes[profileHash(key.session)] = true
+		}
+	}
+	s.mu.Unlock()
+
+	var knownHashes map[string]bool
+	if knownSessionIDs != nil {
+		knownHashes = make(map[string]bool, len(knownSessionIDs))
+		for sid := range knownSessionIDs {
+			if trimmed := strings.TrimSpace(sid); trimmed != "" {
+				knownHashes[profileHash(trimmed)] = true
+			}
+		}
+	}
+
+	type keptDir struct {
+		path   string
+		newest time.Time
+		bytes  int64
+	}
+	var kept []keptDir
+	var keptTotal int64
+
+	for _, sessionDir := range hashedDirectories(bgRoot) {
+		hash := filepath.Base(sessionDir)
+		if liveHashes[hash] {
+			continue
+		}
+		if pendingBackgroundDeletion(sessionDir) || (knownHashes != nil && !knownHashes[hash]) {
+			freed := removeBackgroundData(sessionDir)
+			freedBytes += freed
+			if !isRealDir(sessionDir) {
+				prunedDirs++
+			}
+			continue
+		}
+		newest := newestDirModTime(sessionDir)
+		if maxIdleAge > 0 && !newest.IsZero() && now.Sub(newest) >= maxIdleAge {
+			freed := removeBackgroundData(sessionDir)
+			freedBytes += freed
+			if !isRealDir(sessionDir) {
+				prunedDirs++
+			}
+			continue
+		}
+		if maxTotalBytes > 0 {
+			sz := dirBytes(sessionDir)
+			kept = append(kept, keptDir{path: sessionDir, newest: newest, bytes: sz})
+			keptTotal += sz
+		}
+	}
+
+	if maxTotalBytes > 0 && keptTotal > maxTotalBytes {
+		sort.Slice(kept, func(i, j int) bool {
+			return kept[i].newest.Before(kept[j].newest)
+		})
+		for _, item := range kept {
+			if keptTotal <= maxTotalBytes {
+				break
+			}
+			if !item.newest.IsZero() && now.Sub(item.newest) < minBackgroundLRUEvictAge {
+				continue
+			}
+			freed := removeBackgroundData(item.path)
+			freedBytes += freed
+			if !isRealDir(item.path) {
+				prunedDirs++
+				keptTotal -= item.bytes
+			}
+		}
+	}
+
+	return prunedDirs, freedBytes
 }

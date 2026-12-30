@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"fmt"
 	"sync"
 	"time"
 )
@@ -120,4 +121,75 @@ func (b *workflowExecBudget) expireLocked() {
 	if b.onExpire != nil {
 		go b.onExpire()
 	}
+}
+
+// workflowWallBudget enforces an unpaused wall-clock deadline (used for
+// external CLI runtimes whose MCP client hard-aborts at 5m0s) so Hoxi flushes
+// partial workflow logs/results cleanly before the outer RPC times out.
+type workflowWallBudget struct {
+	mu       sync.Mutex
+	limit    time.Duration
+	started  bool
+	stopped  bool
+	expired  bool
+	timer    *time.Timer
+	onExpire func()
+}
+
+func newWorkflowWallBudget(limit time.Duration, onExpire func()) *workflowWallBudget {
+	return &workflowWallBudget{limit: limit, onExpire: onExpire}
+}
+
+func (b *workflowWallBudget) Start() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.started || b.stopped || b.limit <= 0 {
+		return
+	}
+	b.started = true
+	b.timer = time.AfterFunc(b.limit, func() {
+		b.mu.Lock()
+		if b.stopped {
+			b.mu.Unlock()
+			return
+		}
+		b.stopped = true
+		b.expired = true
+		b.timer = nil
+		fn := b.onExpire
+		b.mu.Unlock()
+		if fn != nil {
+			fn()
+		}
+	})
+}
+
+func (b *workflowWallBudget) Stop() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.stopped = true
+	if b.timer != nil {
+		b.timer.Stop()
+		b.timer = nil
+	}
+	b.mu.Unlock()
+}
+
+func (b *workflowWallBudget) TimedOut() bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.expired
+}
+
+func (b *workflowWallBudget) TimeoutMessage() string {
+	secs := int(b.limit.Round(time.Second) / time.Second)
+	if secs <= 0 {
+		secs = 1
+	}
+	return fmt.Sprintf("workflow reached external CLI wall-clock budget (%ds) before completing; partial logs and results were flushed before the external MCP client timeout — split remaining items into a follow-up batch or set durable=true", secs)
 }

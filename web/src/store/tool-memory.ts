@@ -484,3 +484,99 @@ export function compactToolPartOutputInPlace(part: MessagePart): void {
     }
   }
 }
+
+function compactNestedValueUnderPressure(
+  value: unknown,
+  limit: number,
+  depth: number,
+  seen: WeakSet<object>
+): boolean {
+  if (!value || typeof value !== "object" || depth > MAX_TOOL_INPUT_COMPACT_DEPTH) return false;
+  if (seen.has(value)) return false;
+  seen.add(value);
+  let changed = false;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      const item = value[i];
+      if (typeof item === "string" && item.length > limit) {
+        value[i] = detachSlicedString(`${item.slice(0, limit)}\n… [${item.length - limit} chars trimmed under memory pressure]`);
+        changed = true;
+      } else if (item && typeof item === "object") {
+        if (compactNestedValueUnderPressure(item, limit, depth + 1, seen)) changed = true;
+      }
+    }
+    return changed;
+  }
+  const obj = value as Record<string, unknown>;
+  for (const [k, v] of Object.entries(obj)) {
+    if (typeof v === "string" && v.length > limit) {
+      obj[k] = detachSlicedString(`${v.slice(0, limit)}\n… [${v.length - limit} chars trimmed under memory pressure]`);
+      changed = true;
+    } else if (v && typeof v === "object") {
+      if (compactNestedValueUnderPressure(v, limit, depth + 1, seen)) changed = true;
+    }
+  }
+  return changed;
+}
+
+/**
+ * Aggressively shrinks settled older parts inside resident protected/active
+ * sessions under renderer memory pressure (mode 1 / mode 2) so long 300-500
+ * step runs do not push WKWebView past its 4 GiB termination limit.
+ * Full payloads remain durable on disk and reload on demand.
+ */
+export function compactSettledPartUnderPressure(part: MessagePart, aggressive: boolean): boolean {
+  let changed = false;
+  if (part.type === "reasoning") {
+    const limit = aggressive ? 1024 : 4096;
+    if (typeof part.text === "string" && part.text.length > limit) {
+      part.text = detachSlicedString(`${part.text.slice(0, limit)}\n… [${part.text.length - limit} chars trimmed under memory pressure]`);
+      changed = true;
+    }
+    return changed;
+  }
+  if (part.type !== "tool") return false;
+  const state = part.state;
+  if (state.status !== "completed" && state.status !== "error") return false;
+
+  const outLimit = aggressive ? 1536 : 4096;
+  if (state.status === "completed" && typeof state.output === "string" && state.output.length > outLimit) {
+    const fullLen =
+      typeof state.metadata?.fullOutputLength === "number"
+        ? state.metadata.fullOutputLength
+        : state.output.length;
+    state.output = compactHeadString(state.output, outLimit);
+    state.metadata = {
+      ...(state.metadata || {}),
+      truncatedChars: Math.max(0, fullLen - outLimit),
+      fullOutputLength: fullLen,
+      memoryCompacted: true,
+    };
+    changed = true;
+  } else if (state.status === "error" && typeof state.error === "string" && state.error.length > outLimit) {
+    state.error = compactHeadString(state.error, outLimit);
+    changed = true;
+  }
+
+  const meta = state.metadata as Record<string, unknown> | undefined;
+  if (meta) {
+    let nextMeta = meta;
+    for (const field of ["output", "stdout", "stderr"] as const) {
+      const val = nextMeta[field];
+      if (typeof val === "string" && val.length > outLimit) {
+        if (nextMeta === meta) nextMeta = { ...meta };
+        nextMeta[field] = compactHeadString(val, outLimit);
+        nextMeta.memoryCompacted = true;
+        changed = true;
+      }
+    }
+    if (nextMeta !== meta) state.metadata = nextMeta;
+  }
+
+  if (aggressive && state.input && typeof state.input === "object") {
+    if (compactNestedValueUnderPressure(state.input, 2048, 0, new WeakSet<object>())) {
+      changed = true;
+    }
+  }
+  return changed;
+}

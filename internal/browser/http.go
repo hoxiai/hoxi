@@ -350,7 +350,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if agent && (sc.manual || sc.controlPending()) {
-		fail(w, 403, errors.New("manual control is active"))
+		fail(w, 403, errors.New("manual control is active; stop browser actions and ask the user to hand control back before retrying"))
 		return
 	}
 	if action.Action == "control" && !sc.handOff(callerSession, callerDir, *action.Manual) {

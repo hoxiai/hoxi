@@ -350,4 +350,55 @@ describe("Resident session transcript budget", () => {
     assertTrue(workspace.messagesBySession.sub_perm !== undefined);
     assertTrue(workspace.messagesBySession.sub_q !== undefined);
   }));
+
+  it("compacts settled older parts inside long protected sessions under renderer memory mode 1/2 while keeping live tail intact", () => fixture(() => {
+    const events = new EventTarget();
+    const notify = (detail: unknown) => events.dispatchEvent(new CustomEvent("hoxi:renderer-memory", { detail }));
+    const stop = watchRendererMemory(events);
+
+    const longParts = Array.from({ length: 30 }, (_, i) => ({
+      id: `prt_long_${i}`,
+      sessionID: "active",
+      messageID: "msg_long",
+      type: "tool" as const,
+      callID: `call_${i}`,
+      tool: "edit",
+      state: {
+        status: "completed" as const,
+        input: { Content: "c".repeat(12_000), Path: `/repo/file_${i}.ts` },
+        output: "o".repeat(12_000),
+        metadata: { stdout: "s".repeat(12_000) },
+        time: { start: 1, end: 2 },
+        title: `Edit ${i}`,
+      },
+    }));
+    const longTurn: MessageTurn = {
+      info: { id: "msg_long", sessionID: "active", role: "assistant", time: { created: 1 } },
+      parts: longParts,
+    };
+    setWorkspace("activeSessionID", "active");
+    setWorkspace("messagesBySession", { active: [longTurn], busy: [turn("busy")] });
+    setWorkspace("statusBySession", "busy", { type: "busy" });
+    setWorkspace("diffsBySession", { active: [], busy: [] });
+    try {
+      notify(1);
+      const oldPartMode1 = workspace.messagesBySession.active[0].parts[0] as unknown as { state: { output: string; input: { Content: string }; metadata?: Record<string, unknown> } };
+      const tailPartMode1 = workspace.messagesBySession.active[0].parts[29] as unknown as { state: { output: string; input: { Content: string } } };
+      assertTrue(oldPartMode1.state.output.length <= 4096, "mode 1 should shrink settled early tool output in giant active turn");
+      assertEqual(oldPartMode1.state.input.Content.length, 12_000, "mode 1 should keep edit input intact");
+      assertEqual(tailPartMode1.state.output.length, 12_000, "mode 1 must keep live tail parts intact");
+      assertTrue(workspace.diffsBySession.busy !== undefined, "mode 1 preserves busy diffs");
+
+      notify(2);
+      const oldPartMode2 = workspace.messagesBySession.active[0].parts[0] as unknown as { state: { output: string; input: { Content: string } } };
+      const tailPartMode2 = workspace.messagesBySession.active[0].parts[29] as unknown as { state: { output: string; input: { Content: string } } };
+      assertTrue(oldPartMode2.state.output.length <= 1536, "mode 2 should aggressively shrink settled early tool output");
+      assertTrue(oldPartMode2.state.input.Content.length < 3000, "mode 2 should shrink huge settled edit payloads");
+      assertEqual(tailPartMode2.state.input.Content.length, 12_000, "mode 2 must preserve live tail parts");
+      assertEqual(workspace.diffsBySession.busy, undefined, "mode 2 drops background busy diffs");
+      assertTrue(workspace.diffsBySession.active !== undefined, "mode 2 keeps active foreground diffs");
+    } finally {
+      stop();
+    }
+  }));
 });

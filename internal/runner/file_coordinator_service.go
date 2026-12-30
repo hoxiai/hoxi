@@ -78,6 +78,23 @@ func (s *Service) isLeaseOwnerActive(ownerID string) bool {
 	return true
 }
 
+func (s *Service) describeLeaseOwner(ownerID string) string {
+	id := strings.TrimSpace(ownerID)
+	if s == nil || id == "" {
+		return ""
+	}
+	if s.store != nil {
+		if rec, ok := s.store.Meta(id); ok {
+			title := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(rec.Title, "\n", " "), "\r", " "))
+			if title != "" {
+				title = redactApprovalText(title, 48)
+				return fmt.Sprintf("%q / %s", title, id)
+			}
+		}
+	}
+	return id
+}
+
 func (s *Service) resolveBoundSubagentChildID(rootID, extID string) string {
 	rootID = strings.TrimSpace(rootID)
 	extID = strings.TrimSpace(extID)

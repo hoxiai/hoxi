@@ -227,6 +227,12 @@ func (g *Gateway) executeWorkflowCore(
 	isExternalCLI := !strings.EqualFold(strings.TrimSpace(grant.runtime), string(runner.RuntimeNative))
 	execBudget := newWorkflowExecBudget(time.Duration(timeoutSec)*time.Second, cancelRun)
 	defer execBudget.Stop()
+	var wallBudget *workflowWallBudget
+	if isExternalCLI && workflowExternalCLIWallBudget > 0 {
+		wallBudget = newWorkflowWallBudget(workflowExternalCLIWallBudget, cancelRun)
+		wallBudget.Start()
+		defer wallBudget.Stop()
+	}
 	appID, storeID, leaseID := g.resolveWorkflowScope(grant, opts)
 	traceID := firstNonEmptyGateway(opts.TraceID, "trc_"+runToken[:12])
 	opts.TraceID = traceID
@@ -661,6 +667,7 @@ func (g *Gateway) executeWorkflowCore(
 	execBudget.Start()
 	runErr := cmd.Run()
 	execBudget.Stop()
+	wallBudget.Stop()
 	procMu.Lock()
 	procReaped = true
 	procMu.Unlock()
@@ -678,6 +685,10 @@ func (g *Gateway) executeWorkflowCore(
 		if execBudget.TimedOut() {
 			pyOut["ok"] = false
 			pyOut["error"] = fmt.Sprintf("workflow execution timed out after %ds (excluding approval wait)", timeoutSec)
+		} else if !didApprovalTimeout && wallBudget.TimedOut() {
+			pyOut["ok"] = false
+			pyOut["status"] = "wall_budget_exceeded"
+			pyOut["error"] = wallBudget.TimeoutMessage()
 		}
 		if didApprovalTimeout {
 			if okVal, _ := pyOut["ok"].(bool); !okVal {
@@ -698,6 +709,10 @@ func (g *Gateway) executeWorkflowCore(
 			if execBudget.TimedOut() {
 				pyOut["ok"] = false
 				pyOut["error"] = fmt.Sprintf("workflow execution timed out after %ds (excluding approval wait)", timeoutSec)
+			} else if !didApprovalTimeout && wallBudget.TimedOut() {
+				pyOut["ok"] = false
+				pyOut["status"] = "wall_budget_exceeded"
+				pyOut["error"] = wallBudget.TimeoutMessage()
 			}
 			shaped := shapeWorkflowMCPPayload(grant.sessionID, pyOut, auditCopy, strings.TrimSpace(rawOut[:idx]), stderrText)
 			okVal, _ := shaped["ok"].(bool)
@@ -717,6 +732,9 @@ func (g *Gateway) executeWorkflowCore(
 		}
 	case execBudget.TimedOut():
 		errMsg = fmt.Sprintf("workflow execution timed out after %ds (excluding approval wait)", timeoutSec)
+	case wallBudget.TimedOut():
+		statusField = "wall_budget_exceeded"
+		errMsg = wallBudget.TimeoutMessage()
 	case runErr != nil:
 		errMsg = formatWorkflowRunFailure(runErr, stderrText)
 	default:

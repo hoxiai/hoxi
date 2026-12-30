@@ -403,3 +403,34 @@ func TestBrowserMCPServerSideApprovalForNonHookRuntime(t *testing.T) {
 		t.Fatalf("rejected browser MCP call = %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestNormalizeBrowserMCPActionArgs(t *testing.T) {
+	got, err := normalizeBrowserMCPActionArgs(json.RawMessage(`{"action":"navigate","targetId":"TAB_123","url":"https://example.com"}`))
+	if err != nil {
+		t.Fatalf("normalize targetId failed: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(got, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["tabID"] != "TAB_123" {
+		t.Fatalf("expected tabID=TAB_123, got %+v", m)
+	}
+	if _, hasAlias := m["targetId"]; hasAlias {
+		t.Fatalf("expected targetId alias removed, got %+v", m)
+	}
+
+	// Conflicting tabID + targetId must fail closed.
+	if _, err := normalizeBrowserMCPActionArgs(json.RawMessage(`{"action":"tab_select","tabID":"A","targetId":"B"}`)); err == nil {
+		t.Fatal("expected conflicting tabID and targetId to be rejected")
+	}
+	// Non-string alias must fail closed.
+	if _, err := normalizeBrowserMCPActionArgs(json.RawMessage(`{"action":"tab_select","targetId":123}`)); err == nil {
+		t.Fatal("expected non-string targetId to be rejected")
+	}
+	// Unknown unrelated keys must remain untouched so downstream DisallowUnknownFields still rejects them.
+	keepUnknown, err := normalizeBrowserMCPActionArgs(json.RawMessage(`{"action":"navigate","bogusField":true}`))
+	if err != nil || !strings.Contains(string(keepUnknown), `"bogusField"`) {
+		t.Fatalf("expected unrelated unknown key preserved for strict validation, got %s err=%v", string(keepUnknown), err)
+	}
+}

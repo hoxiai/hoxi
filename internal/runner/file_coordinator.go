@@ -14,7 +14,7 @@ import (
 
 const (
 	maxRecentCoordinatedFiles   = 4096
-	defaultFileLeaseMaxWait     = 5 * time.Minute
+	defaultFileLeaseMaxWait     = 60 * time.Second
 	defaultHookFileLeaseMaxWait = defaultFileLeaseMaxWait
 )
 
@@ -87,6 +87,7 @@ type fileEditCoordinator struct {
 	hookMaxWait           time.Duration
 	isOwnerActive         func(ownerID string) bool
 	sharesLeaseWith       func(requesterID, holderID string) bool
+	describeOwner         func(ownerID string) string
 	trackReleaseMutations bool
 
 	seq          uint64
@@ -94,6 +95,7 @@ type fileEditCoordinator struct {
 	ownerTurns   map[string]*ownerLeaseGroup
 	leases       map[string]*ownerLeaseGroup
 	waitingOn    map[string]map[string]int
+	timedOutOn   map[string]map[string]*ownerLeaseGroup
 	recentEdits  map[string]recentCoordEdit
 	recentOrder  []string
 
@@ -110,6 +112,7 @@ func newFileEditCoordinator(isOwnerActive func(string) bool) *fileEditCoordinato
 		ownerTurns:    make(map[string]*ownerLeaseGroup),
 		leases:        make(map[string]*ownerLeaseGroup),
 		waitingOn:     make(map[string]map[string]int),
+		timedOutOn:    make(map[string]map[string]*ownerLeaseGroup),
 		recentEdits:   make(map[string]recentCoordEdit),
 		pathLocks:     make(map[string]*coordPathMutex),
 	}
@@ -176,7 +179,16 @@ func (c *fileEditCoordinator) ForgetSession(ownerID string) {
 func (c *fileEditCoordinator) releaseTurnLocked(ownerID string) {
 	delete(c.turnStartSeq, ownerID)
 	delete(c.waitingOn, ownerID)
+	delete(c.timedOutOn, ownerID)
 	grp := c.ownerTurns[ownerID]
+	for waiter, holders := range c.timedOutOn {
+		if prev, ok := holders[ownerID]; ok && (grp == nil || prev == grp) {
+			delete(holders, ownerID)
+			if len(holders) == 0 {
+				delete(c.timedOutOn, waiter)
+			}
+		}
+	}
 	if grp == nil {
 		return
 	}
@@ -234,6 +246,12 @@ func (c *fileEditCoordinator) TransferOwner(oldOwnerID, newOwnerID string) {
 			if cnt := holders[oldOwnerID]; cnt > 0 {
 				delete(holders, oldOwnerID)
 				holders[newOwnerID] += cnt
+			}
+		}
+		for _, holders := range c.timedOutOn {
+			if prev, ok := holders[oldOwnerID]; ok && prev == oldGrp {
+				delete(holders, oldOwnerID)
+				holders[newOwnerID] = oldGrp
 			}
 		}
 	} else {
@@ -311,6 +329,28 @@ func (c *fileEditCoordinator) removeWaitLocked(ownerID, holderID string) {
 	if len(holders) == 0 {
 		delete(c.waitingOn, ownerID)
 	}
+}
+
+func (c *fileEditCoordinator) recordTimedOutLocked(ownerID, holderID string, grp *ownerLeaseGroup) {
+	if ownerID == "" || holderID == "" || grp == nil {
+		return
+	}
+	holders := c.timedOutOn[ownerID]
+	if holders == nil {
+		holders = make(map[string]*ownerLeaseGroup)
+		c.timedOutOn[ownerID] = holders
+	}
+	holders[holderID] = grp
+}
+
+func (c *fileEditCoordinator) formatHolderSuffix(holderID string) string {
+	if c == nil || c.describeOwner == nil || strings.TrimSpace(holderID) == "" {
+		return ""
+	}
+	if desc := strings.TrimSpace(c.describeOwner(holderID)); desc != "" {
+		return " (" + desc + ")"
+	}
+	return ""
 }
 
 func (c *fileEditCoordinator) hasWaitPathLocked(startOwner, targetOwner string) bool {
@@ -562,15 +602,26 @@ func (c *fileEditCoordinator) AcquireAndLock(
 			break
 		}
 
-		if c.hasWaitPathLocked(conflictGrp.ownerID, ownerID) {
+		holderID := conflictGrp.ownerID
+		if c.hasWaitPathLocked(holderID, ownerID) {
 			c.mu.Unlock()
+			holderSuffix := c.formatHolderSuffix(holderID)
 			return nil, waited, nil, fmt.Errorf(
-				"concurrent file edit conflict on %q: another active session in this workspace is waiting on a file modified by this session; read or retry after the other task finishes",
+				"concurrent file edit conflict on %q: another active session in this workspace%s is waiting on a file modified by this session; read or retry after the other task finishes",
+				filepath.Base(rawByKey[conflictKey]),
+				holderSuffix,
+			)
+		}
+		if prev := c.timedOutOn[ownerID]; prev != nil && prev[holderID] == conflictGrp {
+			c.mu.Unlock()
+			holderSuffix := c.formatHolderSuffix(holderID)
+			return nil, waited, nil, fmt.Errorf(
+				"timed out waiting for another active session in this workspace%s to finish modifying %q (that session is still holding workspace file leases; edit non-overlapping files or retry after it finishes)",
+				holderSuffix,
 				filepath.Base(rawByKey[conflictKey]),
 			)
 		}
 
-		holderID := conflictGrp.ownerID
 		c.addWaitLocked(ownerID, holderID)
 		waitCh := conflictGrp.done
 		c.mu.Unlock()
@@ -585,22 +636,34 @@ func (c *fileEditCoordinator) AcquireAndLock(
 			deadlineCh = deadlineTimer.C
 		}
 
-		var waitErr error
+		var (
+			waitErr  error
+			timedOut bool
+		)
 		select {
 		case <-waitCh:
 			waited = true
 		case <-ctx.Done():
 			waitErr = ctx.Err()
 		case <-deadlineCh:
-			waitErr = fmt.Errorf(
-				"timed out waiting for another active session in this workspace to finish modifying %q",
-				filepath.Base(rawByKey[conflictKey]),
-			)
+			timedOut = true
 		}
 
 		c.mu.Lock()
 		c.removeWaitLocked(ownerID, conflictGrp.ownerID)
+		if timedOut && c.leases[conflictKey] == conflictGrp {
+			c.recordTimedOutLocked(ownerID, conflictGrp.ownerID, conflictGrp)
+		}
 		c.mu.Unlock()
+
+		if timedOut {
+			holderSuffix := c.formatHolderSuffix(holderID)
+			waitErr = fmt.Errorf(
+				"timed out waiting for another active session in this workspace%s to finish modifying %q; edit non-overlapping files or retry after that session finishes",
+				holderSuffix,
+				filepath.Base(rawByKey[conflictKey]),
+			)
+		}
 
 		if waitErr != nil {
 			return nil, waited, nil, waitErr

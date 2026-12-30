@@ -14,7 +14,7 @@ import { forgetSessionHistory } from "./session-history";
 import { forgetSessionTaskHistory } from "./task-history";
 import { forgetSessionTaskOverview } from "./task-overview";
 import { forgetSessionMarkdownImages } from "./markdown-images";
-import { inlineToolMediaRevision } from "./tool-memory";
+import { compactSettledPartUnderPressure, inlineToolMediaRevision } from "./tool-memory";
 
 export const MAX_RESIDENT_TRANSCRIPTS = 8;
 export const MAX_RESIDENT_TRANSCRIPT_BYTES = 16 * 1024 * 1024;
@@ -172,10 +172,13 @@ function protectedTranscripts(ids: Iterable<string> = Object.keys(workspace.mess
   return protectedIDs;
 }
 
+const KEEP_RECENT_TURNS_UNDER_PRESSURE = 4;
+const KEEP_RECENT_PARTS_IN_ACTIVE_TURN = 24;
+
 // A diff event can arrive without a resident message list. Under pressure drop
 // all reconstructible idle bodies, including those diffs, without walking large
 // tool payloads to size them or deleting persistent snapshots.
-export function releaseIdleSessionMemory(): void {
+export function releaseIdleSessionMemory(aggressive = false): void {
   const ids = new Set([
     ...Object.keys(workspace.messagesBySession),
     ...Object.keys(workspace.diffsBySession),
@@ -184,10 +187,56 @@ export function releaseIdleSessionMemory(): void {
   ids.delete("__root__");
   const keep = protectedTranscripts(ids);
   evictResidentTranscriptIDs([...ids].filter((id) => !keep.has(id)), { preserveTaskPreferences: true });
+  compactProtectedSessionMemory(keep, aggressive);
   if (!saveSessionTurnsTimer) {
     cachedSessionTurnsBundle = null;
     lastFlushedSessionTurnsJSON = "";
   }
+}
+
+function compactProtectedSessionMemory(keep: Set<string>, aggressive: boolean): void {
+  if (keep.size === 0) return;
+  const foregroundIDs = new Set<string>();
+  if (workspace.activeSessionID) foregroundIDs.add(workspace.activeSessionID);
+  for (const focusedID of retainedFocusedSessions.keys()) foregroundIDs.add(focusedID);
+
+  setWorkspace(produce((state) => {
+    for (const id of keep) {
+      if (aggressive && !foregroundIDs.has(id)) {
+        if (state.diffsBySession[id] !== undefined) {
+          invalidateSessionDiffReads(id);
+          delete state.diffsBySession[id];
+        }
+        if (state.worktreeDiffsBySession[id] !== undefined) {
+          delete state.worktreeDiffsBySession[id];
+        }
+      }
+      const turns = state.messagesBySession[id];
+      if (!Array.isArray(turns) || turns.length === 0) continue;
+      const compactTurnCutoff = Math.max(0, turns.length - KEEP_RECENT_TURNS_UNDER_PRESSURE);
+      for (let i = 0; i < turns.length; i++) {
+        const turn = turns[i];
+        if (!turn || turn.info?.role !== "assistant" || !Array.isArray(turn.parts)) continue;
+        if (i < compactTurnCutoff) {
+          if (!turn.info?.time?.completed) continue;
+          for (const part of turn.parts) {
+            compactSettledPartUnderPressure(part, aggressive);
+          }
+          continue;
+        }
+        // Single long autonomous turns can accumulate 300-500 parts before
+        // completing; shrink only already-settled parts well behind the live tail.
+        if (turn.parts.length > KEEP_RECENT_PARTS_IN_ACTIVE_TURN) {
+          const partCutoff = turn.parts.length - KEEP_RECENT_PARTS_IN_ACTIVE_TURN;
+          for (let j = 0; j < partCutoff; j++) {
+            const part = turn.parts[j];
+            if (part.type === "reasoning" && !part.time?.end) continue;
+            compactSettledPartUnderPressure(part, aggressive);
+          }
+        }
+      }
+    }
+  }));
 }
 
 function evictResidentTranscriptIDs(evicted: string[], options?: { preserveTaskPreferences: boolean }): void {

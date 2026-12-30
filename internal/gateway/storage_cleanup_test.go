@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hoxiai/hoxi/internal/codeindex"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
@@ -219,5 +220,38 @@ INSERT INTO message (id, session_id, data) VALUES ('msg_keep', 'ses_keep', '{"ro
 	g.handleSystemStorageClean(remoteRec, remoteReq)
 	if remoteRec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for remote storage clean, got %d", remoteRec.Code)
+	}
+}
+
+func TestPruneStaleRootTempFiles(t *testing.T) {
+	home := t.TempDir()
+	staleTmp := filepath.Join(home, "model-pricing-cache.json.tmp-12345")
+	freshTmp := filepath.Join(home, "model-pricing-cache.json.tmp-67890")
+	liveCfg := filepath.Join(home, "model-pricing-cache.json")
+	for _, p := range []string{staleTmp, freshTmp, liveCfg} {
+		if err := os.WriteFile(p, []byte(`{"ok":true}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(staleTmp, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(liveCfg, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	pruned, freed := pruneStaleRootTempFiles(home, 24*time.Hour)
+	if pruned != 1 || freed <= 0 {
+		t.Fatalf("pruneStaleRootTempFiles = (%d, %d), want (1, >0)", pruned, freed)
+	}
+	if _, err := os.Stat(staleTmp); !os.IsNotExist(err) {
+		t.Fatalf("expected stale tmp file removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(freshTmp); err != nil {
+		t.Fatalf("expected fresh tmp file preserved, stat err=%v", err)
+	}
+	if _, err := os.Stat(liveCfg); err != nil {
+		t.Fatalf("expected non-tmp config file preserved, stat err=%v", err)
 	}
 }

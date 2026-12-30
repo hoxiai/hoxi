@@ -243,6 +243,7 @@ func NewService(rootDir string, worktrees *worktree.Manager, status *statusbar.T
 		subs:          make(map[chan SSEEvent]string),
 	}
 	svc.fileCoord = newFileEditCoordinator(svc.isLeaseOwnerActive)
+	svc.fileCoord.describeOwner = svc.describeLeaseOwner
 	svc.subFileCoord = newFileEditCoordinator(svc.isSubagentLeaseActive)
 	svc.subFileCoord.sharesLeaseWith = svc.sharesSubagentLease
 	svc.subFileCoord.trackReleaseMutations = true

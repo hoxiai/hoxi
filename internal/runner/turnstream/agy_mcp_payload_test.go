@@ -125,3 +125,29 @@ func TestAgyCallMCPToolTranscriptBackfillAndHydration(t *testing.T) {
 		t.Fatal("expected second hydrateAgyTranscriptEditParts call to be a no-op")
 	}
 }
+
+func TestAgyDuplicateDoneReplayPreservesOriginalEndTimeAndOutput(t *testing.T) {
+	tr := NewTurnTranslator("ses_1", string(RuntimeAntigravity), "msg_replay_1", "msg_u_1", "antigravity", "gemini-4-neon-xhigh", "build", "conv-replay-1")
+	tr.FeedLine(`{"event":"init","conversation_id":"conv-replay-1","init":{"model":"gemini-4-neon-xhigh"}}`)
+	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"conv-replay-1","step_index":5,"state":"ACTIVE","step_type":"tool","tool_name":"call_mcp_tool","tool_info":{"name":"call_mcp_tool","parameters":{"ServerName":"hoxi-browser","ToolName":"hoxi_browser"}}}}`)
+	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"conv-replay-1","step_index":5,"state":"DONE","step_type":"tool","duration_seconds":1.2,"tool_name":"call_mcp_tool","tool_info":{"name":"call_mcp_tool","parameters":{"ServerName":"hoxi-browser","ToolName":"hoxi_browser"},"output":"{\"ok\":true}"}}}`)
+
+	first, ok := tr.Part("prt_msg_replay_1_tool_5")
+	if !ok || first.State == nil || first.State.Time == nil || first.State.Time.End == 0 {
+		t.Fatalf("expected settled part with end time, got %+v", first)
+	}
+	origEnd := first.State.Time.End
+	// Simulate a late replay 60 seconds later with duration_seconds=0 and empty output.
+	tr.partsByID["prt_msg_replay_1_tool_5"].State.Time.End = origEnd - 60_000
+	expectedEnd := tr.partsByID["prt_msg_replay_1_tool_5"].State.Time.End
+
+	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"conv-replay-1","step_index":5,"state":"DONE","step_type":"tool","tool_name":"call_mcp_tool","tool_info":{"name":"call_mcp_tool","parameters":{"ServerName":"hoxi-browser","ToolName":"hoxi_browser"},"output":""}}}`)
+
+	replayed, _ := tr.Part("prt_msg_replay_1_tool_5")
+	if replayed.State.Time.End != expectedEnd {
+		t.Fatalf("duplicate DONE replay overwrote Time.End: got %d, want %d", replayed.State.Time.End, expectedEnd)
+	}
+	if replayed.State.Output != `{"ok":true}` {
+		t.Fatalf("duplicate DONE replay wiped Output: got %q", replayed.State.Output)
+	}
+}

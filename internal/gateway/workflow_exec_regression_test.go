@@ -384,3 +384,68 @@ func TestWorkflowExternalCLIApprovalTimeoutCancelsPendingAndEmitsSSEProgress(t *
 		t.Fatalf("expected completed logs to be preserved, got %+v", logs)
 	}
 }
+
+func TestWorkflowExternalCLIWallClockBudgetFlushesPartialResult(t *testing.T) {
+	origWall := workflowExternalCLIWallBudget
+	workflowExternalCLIWallBudget = 1200 * time.Millisecond
+	t.Cleanup(func() {
+		workflowExternalCLIWallBudget = origWall
+	})
+
+	g, _, _, authHdr, cleanup := setupWorkflowRegressionGateway(t, []map[string]any{
+		{"name": "store_catalog_list", "description": "List catalog", "annotations": map[string]any{"readOnlyHint": true}},
+	}, func(string, map[string]any) map[string]any {
+		return map[string]any{"items": 1}
+	})
+	defer cleanup()
+
+	script := strings.Join([]string{
+		`import time`,
+		`log("batch-step-1")`,
+		`call_tool("store_catalog_list")`,
+		`result = {"completedBatches": 1}`,
+		`time.sleep(10)`,
+	}, "\n")
+	callBody, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      21,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "hoxi_run_workflow",
+			"arguments": map[string]any{
+				"script":         script,
+				"timeoutSeconds": 60,
+			},
+		},
+	})
+	start := time.Now()
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5495"+workflowMCPPath, strings.NewReader(string(callBody)))
+	req.Host = "127.0.0.1:5495"
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", authHdr)
+	w := httptest.NewRecorder()
+	g.mux.ServeHTTP(w, req)
+	elapsed := time.Since(start)
+	if elapsed > 6*time.Second {
+		t.Fatalf("expected external CLI wall budget to terminate well before timeoutSeconds=60, took %v", elapsed)
+	}
+
+	var resp struct {
+		Result struct {
+			IsError           bool           `json:"isError"`
+			StructuredContent map[string]any `json:"structuredContent"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v (raw=%s)", err, w.Body.String())
+	}
+	sc := resp.Result.StructuredContent
+	if !resp.Result.IsError || sc["ok"] != false || sc["status"] != "wall_budget_exceeded" {
+		t.Fatalf("expected wall_budget_exceeded structured error, got %+v", sc)
+	}
+	resMap, _ := sc["result"].(map[string]any)
+	if resMap["completedBatches"] != float64(1) {
+		t.Fatalf("expected flushed partial result before outer MCP timeout, got %+v", sc["result"])
+	}
+}

@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -26,6 +27,12 @@ const (
 	initialStorageMaintenanceDelay = 10 * time.Minute
 	// autoCleanLogMaxAge is the retention window for background log/tool-output pruning.
 	autoCleanLogMaxAge = 7 * 24 * time.Hour
+	// autoCleanBrowserBackgroundMaxAge retains per-session background Chrome profiles for 7 days.
+	autoCleanBrowserBackgroundMaxAge = 7 * 24 * time.Hour
+	// autoCleanBrowserBackgroundMaxBytes caps cumulative per-session background Chrome profiles (LRU eviction for profiles idle >= 24h).
+	autoCleanBrowserBackgroundMaxBytes = 2 << 30
+	// autoCleanRootTempMaxAge removes abandoned atomic-write tempfiles in ~/.hoxi older than 24h.
+	autoCleanRootTempMaxAge = 24 * time.Hour
 	// busyCleanProtectionWindow protects recently written logs/packs while a session is active.
 	busyCleanProtectionWindow = 5 * time.Minute
 )
@@ -124,6 +131,18 @@ func (g *Gateway) runBackgroundStorageMaintenance(ctx context.Context) {
 
 	_, _ = opencode.PruneEngineLogDirs(autoCleanLogMaxAge)
 	_, _ = worktree.PruneTempPacks(g.knownWorkspaceDirs(), time.Hour)
+	_, _ = pruneStaleRootTempFiles(hoxipaths.Home(), autoCleanRootTempMaxAge)
+	if g.isAnySessionBusy() {
+		return
+	}
+	if g.browser != nil {
+		_, _ = g.browser.ClearProfileCaches()
+		_, _ = g.browser.PruneStaleBackgroundProfiles(
+			g.knownSessionIDs(),
+			autoCleanBrowserBackgroundMaxAge,
+			autoCleanBrowserBackgroundMaxBytes,
+		)
+	}
 	if g.isAnySessionBusy() {
 		return
 	}
@@ -238,6 +257,18 @@ func (g *Gateway) CleanStorage(ctx context.Context) SystemStorageCleanResult {
 	if g.browser != nil {
 		freedCache, _ := g.browser.ClearProfileCaches()
 		explicitFreed += freedCache
+		prunedBG, freedBG := g.browser.PruneStaleBackgroundProfiles(
+			g.knownSessionIDs(),
+			autoCleanBrowserBackgroundMaxAge,
+			autoCleanBrowserBackgroundMaxBytes,
+		)
+		prunedFiles += prunedBG
+		explicitFreed += freedBG
+	}
+
+	if files, freed := pruneStaleRootTempFiles(hoxipaths.Home(), autoCleanRootTempMaxAge); files > 0 || freed > 0 {
+		prunedFiles += files
+		explicitFreed += freed
 	}
 
 	if files, freed := worktree.PruneTempPacks(g.knownWorkspaceDirs(), minAge); files > 0 || freed > 0 {
@@ -283,4 +314,45 @@ func (g *Gateway) knownWorkspaceDirs() []string {
 		}
 	}
 	return dirs
+}
+
+func (g *Gateway) knownSessionIDs() map[string]bool {
+	if g == nil || g.runner == nil || g.runner.Store() == nil {
+		return nil
+	}
+	list := g.runner.Store().List("")
+	out := make(map[string]bool, len(list))
+	for _, info := range list {
+		if id := strings.TrimSpace(info.ID); id != "" {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+func pruneStaleRootTempFiles(homeDir string, maxAge time.Duration) (pruned int, freed int64) {
+	homeDir = strings.TrimSpace(homeDir)
+	if homeDir == "" || maxAge <= 0 {
+		return 0, 0
+	}
+	entries, err := os.ReadDir(homeDir)
+	if err != nil {
+		return 0, 0
+	}
+	cutoff := time.Now().Add(-maxAge)
+	for _, e := range entries {
+		if e.IsDir() || !strings.Contains(e.Name(), ".tmp-") {
+			continue
+		}
+		path := filepath.Join(homeDir, e.Name())
+		info, lErr := os.Lstat(path)
+		if lErr != nil || !info.Mode().IsRegular() || info.ModTime().After(cutoff) {
+			continue
+		}
+		if os.Remove(path) == nil {
+			pruned++
+			freed += info.Size()
+		}
+	}
+	return pruned, freed
 }
