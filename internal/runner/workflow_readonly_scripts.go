@@ -21,7 +21,7 @@ import (
 const (
 	trustedReadOnlyScriptTTL           = 15 * time.Minute
 	maxTrustedReadOnlyScriptsPerSess   = 128
-	maxTrustedReadOnlyScriptBytes      = 64 << 10
+	maxTrustedReadOnlyScriptBytes      = 128 << 10
 	trustedReadOnlyScriptTokenPrefix   = "ros_"
 	workPackageManifestFilename        = "work-package.json"
 	workPackageReadOnlyScriptsFilename = "readonly-scripts.json"
@@ -115,7 +115,7 @@ var (
 		{"storage_or_cookie_write", regexp.MustCompile(`(?i)(?:\bdocument\s*\.\s*cookie\s*=[^=])|(?:\b(?:localStorage|sessionStorage)\s*\.\s*(?:setItem|removeItem|clear)\s*\()|(?:\bindexedDB\s*\.\s*deleteDatabase\s*\()`)},
 		{"mutating_network_request", regexp.MustCompile(`(?i)(?:method\s*:\s*['"\x60](?:POST|PUT|DELETE|PATCH)['"\x60])|(?:\.\s*open\s*\(\s*['"\x60](?:POST|PUT|DELETE|PATCH)['"\x60])|(?:\bnavigator\s*\.\s*sendBeacon\s*\()|(?:\bnew\s+(?:WebSocket|EventSource)\b)`)},
 		{"navigation_or_popup", regexp.MustCompile(`(?i)(?:\b(?:window\s*\.\s*)?location\s*(?:\.\s*(?:href|pathname|search|hash)\s*=[^=]|\.\s*(?:assign|replace|reload)\s*\())|(?:\bwindow\s*\.\s*open\s*\()|(?:\bhistory\s*\.\s*(?:pushState|replaceState)\s*\()`)},
-		{"dynamic_code_execution", regexp.MustCompile(`(?i)(?:\beval\s*\()|(?:\bnew\s+Function\b)|(?:\bFunction\s*\()|(?:\bimport\s*\()`)},
+		{"dynamic_code_execution", regexp.MustCompile(`(?:\beval\s*\()|(?:\bnew\s+Function\b)|(?:\bFunction\s*\()|(?:\bimport\s*\()`)},
 	}
 )
 
@@ -162,6 +162,28 @@ func normalizeDomainList(raw []string) []string {
 	return out
 }
 
+func resolveInstalledWorkAppContentDir(realPkgDir string) (string, error) {
+	currentPath := filepath.Join(realPkgDir, "current")
+	if _, err := os.Lstat(currentPath); err == nil {
+		realCurrent, err := filepath.EvalSymlinks(currentPath)
+		if err != nil {
+			return "", errors.New("current package target invalid")
+		}
+		realCurrent = filepath.Clean(realCurrent)
+		if !isBundleStrictSubpath(realPkgDir, realCurrent) {
+			return "", errors.New("current package escapes app directory")
+		}
+		st, err := os.Stat(realCurrent)
+		if err != nil || !st.IsDir() {
+			return "", errors.New("current package target is not a directory")
+		}
+		return realCurrent, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return realPkgDir, nil
+}
+
 func loadInstalledWorkAppManifest(appID string) (workAppInstalledManifest, error) {
 	id, err := hoxipaths.ValidateWorkAppID(appID)
 	if err != nil {
@@ -184,8 +206,12 @@ func loadInstalledWorkAppManifest(appID string) (workAppInstalledManifest, error
 	if err != nil || !isBundleStrictSubpath(realPkgRoot, realPkgDir) {
 		return workAppInstalledManifest{}, fmt.Errorf("work app %q package path is invalid", id)
 	}
+	contentDir, err := resolveInstalledWorkAppContentDir(realPkgDir)
+	if err != nil {
+		return workAppInstalledManifest{}, fmt.Errorf("work app %q package path is invalid", id)
+	}
 
-	manifestPath := filepath.Join(realPkgDir, workPackageManifestFilename)
+	manifestPath := filepath.Join(contentDir, workPackageManifestFilename)
 	mInfo, err := os.Lstat(manifestPath)
 	if err != nil || !mInfo.Mode().IsRegular() || mInfo.Mode()&os.ModeSymlink != 0 {
 		return workAppInstalledManifest{}, fmt.Errorf("work app %q manifest missing", id)
@@ -211,7 +237,7 @@ func loadInstalledWorkAppManifest(appID string) (workAppInstalledManifest, error
 	}
 
 	scripts := append([]workAppReadOnlyScriptManifestEntry(nil), doc.ReadOnlyScripts...)
-	extraPath := filepath.Join(realPkgDir, workPackageReadOnlyScriptsFilename)
+	extraPath := filepath.Join(contentDir, workPackageReadOnlyScriptsFilename)
 	if eInfo, eErr := os.Lstat(extraPath); eErr == nil && eInfo.Mode().IsRegular() && eInfo.Mode()&os.ModeSymlink == 0 {
 		if extraRaw, rErr := os.ReadFile(extraPath); rErr == nil {
 			var extraDoc struct {
@@ -230,7 +256,7 @@ func loadInstalledWorkAppManifest(appID string) (workAppInstalledManifest, error
 
 	return workAppInstalledManifest{
 		AppID:           id,
-		PkgDir:          realPkgDir,
+		PkgDir:          contentDir,
 		AllowedHosts:    normalizeDomainList(doc.Session.BrowserPolicy.AllowedHosts),
 		ReadOnlyScripts: scripts,
 	}, nil
@@ -435,7 +461,7 @@ func (s *Service) issuedScriptToken(sid, appID, kind, hash string) string {
 	tokens := st.bySess[sid]
 	for i := len(tokens) - 1; i >= 0; i-- {
 		e := st.byToken[tokens[i]]
-		if e.AppID == appID && e.ScriptKind == kind && e.ExpressionHash == hash && time.Now().Before(e.ExpiresAt) {
+		if strings.EqualFold(e.AppID, strings.TrimSpace(appID)) && e.ScriptKind == kind && e.ExpressionHash == hash && time.Now().Before(e.ExpiresAt) {
 			return e.Token
 		}
 	}

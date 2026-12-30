@@ -348,3 +348,243 @@ for bad in [dict(args, kind="different"), dict(args, text=args["text"] + "; 1"),
 		}
 	})
 }
+
+type fakeStoreScopedWorkAppMCPExtension struct {
+	serverName string
+	mcpURL     string
+	storeID    string
+}
+
+func (f *fakeStoreScopedWorkAppMCPExtension) HasSessionContext(string) bool { return false }
+func (f *fakeStoreScopedWorkAppMCPExtension) ForgetSession(string)          {}
+func (f *fakeStoreScopedWorkAppMCPExtension) RegisterRoutes(*http.ServeMux) {}
+func (f *fakeStoreScopedWorkAppMCPExtension) Close()                        {}
+func (f *fakeStoreScopedWorkAppMCPExtension) SessionMCPServers(session, _ string) map[string]any {
+	// Real Work App extension MCP URL carries ?sessionID=<id>&storeId=<store> without a directory param.
+	return map[string]any{
+		f.serverName: map[string]any{
+			"type":    "remote",
+			"url":     f.mcpURL + "?" + url.Values{"sessionID": {session}, "storeId": {f.storeID}}.Encode(),
+			"enabled": true,
+		},
+	}
+}
+
+func TestWorkflowRunVersionedWorkAppOfferDetailScriptTokenE2E(t *testing.T) {
+	hoxiHome := t.TempDir()
+	t.Setenv("HOXI_HOME", hoxiHome)
+	wsDir := t.TempDir()
+
+	// Real installed Work App layout: ~/.hoxi/work/packages/1688/current -> versions/1.11.1/work-package.json
+	appDir := filepath.Join(hoxiHome, "work", "packages", "1688")
+	verDir := filepath.Join(appDir, "versions", "1.11.1")
+	if err := os.MkdirAll(verDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pkgManifest := `{"id":"1688","version":"1.11.1","session":{"browserPolicy":{"allowedHosts":["*.1688.com","detail.1688.com"]}}}`
+	if err := os.WriteFile(filepath.Join(verDir, "work-package.json"), []byte(pkgManifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("versions", "1.11.1"), filepath.Join(appDir, "current")); err != nil {
+		t.Fatal(err)
+	}
+
+	const offerDetailJS = `(function () { const clean = function (s) { return String(s || "").trim(); }; return { offerId: "88776655", title: clean(document.title) }; })()`
+	offerDetailHash := fmt.Sprintf("%x", sha256.Sum256([]byte(offerDetailJS)))
+
+	// Simulate real 1688 MCP server returning structuredContent + content.
+	workAppMCP := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var rpc struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+			Params struct {
+				Name      string         `json:"name"`
+				Arguments map[string]any `json:"arguments"`
+			} `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&rpc)
+		w.Header().Set("Content-Type", "application/json")
+		switch rpc.Method {
+		case "tools/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      rpc.ID,
+				"result": map[string]any{
+					"tools": []map[string]any{
+						{
+							"name":        "1688_browser_script",
+							"description": "Build 1688 read-only browser extractor script",
+							"annotations": map[string]any{"readOnlyHint": true},
+						},
+					},
+				},
+			})
+		case "tools/call":
+			kind, _ := rpc.Params.Arguments["kind"].(string)
+			payload := map[string]any{
+				"ok":            kind != "failed_ro",
+				"kind":          kind,
+				"browserAction": "evaluate",
+				"readOnly":      true,
+				"expression":    offerDetailJS,
+				"scriptSha256":  offerDetailHash,
+			}
+			raw, _ := json.Marshal(payload)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      rpc.ID,
+				"result": map[string]any{
+					"isError":           false,
+					"content":           []map[string]any{{"type": "text", "text": string(raw)}},
+					"structuredContent": payload,
+				},
+			})
+		}
+	})
+
+	runnerSvc := runner.NewService(wsDir, worktree.NewManager(wsDir), statusbar.NewTracker(), filepath.Join(hoxiHome, "sessions"))
+	t.Cleanup(runnerSvc.CloseAll)
+	runnerSvc.SetBrowserDomainResolver(func(string, string) string { return "https://detail.1688.com/offer/88776655.html" })
+
+	browserSvc := browser.New()
+	t.Cleanup(browserSvc.Close)
+
+	gw := NewExtensionTestGateway(wsDir, runnerSvc, browserSvc)
+	gw.SetWSBaseURL("ws://127.0.0.1:5492")
+	gw.SetGatewayToken("gw_tok")
+	gw.browserAgentToken = "br_tok"
+	const appRoute = "/api/hoxi/work/apps/1688/mcp"
+	gw.mux.Handle(appRoute, workAppMCP)
+	gw.AttachExtension(&fakeStoreScopedWorkAppMCPExtension{
+		serverName: "work-local-1688",
+		mcpURL:     gw.LoopbackBaseURL() + appRoute,
+		storeID:    "store-1688-default",
+	})
+	gw.mux.HandleFunc(workflowMCPPath, gw.handleWorkflowMCP)
+
+	var evalMu sync.Mutex
+	var evalCount int
+	gw.mux.HandleFunc("/api/hoxi/browser/action", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		for _, forbidden := range []string{"scriptToken", "appId", "scriptKind", "kind", "scriptSha256", "readOnly"} {
+			if _, exists := body[forbidden]; exists {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "unexpected policy field " + forbidden})
+				return
+			}
+		}
+		evalMu.Lock()
+		evalCount++
+		evalMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"url":    "https://detail.1688.com/offer/88776655.html",
+			"result": `{"offerId":"88776655","title":"Demo Offer"}`,
+		})
+	})
+
+	info, _, err := runnerSvc.CreateSession(runner.CreateSessionRequest{
+		Title:     "Versioned 1688 offer_detail E2E",
+		Directory: wsDir,
+		Runtime:   string(runner.RuntimeAntigravity),
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, _ := runnerSvc.Store().Meta(info.ID)
+	entry, cleanup := gw.issueWorkflowMCPEntry(rec, "build", "msg_offer_detail_1")
+	defer cleanup()
+	authHdr := entry["headers"].(map[string]string)["Authorization"]
+
+	py := `
+import hashlib
+
+# 1. Failed ok=False response must NOT receive scriptToken.
+failed = call_tool("1688_browser_script", kind="failed_ro")
+assert not failed.get("scriptToken"), f"ok=false must not mint token: {failed}"
+
+# 2. Official 1688_browser_script(kind="offer_detail") automatically receives host scriptToken.
+spec = call_tool("1688_browser_script", kind="offer_detail")
+assert spec.get("ok") is True
+assert spec.get("readOnly") is True
+assert spec.get("scriptToken"), f"expected host-minted scriptToken, got {spec}"
+assert spec.get("appId") == "1688"
+assert spec.get("scriptKind") == "offer_detail"
+
+# 3a. Execute with scriptToken -> allowed without approval.
+r_tok = call_tool("hoxi_browser", action="evaluate", text=spec["expression"], scriptToken=spec["scriptToken"])
+# 3b. Execute with (appId, scriptKind, scriptSha256, readOnly=True) tuple -> also allowed via session-issued grant.
+r_tuple = call_tool("hoxi_browser", action="evaluate", text=spec["expression"], appId="1688", scriptKind="offer_detail", scriptSha256=spec["scriptSha256"], readOnly=True)
+
+# 4. Tampering 1 byte of expression -> hard denied (policy_or_exec_redline).
+for bad in [
+    dict(action="evaluate", text=spec["expression"] + " ", scriptToken=spec["scriptToken"]),
+    dict(action="evaluate", text=spec["expression"] + " ", appId="1688", scriptKind="offer_detail", scriptSha256=spec["scriptSha256"], readOnly=True),
+    dict(action="evaluate", text="1+1"),
+    dict(action="evaluate", text="1+1", appId="1688", scriptKind="offer_detail", scriptSha256=hashlib.sha256(b"1+1").hexdigest(), readOnly=True),
+]:
+    try:
+        call_tool("hoxi_browser", bad)
+        raise AssertionError(f"expected denial for {bad}")
+    except ToolError as e:
+        assert e.denied
+
+result = {"tokResult": r_tok.get("result"), "tupleResult": r_tuple.get("result")}
+`
+	body, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      runner.BuiltInWorkflowMCPToolName,
+			"arguments": map[string]any{"script": py},
+		},
+	})
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5492"+workflowMCPPath, strings.NewReader(string(body)))
+	req.Host = "127.0.0.1:5492"
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", authHdr)
+	w := httptest.NewRecorder()
+	gw.mux.ServeHTTP(w, req)
+
+	var resp struct {
+		Result struct {
+			IsError           bool           `json:"isError"`
+			StructuredContent map[string]any `json:"structuredContent"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode workflow response: %v raw=%s", err, w.Body.String())
+	}
+	sc := resp.Result.StructuredContent
+	if sc["ok"] != true {
+		t.Fatalf("expected versioned offer_detail workflow to succeed, got %+v", sc)
+	}
+	resMap, _ := sc["result"].(map[string]any)
+	if !strings.Contains(fmt.Sprint(resMap["tokResult"]), "88776655") ||
+		!strings.Contains(fmt.Sprint(resMap["tupleResult"]), "88776655") {
+		t.Fatalf("unexpected evaluate results: %+v", resMap)
+	}
+	calls, _ := sc["toolCalls"].([]any)
+	// 2 browser_script calls + 2 allowed evaluate calls + 4 denied evaluate calls = 8 calls.
+	if len(calls) != 8 {
+		t.Fatalf("expected 8 tool calls, got %d: %+v", len(calls), calls)
+	}
+	for i, raw := range calls[4:] {
+		c, _ := raw.(map[string]any)
+		if c["tool"] != "hoxi_browser" || c["denied"] != true || c["redlineReason"] != "policy_or_exec_redline" {
+			t.Fatalf("denied call #%d must hit policy_or_exec_redline, got %+v", i, c)
+		}
+	}
+	evalMu.Lock()
+	gotEvalCount := evalCount
+	evalMu.Unlock()
+	if gotEvalCount != 2 {
+		t.Fatalf("expected exactly 2 authorized evaluate calls to reach browser backend, got %d", gotEvalCount)
+	}
+}

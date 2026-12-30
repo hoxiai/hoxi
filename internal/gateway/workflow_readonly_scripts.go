@@ -74,6 +74,18 @@ func parseWorkAppReadOnlyScriptPayload(m map[string]any) (readOnly bool, kind, e
 	return true, kind, expr, domains
 }
 
+func isWorkAppReadOnlyScriptBuilderTool(appID, toolName string) bool {
+	name := strings.TrimSpace(toolName)
+	if name == "" || appID == "" {
+		return false
+	}
+	if name == appID+"_browser_script" || name == appID+"_build_collect_script" {
+		return true
+	}
+	norm := strings.ReplaceAll(appID, "-", "_")
+	return norm != appID && (name == norm+"_browser_script" || name == norm+"_build_collect_script")
+}
+
 // maybeSignWorkAppReadOnlyScript inspects the response of an installed
 // official Work App local MCP server (work-local-<appId>). When the tool
 // explicitly declares readOnly: true with a valid collection script, the host
@@ -93,16 +105,32 @@ func (g *Gateway) maybeSignWorkAppReadOnlyScript(grant *workflowMCPGrant, entry 
 	// attest script output. Never sign a response from a network MCP server.
 	uri, local := g.isLocalGatewayLoopbackURL(entry.Endpoint.URL)
 	u, err := url.ParseRequestURI(uri)
-	if !local || err != nil || u.EscapedPath() != "/api/hoxi/work/apps/"+url.PathEscape(appID)+"/mcp" ||
-		u.Query().Get("sessionID") != grant.sessionID || u.Query().Get("directory") != grant.directory ||
-		(entry.Meta.Name != appID+"_browser_script" && entry.Meta.Name != appID+"_build_collect_script") {
+	if !local || err != nil || u.EscapedPath() != "/api/hoxi/work/apps/"+url.PathEscape(appID)+"/mcp" {
+		return res
+	}
+	q := u.Query()
+	if q.Get("sessionID") != grant.sessionID {
+		return res
+	}
+	// Real Work App extension MCP URLs carry ?sessionID=<id>&storeId=<store>
+	// without a directory param; enforce directory only when explicitly present.
+	if dirParam := q.Get("directory"); dirParam != "" && dirParam != grant.directory {
+		return res
+	}
+	if !isWorkAppReadOnlyScriptBuilderTool(appID, entry.Meta.Name) {
 		return res
 	}
 	m, ok := res.(map[string]any)
 	if !ok || len(m) == 0 {
 		return res
 	}
+	if okVal, present := m["ok"]; present && okVal != true {
+		return res
+	}
 	signMap := func(target map[string]any) (map[string]any, bool) {
+		if okVal, present := target["ok"]; present && okVal != true {
+			return target, false
+		}
 		ro, kind, expr, domains := parseWorkAppReadOnlyScriptPayload(target)
 		if !ro {
 			return target, false

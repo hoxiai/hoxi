@@ -236,7 +236,8 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 				matchedToolRoot = scope.matchedRoot
 			}
 			protectedCodeIdx := lowerTool == "hoxi_code_index" && scope.target != "" && (!scope.inReadRoot || isProtectedWorktreePath(scope.matchedRoot, scope.target))
-			if !protectedCodeIdx && isSafeReadScope(scope) {
+			if (!protectedCodeIdx && isSafeReadScope(scope)) ||
+				s.isReadToolAllowedInBoundWorkStoreTmp(effRec, effRec.WorktreePath, readRoots, req.ToolName, args) {
 				return nil
 			}
 		} else if isNativeEditToolName(lowerTool) {

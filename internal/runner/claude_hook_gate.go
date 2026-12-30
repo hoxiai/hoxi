@@ -271,7 +271,8 @@ func (s *Service) decideClaudeHookCall(r *http.Request, cred hookCredential, p c
 
 	case lowerTool == "read" || lowerTool == "notebookread":
 		readRoots, _ := s.sessionWorkspaceRoots(rec)
-		if allReadPathsSafeInRoots(baseDir, readRoots, argsMap, true) {
+		if allReadPathsSafeInRoots(baseDir, readRoots, argsMap, true) ||
+			s.isReadToolAllowedInBoundWorkStoreTmp(rec, baseDir, readRoots, p.ToolName, argsMap) {
 			return "", ""
 		}
 		if approved, reason := s.gateToolCallIn(r, cred, p.ToolName, argsMap, p.ToolUseID, p.Cwd); approved {

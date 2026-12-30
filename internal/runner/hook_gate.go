@@ -384,6 +384,7 @@ func (s *Service) decideHookCall(r *http.Request, cred hookCredential, p hookPay
 	case hookActionRead:
 		readRoots, _ := s.sessionWorkspaceRoots(rec)
 		if isReadToolAllowedInRoots(rec.WorktreePath, readRoots, p.ToolCall.Name, p.ToolCall.Args) ||
+			s.isReadToolAllowedInBoundWorkStoreTmp(rec, rec.WorktreePath, readRoots, p.ToolCall.Name, p.ToolCall.Args) ||
 			(!destructive && allPathsInSessionSharedSandbox(cred.sessionID, rec.WorktreePath, p.ToolCall.Args)) ||
 			(!destructive && isReadToolAllowedInAgyOwnBrain(rec.WorktreePath, activeConvID, p.ToolCall.Name, p.ToolCall.Args)) ||
 			(!destructive && s.hasActiveBuiltInMCP(cred.sessionID) && isReadToolAllowedInAgyOwnMCPCache(rec.WorktreePath, p.ToolCall.Name, p.ToolCall.Args)) {

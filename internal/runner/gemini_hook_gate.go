@@ -437,7 +437,8 @@ func (s *Service) decideGeminiHookCall(r *http.Request, cred hookCredential, p g
 
 	case lowerTool == "read_file" || lowerTool == "read_many_files":
 		readRoots, _ := s.sessionWorkspaceRoots(rec)
-		if allReadPathsSafeInRoots(baseDir, readRoots, argsMap, true) {
+		if allReadPathsSafeInRoots(baseDir, readRoots, argsMap, true) ||
+			s.isReadToolAllowedInBoundWorkStoreTmp(rec, baseDir, readRoots, p.ToolName, argsMap) {
 			return "allow", ""
 		}
 		if approved, reason := s.gateToolCallIn(r, cred, p.ToolName, argsMap, callID, p.Cwd); approved {

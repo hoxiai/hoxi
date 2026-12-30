@@ -218,3 +218,140 @@ func TestTrustedReadOnlyBrowserScriptTokenAndManifestVerification(t *testing.T) 
 		t.Fatalf("expected revoked token after session cleanup, got %+v", afterCleanup)
 	}
 }
+
+func TestTrustedReadOnlyBrowserScriptVersionedCurrentPackageAndStaticRules(t *testing.T) {
+	hoxiHome := t.TempDir()
+	t.Setenv("HOXI_HOME", hoxiHome)
+	wsDir := t.TempDir()
+
+	// Real production installed Work App layout:
+	// ~/.hoxi/work/packages/1688/versions/1.11.1/work-package.json
+	// ~/.hoxi/work/packages/1688/current -> versions/1.11.1
+	appDir := filepath.Join(hoxiHome, "work", "packages", "1688")
+	verDir := filepath.Join(appDir, "versions", "1.11.1")
+	if err := os.MkdirAll(filepath.Join(verDir, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("versions", "1.11.1"), filepath.Join(appDir, "current")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Includes a normal anonymous JS `function (...)` expression, which must NOT
+	// false-positive as the `Function(...)` dynamic constructor.
+	offerExpr := `(function () { const helper = function (x) { return String(x || "").trim(); }; return { title: helper(document.title) }; })()`
+	manifestScript := `(() => ({ page: document.location.pathname }))()`
+	if err := os.WriteFile(filepath.Join(verDir, "scripts", "page-scan.js"), []byte(manifestScript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rawManifest, err := json.MarshalIndent(map[string]any{
+		"id":      "1688",
+		"version": "1.11.1",
+		"session": map[string]any{
+			"browserPolicy": map[string]any{
+				"allowedHosts": []string{"*.1688.com", "detail.1688.com"},
+			},
+		},
+	}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(verDir, "work-package.json"), rawManifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(wsDir, worktree.NewManager(wsDir), statusbar.NewTracker(), filepath.Join(hoxiHome, "sessions"))
+	t.Cleanup(svc.CloseAll)
+	svc.SetBrowserDomainResolver(func(string, string) string { return "https://detail.1688.com/offer/88776655.html" })
+
+	info, _, err := svc.CreateSession(CreateSessionRequest{
+		Title:     "Versioned Work App ReadOnly Script Test",
+		Directory: wsDir,
+		Runtime:   string(RuntimeAntigravity),
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Versioned package under current -> versions/1.11.1 issues & verifies token cleanly.
+	tok, hash, err := svc.IssueTrustedReadOnlyBrowserScript(TrustedReadOnlyScriptIssueInput{
+		SessionID:  info.ID,
+		AppID:      "1688",
+		ScriptKind: "offer_detail",
+		Expression: offerExpr,
+		ReadOnly:   true,
+	})
+	if err != nil || !strings.HasPrefix(tok, trustedReadOnlyScriptTokenPrefix) || hash != sha256HexString(offerExpr) {
+		t.Fatalf("expected versioned package signing to succeed, tok=%q hash=%q err=%v", tok, hash, err)
+	}
+	browserMeta := WorkflowToolMetadata{Server: BuiltInBrowserMCPServerName, Name: BuiltInBrowserMCPToolName}
+	scope := WorkflowScopeContext{AppID: "1688", StoreID: "store-1688-default", Directory: wsDir}
+	if dec := svc.EvaluateWorkflowToolCallWithContext(info.ID, "build", browserMeta, map[string]any{
+		"action":      "evaluate",
+		"text":        offerExpr,
+		"scriptToken": tok,
+	}, scope); !dec.Allowed || dec.Classification != "trusted-readonly-script" || dec.ScriptKind != "offer_detail" {
+		t.Fatalf("expected versioned scriptToken allow, got %+v", dec)
+	}
+
+	// 2. Also compatible with readonly-scripts.json referencing a packaged file under current/.
+	extraScripts, _ := json.Marshal(map[string]any{
+		"scripts": []map[string]any{
+			{"kind": "page_scan", "readOnly": true, "file": "scripts/page-scan.js"},
+		},
+	})
+	if err := os.WriteFile(filepath.Join(verDir, "readonly-scripts.json"), extraScripts, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if dec := svc.EvaluateWorkflowToolCallWithContext(info.ID, "build", browserMeta, map[string]any{
+		"action":     "evaluate",
+		"text":       manifestScript,
+		"appId":      "1688",
+		"scriptKind": "page_scan",
+	}, scope); !dec.Allowed || dec.Classification != "trusted-readonly-script" || dec.ScriptKind != "page_scan" {
+		t.Fatalf("expected versioned manifest file allow, got %+v", dec)
+	}
+
+	// 3. Static dynamic-code checks still reject real dynamic execution while permitting `function ()`.
+	for _, forbidden := range []string{
+		`new Function("return 1")()`,
+		`Function("return 1")()`,
+		`eval("1+1")`,
+		`import("./evil.js")`,
+	} {
+		if err := ValidateReadOnlyBrowserScriptJS(forbidden); err == nil {
+			t.Errorf("expected ValidateReadOnlyBrowserScriptJS to reject %q", forbidden)
+		}
+	}
+
+	// 4. Symlink escape from packages/evil-app/current -> outside or sibling app MUST fail closed.
+	outsideDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outsideDir, "work-package.json"), rawManifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{
+		"evil-outside":  outsideDir,
+		"evil-sibling":  filepath.Join("..", "1688", "versions", "1.11.1"),
+		"evil-dangling": filepath.Join("versions", "9.9.9"),
+	} {
+		evilDir := filepath.Join(hoxiHome, "work", "packages", name)
+		if err := os.MkdirAll(evilDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Even with a stale root work-package.json, an invalid/escaping current symlink must fail closed.
+		if err := os.WriteFile(filepath.Join(evilDir, "work-package.json"), []byte(`{"id":"`+name+`"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(evilDir, "current")); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := svc.IssueTrustedReadOnlyBrowserScript(TrustedReadOnlyScriptIssueInput{
+			SessionID:  info.ID,
+			AppID:      name,
+			ScriptKind: "offer_detail",
+			Expression: offerExpr,
+			ReadOnly:   true,
+		}); err == nil {
+			t.Errorf("expected %s (current -> %s) to fail closed", name, target)
+		}
+	}
+}

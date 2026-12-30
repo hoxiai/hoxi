@@ -310,6 +310,10 @@ func (s *Service) claimOpenCodePermission(item map[string]interface{}, sessionID
 			}
 		}
 	}
+	if s.isOpenCodeReadAllowedInBoundWorkStoreTmp(sessionID, item) {
+		s.autoReplyOpenCode(id, sessionID, directory, approvalSourcePolicy, userFallback)
+		return true
+	}
 	if s.ApprovalPolicy().Mode == ApprovalModeUnattended {
 		if allow, category := unattendedDecision(item, directory); !allow && category != "" {
 			summary := permissionSummaryText(item)
