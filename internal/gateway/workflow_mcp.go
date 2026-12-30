@@ -35,6 +35,7 @@ const (
 )
 
 type workflowMCPEndpoint struct {
+	upstreamSID       string
 	ServerName        string
 	URL               string
 	Headers           map[string]string
@@ -49,9 +50,10 @@ type workflowToolEntry struct {
 }
 
 type cachedWorkflowEndpoint struct {
-	signature string
-	tools     []runner.WorkflowToolMetadata
-	fetchedAt time.Time
+	upstreamSID string
+	signature   string
+	tools       []runner.WorkflowToolMetadata
+	fetchedAt   time.Time
 }
 
 type workflowActiveCall struct {

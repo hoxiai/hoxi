@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -100,7 +101,8 @@ func extractWorkflowTimeoutMs(cfg map[string]any) int {
 }
 
 func workflowEndpointSignature(ep workflowMCPEndpoint) string {
-	return ep.ServerName + "\x00" + ep.URL
+	headers, _ := json.Marshal(ep.Headers)
+	return fmt.Sprintf("%s\x00%s\x00%x", ep.ServerName, ep.URL, sha256.Sum256(headers))
 }
 
 func workflowEndpointProbeTimeout(ep workflowMCPEndpoint) time.Duration {
@@ -131,12 +133,12 @@ func workflowEndpointProbeTimeout(ep workflowMCPEndpoint) time.Duration {
 	return d
 }
 
-func (g *Gateway) probeWorkflowEndpointWithRetry(ctx context.Context, ep workflowMCPEndpoint) ([]runner.WorkflowToolMetadata, error) {
-	epTimeout := workflowEndpointProbeTimeout(ep)
+func (g *Gateway) probeWorkflowEndpointWithRetry(ctx context.Context, ep *workflowMCPEndpoint) ([]runner.WorkflowToolMetadata, error) {
+	epTimeout := workflowEndpointProbeTimeout(*ep)
 	epCtx, cancel := context.WithTimeout(ctx, epTimeout)
 	defer cancel()
 
-	tools, err := g.listToolsFromWorkflowEndpoint(epCtx, ep)
+	tools, err := g.listWorkflowPages(epCtx, ep)
 	if err == nil {
 		return tools, nil
 	}
@@ -153,7 +155,7 @@ func (g *Gateway) probeWorkflowEndpointWithRetry(ctx context.Context, ep workflo
 		timer.Stop()
 		return nil, err
 	}
-	return g.listToolsFromWorkflowEndpoint(epCtx, ep)
+	return g.listWorkflowPages(epCtx, ep)
 }
 
 func (g *Gateway) discoverWorkflowCatalog(ctx context.Context, grant *workflowMCPGrant) []workflowToolEntry {
@@ -178,10 +180,11 @@ func (g *Gateway) discoverWorkflowCatalogDetailed(ctx context.Context, grant *wo
 
 	grant.catalogMu.Lock()
 	for i, ep := range endpoints {
-		if c, ok := grant.endpointCache[ep.ServerName]; ok &&
+		if c, ok := grant.endpointCache[ep.ServerName]; ok && !ep.fromExtension &&
 			c.signature == workflowEndpointSignature(ep) &&
 			now.Sub(c.fetchedAt) < workflowCatalogTTL {
 			perEndpoint[i] = c.tools
+			endpoints[i].upstreamSID = c.upstreamSID
 			endpointReady[i] = true
 			continue
 		}
@@ -202,7 +205,7 @@ func (g *Gateway) discoverWorkflowCatalogDetailed(ctx context.Context, grant *wo
 			wg.Add(1)
 			go func(pos int, t probeTask) {
 				defer wg.Done()
-				tools, err := g.probeWorkflowEndpointWithRetry(ctx, t.ep)
+				tools, err := g.probeWorkflowEndpointWithRetry(ctx, &t.ep)
 				if err == nil {
 					results[pos] = probeResult{idx: t.idx, ep: t.ep, tools: tools, ok: true}
 				}
@@ -221,11 +224,16 @@ func (g *Gateway) discoverWorkflowCatalogDetailed(ctx context.Context, grant *wo
 				continue
 			}
 			perEndpoint[res.idx] = res.tools
+			endpoints[res.idx] = res.ep
 			endpointReady[res.idx] = true
+			if res.ep.fromExtension {
+				continue
+			}
 			grant.endpointCache[res.ep.ServerName] = cachedWorkflowEndpoint{
-				signature: workflowEndpointSignature(res.ep),
-				tools:     append([]runner.WorkflowToolMetadata(nil), res.tools...),
-				fetchedAt: fetchedAt,
+				upstreamSID: res.ep.upstreamSID,
+				signature:   workflowEndpointSignature(res.ep),
+				tools:       append([]runner.WorkflowToolMetadata(nil), res.tools...),
+				fetchedAt:   fetchedAt,
 			}
 		}
 		grant.catalogMu.Unlock()
@@ -491,6 +499,11 @@ func (g *Gateway) sendWorkflowEndpointRPC(
 }
 
 func (g *Gateway) listToolsFromWorkflowEndpoint(ctx context.Context, ep workflowMCPEndpoint) ([]runner.WorkflowToolMetadata, error) {
+	return g.listWorkflowPages(ctx, &ep)
+}
+
+func (g *Gateway) listWorkflowPages(ctx context.Context, target *workflowMCPEndpoint) ([]runner.WorkflowToolMetadata, error) {
+	ep := *target
 	listBody, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      1,
@@ -499,7 +512,8 @@ func (g *Gateway) listToolsFromWorkflowEndpoint(ctx context.Context, ep workflow
 	})
 	type toolsListRPC struct {
 		Result struct {
-			Tools []struct {
+			NextCursor string `json:"nextCursor"`
+			Tools      []struct {
 				Name        string `json:"name"`
 				Description string `json:"description"`
 				Annotations struct {
@@ -521,16 +535,20 @@ func (g *Gateway) listToolsFromWorkflowEndpoint(ctx context.Context, ep workflow
 		return rpc, nil
 	}
 
-	status, hdr, raw, err := g.sendWorkflowEndpointRPC(ctx, ep, listBody, "")
+	status, hdr, raw, err := g.sendWorkflowEndpointRPC(ctx, ep, listBody, ep.upstreamSID)
 	if err != nil {
 		return nil, err
 	}
 	needInit := status == http.StatusNotFound || status == http.StatusBadRequest || status == http.StatusMethodNotAllowed
+	sid := hdr.Get("Mcp-Session-Id")
+	if sid == "" {
+		sid = ep.upstreamSID
+	}
 	var rpc toolsListRPC
 	if !needInit && status >= 200 && status < 300 {
 		if parsed, dErr := decodeRPC(hdr, raw); dErr == nil {
 			rpc = parsed
-			if rpc.Error != nil {
+			if rpc.Error != nil && (rpc.Error.Code == -32000 || rpc.Error.Code == -32002) && strings.Contains(strings.ToLower(rpc.Error.Message), "initializ") {
 				needInit = true
 			}
 		} else {
@@ -552,7 +570,10 @@ func (g *Gateway) listToolsFromWorkflowEndpoint(ctx context.Context, ep workflow
 		if initErr != nil || initStatus < 200 || initStatus >= 300 {
 			return nil, fmt.Errorf("initialize failed (%d)", initStatus)
 		}
-		sid := strings.TrimSpace(initHdr.Get("Mcp-Session-Id"))
+		sid = strings.TrimSpace(initHdr.Get("Mcp-Session-Id"))
+		if code, _, _, err := g.sendWorkflowEndpointRPC(ctx, ep, []byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`), sid); err != nil || code == 401 || code == 403 {
+			return nil, fmt.Errorf("notifications/initialized failed (%d)", code)
+		}
 		status, hdr, raw, err = g.sendWorkflowEndpointRPC(ctx, ep, listBody, sid)
 		if err != nil {
 			return nil, err
@@ -571,8 +592,32 @@ func (g *Gateway) listToolsFromWorkflowEndpoint(ctx context.Context, ep workflow
 	if rpc.Error != nil {
 		return nil, fmt.Errorf("tools/list JSON-RPC error (%d): %s", rpc.Error.Code, rpc.Error.Message)
 	}
-	out := make([]runner.WorkflowToolMetadata, 0, len(rpc.Result.Tools))
-	for _, t := range rpc.Result.Tools {
+	if rpc.Result.Tools == nil {
+		return nil, fmt.Errorf("invalid tools/list response")
+	}
+	all := rpc.Result.Tools
+	seen := map[string]bool{}
+	total := len(raw)
+	for cursor := rpc.Result.NextCursor; cursor != ""; cursor = rpc.Result.NextCursor {
+		if seen[cursor] || len(seen) >= 511 {
+			return nil, fmt.Errorf("incomplete tools/list: cursor cycle or page limit")
+		}
+		seen[cursor] = true
+		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": "tools/list", "id": len(seen) + 2, "params": map[string]string{"cursor": cursor}})
+		status, hdr, raw, err = g.sendWorkflowEndpointRPC(ctx, ep, body, sid)
+		total += len(raw)
+		if err != nil || status != http.StatusOK || total > 16<<20 {
+			return nil, fmt.Errorf("incomplete tools/list (HTTP %d)", status)
+		}
+		rpc, err = decodeRPC(hdr, raw)
+		if err != nil || rpc.Error != nil || rpc.Result.Tools == nil {
+			return nil, fmt.Errorf("invalid tools/list continuation")
+		}
+		all = append(all, rpc.Result.Tools...)
+	}
+	target.upstreamSID = sid
+	out := make([]runner.WorkflowToolMetadata, 0, len(all))
+	for _, t := range all {
 		name := strings.TrimSpace(t.Name)
 		if name == "" {
 			continue

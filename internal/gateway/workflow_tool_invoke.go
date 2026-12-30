@@ -109,10 +109,11 @@ func (g *Gateway) invokeWorkflowToolEntry(
 		return nil, err
 	}
 
+	cacheKey := workflowEndpointSignature(ep)
 	for attempt := 0; ; attempt++ {
-		sid := ""
+		sid := ep.upstreamSID
 		if sessionCache != nil {
-			if v, ok := sessionCache.Load(ep.ServerName); ok {
+			if v, ok := sessionCache.Load(cacheKey); ok {
 				sid, _ = v.(string)
 			}
 		}
@@ -137,15 +138,12 @@ func (g *Gateway) invokeWorkflowToolEntry(
 			}
 			sid = strings.TrimSpace(initHdr.Get("Mcp-Session-Id"))
 			if sid != "" && sessionCache != nil {
-				sessionCache.Store(ep.ServerName, sid)
+				sessionCache.Store(cacheKey, sid)
 			}
-			status, hdr, raw, err = g.sendWorkflowEndpointRPC(ctx, ep, callPayload, sid)
-			if err != nil {
-				return nil, err
-			}
+			return nil, fmt.Errorf("MCP tool %s failed (HTTP %d); not replayed, verify execution before retry", entry.Meta.Name, status)
 		}
 		if newSID := strings.TrimSpace(hdr.Get("Mcp-Session-Id")); newSID != "" && sessionCache != nil {
-			sessionCache.Store(ep.ServerName, newSID)
+			sessionCache.Store(cacheKey, newSID)
 		}
 
 		if status == http.StatusTooManyRequests {
@@ -192,6 +190,25 @@ func (g *Gateway) invokeWorkflowToolEntry(
 			return nil, fmt.Errorf("decode MCP response: %w", err)
 		}
 		if rpc.Error != nil {
+			if rpc.Error.Code == -32601 || strings.HasPrefix(strings.ToLower(rpc.Error.Message), "unknown tool") {
+				if grant != nil {
+					grant.catalogMu.Lock()
+					delete(grant.endpointCache, ep.ServerName)
+					grant.catalogMu.Unlock()
+				}
+				tools, err := g.listToolsFromWorkflowEndpoint(ctx, ep)
+				state := "absent"
+				if err != nil {
+					state = "unavailable"
+				}
+				for _, tool := range tools {
+					if tool.Name == entry.Meta.Name {
+						state = "present"
+						break
+					}
+				}
+				return nil, fmt.Errorf("MCP error (%d): refreshed catalog: %s; check current schema and execution before retry; not replayed", rpc.Error.Code, state)
+			}
 			if rpc.Error.Code == workflowJSONRPCRateLimited {
 				if attempt >= workflowMaxRateLimitRetries {
 					return nil, formatWorkflowRateLimitError(entry.Meta.Name, status, rpc.Error, raw)
