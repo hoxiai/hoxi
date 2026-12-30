@@ -5,7 +5,7 @@ Hoxi provides four browser modes in the right-hand Browser inspector and for the
 1. **Desktop Window (`window`, default)**: Opens a visible browser with a persistent Hoxi profile. Sign-ins, cookies, and extensions persist across sessions and restarts. Native file pickers/downloads and DevTools are available. Opening the inspector shows a live preview by default without resizing the window. Use the eye button to hide or show it.
 2. **Daily Chrome (`chrome`, Chrome Link extension)**: Connects to tabs in your already-open daily Chrome via the unpacked `extensions/chrome` MV3 extension. After the first 2-minute pairing code handshake, a persistent `linkToken` is saved in `chrome.storage.local` and `~/.hoxi/browser-profile/.hoxi-extension-token`, allowing one-click reconnect without entering a new code. Supports opening/switching/closing secondary tabs and automatically follows newly opened child/popup tabs (`openerTabId`).
 3. **Background (`background`)**: Runs the selected browser without a desktop window. The selection and persistent profile survive closing the browser, idle cleanup and Hoxi restarts. By default each conversation has its own isolated profile (`backgroundProfileScope: "session"`); you can opt into project-shared logins (`"project"`) in Settings › System & Runtime so conversations in the same project reuse one background profile. Sign in separately; Hoxi does not copy your daily Chrome or desktop profile.
-4. **Temporary (`headless`, also the default with `HOXI_BROWSER_HEADLESS=1` for scopes without an explicit background selection)**: Runs isolated ephemeral headless contexts with temporary profiles deleted on close or idle cleanup. Standard temporary scopes share a pooled headless Chrome host via isolated CDP `BrowserContext`s (`Target.createBrowserContext`) so multi-session automation uses a fraction of the RAM while keeping tabs, cookies, storage, and downloads completely isolated.
+4. **Temporary (`headless`, also the default with `HOXI_BROWSER_HEADLESS=1` for scopes without a saved mode)**: Runs isolated ephemeral headless contexts with temporary profiles deleted on close or idle cleanup. Standard temporary scopes share a pooled headless Chrome host via isolated CDP `BrowserContext`s (`Target.createBrowserContext`) so multi-session automation uses a fraction of the RAM while keeping tabs, cookies, storage, and downloads completely isolated.
 
 ### Choose an automation browser
 
@@ -180,8 +180,11 @@ than 0.3.1 lack the `viewport` capability and keep the real viewport.
 
 ## Tools And Isolation
 
-`diagnostics` is safe to call after an idle close. An idle Desktop Window reopens
-on `navigate` with its profile, not a persisted manual lock. During takeover,
+`diagnostics` does not start Chrome. If it reports `window` with no open tabs,
+`navigate` and `tab_new` open a visible Desktop Window with the corresponding
+desktop or store profile, even on first use. Launch failure is reported rather
+than switching to a headless profile. A restart restores the profile, not a
+persisted manual lock. During takeover,
 `diagnostics` reports `manual: true` and `manualReason` without reading the page
 or logs. `snapshot` and interactions remain blocked until control is returned.
 Login and human-verification pauses are distinct from a user takeover or Stop.
@@ -191,8 +194,9 @@ and footer controls, or `scope="full"` for the full page. For traffic captures,
 `network(resourceTypes=["Fetch","XHR"], excludeUrl="beacon,heartbeat", minBodyBytes=512, saveTo=".hoxi/tmp/offers.json")`
 writes filtered, redacted metadata and bounded previews in the caller's worktree
 and returns a summary. In workflows, use the exact official read-only collector
-expression with its host-issued `scriptToken` or registered `appId`, `kind` and
-`scriptSha256`. A hash supplied by the workflow alone does not authorize JS.
+expression as `text` with its host-issued `scriptToken` or registered `appId`,
+`scriptKind` (alias `kind`) and `scriptSha256`. Both kind fields must agree if
+present. Neither `readOnly: true` nor a self-computed hash authorizes JS.
 
 `hoxi_browser` supports SPA-resilient navigation (`navigate`, `tab_new`, `back`, `forward`, `reload` — all accepting optional `waitUntil`: `domcontentloaded`/`load`/`networkidle` and bounded `timeoutMs`: `100..30000`), pointer & form actions (`click` with actionability/occlusion checks, optional `button`/`clickCount`, and automatic `target="_blank"` tab following; `hover`; `drag`; `type` with `clear` including `contenteditable` support and trailing `key`; `select` for `<select>` dropdowns; `key`; `scroll` by coordinates or container `selector`; `dialog` to accept/dismiss JS alerts/confirms/prompts; `upload` to attach 1..10 non-secret workspace-relative files to a file input or active file chooser; and `batch` to execute 1..8 sequential same-page `click`/`type`/`select`/`key`/`hover`/`scroll`/`wait` steps with fail-fast early stop on error, dialog, popup, or URL change), Playwright-style `:has-text("...")` / `:text-is("...")` / `text=...` selectors alongside CSS / shadow `>>>` / live `@e1..@e200` refs (with immediate fail-fast reporting on invalid CSS selectors), BYOK visual grounding (`locate` with `target` description and optional 2-stage zoomed `refine`, or `target` directly on `click`/`hover`/`type`, with mandatory password/sensitive field masking and refusal), single-turn post-action observation (`includeSnapshot: true` on mutating/navigation/wait actions — and automatic on `batch` early-stop — attaching a fresh viewport `snapshot` and compact `snapshotDiff`), bounded observation (`snapshot` traversing Open Shadow DOM, Closed Shadow DOM via CDP `Accessibility.getFullAXTree`, and visible iframes; `screenshot` returning clean viewport pixels by default, `annotate: true` Set-of-Marks `@eN` markers, or `region: {x, y, width, height}` 2x zoomed crops; `diagnostics` returning sanitized console/network errors; `network` returning sanitized XHR/Fetch/Document traffic with optional `includeBody: true` redacted text/JSON previews; `downloads` tracking/waiting on browser downloads with optional `includeBody: true` redacted text/CSV/JSON previews; `wait` supporting `selector`, `text`, `url`, `state: visible|hidden|networkidle`, and up to 30s timeout), sync/async JavaScript `evaluate` (bounded `timeoutMs`: `100..25000`), tab lifecycle (`tab_new`, `tab_select`, `tab_close`, `close`), and desktop-only aggregate accuracy/latency telemetry (`GET|POST /api/hoxi/browser/metrics`, never exposed on remote tunnels).
 The Native Agent host bridge, OpenCode plugin, and per-turn loopback `hoxi-browser` MCP server (`/api/hoxi/browser/mcp`, minted with a short-lived single-session bearer token for external CLI turns in non-read-only modes) all derive scope from Hoxi's execution context, never model-supplied session IDs. The gateway resolves session handles to their owning Hoxi session ID, so agent tools and the inspector share the same browser and manual ownership. Requests with a mismatched worktree are rejected.
@@ -281,7 +285,7 @@ All mutating actions require browser permission (read-only `snapshot`, `screensh
   recording its PID (its profile directory, recorded first, is still removed).
 - DOM snapshots cover the main document, open Shadow DOM trees, and visible child iframes (up to 8 frames, including cross-origin iframes in Hoxi-managed Chrome via CDP isolated worlds), prioritizing on-screen controls. Closed Shadow DOM internals still require screenshots or coordinate interactions.
 - JavaScript `evaluate` supports both synchronous expressions and async/Promise expressions (bounded by request timeout and 64 KiB serialized output).
-- Default launch mode for new conversations can be configured globally in Settings (`window`, `background`, or `headless`, persisted in `~/.hoxi/browser-settings.json`); `HOXI_BROWSER_HEADLESS=1` still forces temporary headless mode. Background mode allocates an explicit loopback debugging port to avoid exposing `navigator.webdriver=true`.
+- Default launch mode for new conversations can be configured globally in Settings (`window`, `background`, or `headless`, persisted in `~/.hoxi/browser-settings.json`); `HOXI_BROWSER_HEADLESS=1` sets a temporary headless default and blocks explicit Desktop Window launches with an error. Background mode allocates an explicit loopback debugging port to avoid exposing `navigator.webdriver=true`.
 - UI address-bar, back/forward and reload requests opt into asynchronous navigation
   so observation and Stop loading remain responsive. Agent tools retain their
   existing synchronous contract. Chrome Link needs the updated extension reloaded

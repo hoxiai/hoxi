@@ -29,6 +29,13 @@ func (s *Service) resolveHostScope(sessionID, directory, storeID string) *scope 
 	sessionID = strings.TrimSpace(sessionID)
 	directory = strings.TrimSpace(directory)
 	storeID = strings.TrimSpace(storeID)
+	// HTTP scopes are keyed by real path even without a session resolver.
+	// Resolve aliases (e.g. /var -> /private/var) before taking the lock.
+	if directory != "" {
+		if cleanDir, err := filepath.EvalSymlinks(filepath.Clean(directory)); err == nil {
+			directory = cleanDir
+		}
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -41,12 +48,9 @@ func (s *Service) resolveHostScope(sessionID, directory, storeID string) *scope 
 		resolvedSession = "workstore_" + storeID
 	}
 	if resolvedSession != "" && s.resolveSession != nil && directory != "" {
-		if cleanDir, err := filepath.EvalSymlinks(filepath.Clean(directory)); err == nil {
-			if st, statErr := os.Stat(cleanDir); statErr == nil && st.IsDir() {
-				directory = cleanDir
-				if next, rErr := s.resolveSession(resolvedSession, directory); rErr == nil && sessionPattern.MatchString(next) {
-					resolvedSession = next
-				}
+		if st, statErr := os.Stat(directory); statErr == nil && st.IsDir() {
+			if next, rErr := s.resolveSession(resolvedSession, directory); rErr == nil && sessionPattern.MatchString(next) {
+				resolvedSession = next
 			}
 		}
 	}

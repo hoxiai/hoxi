@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -351,7 +352,7 @@ func (s *Service) requestScopeWithCaller(r *http.Request) (scopeKey, string, err
 		s.mu.Unlock()
 		return scopeKey{}, "", errSessionDeleting
 	}
-	// A live session-local takeover (including a promoted background browser)
+	// A live session-local takeover (including a background browser)
 	// must remain reachable when the store binding appears or changes. Otherwise
 	// probes would see an idle store but cold-start would hit the local lock.
 	if existing := s.scopes[key]; existing != nil && (existing.linkOnly || !existing.window || effMode != DefaultModeWindow || existing.manualReason() != "") {
@@ -364,7 +365,7 @@ func (s *Service) requestScopeWithCaller(r *http.Request) (scopeKey, string, err
 	if prefErr != nil {
 		return scopeKey{}, "", prefErr
 	}
-	wantWindow := hasPref && pref.Mode == DefaultModeWindow && os.Getenv("HOXI_BROWSER_HEADLESS") != "1"
+	wantWindow := hasPref && pref.Mode == DefaultModeWindow
 	if resolveProfile != nil || (wantWindow && pref.ProfileKey != "") {
 		if (hasPref && pref.Mode == backgroundMode) || (!wantWindow && defaultBg) {
 			return key, callerSession, nil
@@ -395,13 +396,14 @@ func (s *Service) requestScopeWithCaller(r *http.Request) (scopeKey, string, err
 }
 
 func (s *Service) acquire(ctx context.Context, key scopeKey, create bool) (*scope, error) {
-	var (
-		savedPref sessionModePreference
-		hasPref   bool
-	)
+	return s.acquireForCaller(ctx, key, key, create)
+}
+
+func (s *Service) acquireForCaller(ctx context.Context, key, caller scopeKey, create bool) (*scope, error) {
+	var pref string
 	if create {
 		var err error
-		savedPref, hasPref, err = s.savedModePreference(key)
+		pref, err = s.launchPreference(key, caller)
 		if err != nil {
 			return nil, err
 		}
@@ -421,10 +423,10 @@ func (s *Service) acquire(ctx context.Context, key scopeKey, create bool) (*scop
 			s.mu.Unlock()
 			return nil, errors.New("browser scope limit reached")
 		}
-		window, background := s.initialScopeMode(key, savedPref, hasPref)
+		mode := s.initialScopeModeLocked(key, pref)
 		life, cancel := context.WithCancel(s.ctx)
 		sc = &scope{service: s, sessionID: key.session, directory: key.directory,
-			window: window, background: background,
+			window: mode == DefaultModeWindow, background: mode == backgroundMode,
 			gate: make(chan struct{}, 1), ctx: life, cancel: cancel, tabs: make(map[string]context.Context), sessionTabs: make(map[string]string), tabOwners: make(map[string]string), tabCancels: make(map[string]context.CancelFunc), width: 1280, height: 800, scale: 1, viewports: make(map[string]viewport), ledger: s.ledger, lastUsed: s.now(), pointerHold: s.pointerHold}
 		sc.workflows = &workflowTracker{uploads: make(map[string]UploadRequest), dialogs: make(map[string]PageDialog), tabs: make(map[string]context.Context)}
 		s.scopes[key] = sc
@@ -509,6 +511,17 @@ func (s *Service) remove(key scopeKey, sc *scope) {
 }
 
 func (sc *scope) start(ctx context.Context) error {
+	if sc.window && os.Getenv("HOXI_BROWSER_HEADLESS") == "1" {
+		return errors.New("Desktop Window unavailable: HOXI_BROWSER_HEADLESS=1; disable it or explicitly select another browser mode")
+	}
+	err := sc.startBrowser(ctx)
+	if err != nil && sc.window {
+		return fmt.Errorf("cannot start Desktop Window: %w", err)
+	}
+	return err
+}
+
+func (sc *scope) startBrowser(ctx context.Context) error {
 	if sc.browser != nil && sc.browser.Err() != nil {
 		sc.resetBrowser()
 	}

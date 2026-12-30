@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/url"
-	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -281,25 +280,23 @@ func (s *Service) TriggerHandoff(req HandoffRequest) (HandoffRecord, <-chan Hand
 	sid := strings.TrimSpace(req.SessionID)
 	dir := strings.TrimSpace(req.Directory)
 
-	visiblePromoted := false
 	if !req.RestoreOnly {
-		visiblePromoted = s.freezeScopeForHandoff(sid, dir, req.URL, reason, id)
+		s.freezeScopeForHandoff(sid, dir, req.URL, reason, id)
 	}
 
 	rec := HandoffRecord{
-		ID:              id,
-		SessionID:       sid,
-		Directory:       dir,
-		AppID:           strings.TrimSpace(req.AppID),
-		StoreID:         strings.TrimSpace(req.StoreID),
-		WorkflowRunID:   strings.TrimSpace(req.WorkflowRunID),
-		Reason:          reason,
-		Status:          HandoffStatusWaitingHuman,
-		URL:             strings.TrimSpace(req.URL),
-		Title:           strings.TrimSpace(req.Title),
-		Detail:          strings.TrimSpace(req.Detail),
-		VisiblePromoted: visiblePromoted,
-		CreatedAt:       s.now().UnixMilli(),
+		ID:            id,
+		SessionID:     sid,
+		Directory:     dir,
+		AppID:         strings.TrimSpace(req.AppID),
+		StoreID:       strings.TrimSpace(req.StoreID),
+		WorkflowRunID: strings.TrimSpace(req.WorkflowRunID),
+		Reason:        reason,
+		Status:        HandoffStatusWaitingHuman,
+		URL:           strings.TrimSpace(req.URL),
+		Title:         strings.TrimSpace(req.Title),
+		Detail:        strings.TrimSpace(req.Detail),
+		CreatedAt:     s.now().UnixMilli(),
 	}
 
 	hm.mu.Lock()
@@ -324,28 +321,28 @@ func (s *Service) TriggerHandoff(req HandoffRequest) (HandoffRecord, <-chan Hand
 	return rec, entry.done
 }
 
-func (s *Service) freezeScopeForHandoff(sessionID, directory, rawURL, reason, id string) bool {
+func (s *Service) freezeScopeForHandoff(sessionID, directory, rawURL, reason, id string) {
 	if s == nil || sessionID == "" {
-		return false
+		return
 	}
 	sc := s.resolveHostScope(sessionID, directory, "")
 	if sc == nil {
-		return false
+		return
 	}
 	// Serialize with launch, teardown, explicit ownership changes and probes.
 	select {
 	case <-sc.ctx.Done():
-		return false
+		return
 	case sc.gate <- struct{}{}:
 	}
 	defer func() { <-sc.gate }()
 	if sc.closed || (sc.browser == nil && sc.extension == nil) {
-		return false
+		return
 	}
 	sc.activity.mu.Lock()
 	if sc.activity.view.Pending || (sc.manual && (sc.activity.reason != reason || sc.activity.owner.session != sessionID)) {
 		sc.activity.mu.Unlock()
-		return false
+		return
 	}
 	if sc.activity.view.Handle == "" {
 		sc.activity.view = Activity{
@@ -363,12 +360,8 @@ func (s *Service) freezeScopeForHandoff(sessionID, directory, rawURL, reason, id
 	sc.commitManualLocked(reason)
 	sc.activity.handoffID = id
 	sc.activity.mu.Unlock()
-	promoted := !sc.window && os.Getenv("HOXI_BROWSER_HEADLESS") != "1"
-	if promoted {
-		sc.setMode(true, false)
-	}
+	// Ownership changes do not turn a running headless process into a window.
 	sc.notifyControl()
-	return promoted
 }
 
 // ResumeHandoff returns browser control from the user back to Hoxi automation,

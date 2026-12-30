@@ -3,6 +3,7 @@ package browser
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -331,33 +332,20 @@ func (s *Service) noteIdleClosedLocked(key scopeKey, at time.Time, minutes int) 
 	delete(s.idleClosed, oldest)
 }
 
-// idleState is the state of a scope that does not exist. It says whether the
-// browser was stopped for inactivity until the scope is created again.
-func (s *Service) idleState(key scopeKey) State {
+func (s *Service) writeIdleState(w http.ResponseWriter, key, caller scopeKey) {
+	pref, err := s.launchPreference(key, caller)
+	if err != nil {
+		fail(w, http.StatusServiceUnavailable, err)
+		return
+	}
 	state := emptyState()
 	s.mu.Lock()
 	notice, closed := s.idleClosed[key]
-	effMode := s.effectiveDefaultModeLocked()
-	defaultBg := s.defaultBackgroundForKeyLocked(key)
+	state.Mode = s.initialScopeModeLocked(key, pref)
 	s.mu.Unlock()
-	pref, hasPref, prefErr := s.savedModePreference(key)
-	switch {
-	case prefErr != nil:
-		state.Mode = backgroundMode
-	case hasPref:
-		if pref.Mode == backgroundMode {
-			state.Mode = backgroundMode
-		} else if pref.Mode == DefaultModeWindow && os.Getenv("HOXI_BROWSER_HEADLESS") != "1" {
-			state.Mode = DefaultModeWindow
-		}
-	case defaultBg:
-		state.Mode = backgroundMode
-	case effMode == DefaultModeWindow:
-		state.Mode = DefaultModeWindow
-	}
 	if closed {
 		state.IdleClosed, state.IdleMinutes = true, notice.minutes
 	}
 	s.applyStoreMetadata(key.session, key.directory, &state)
-	return state
+	writeJSON(w, http.StatusOK, state)
 }

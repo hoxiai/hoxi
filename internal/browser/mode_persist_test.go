@@ -66,8 +66,8 @@ func TestBrowserModeAndProfileBindingPersistsAcrossRestart(t *testing.T) {
 
 	callerKey := canonicalKey(t, dir, sessionID)
 	unifiedKey := canonicalKey(t, dir, "workstore_store-1688-alpha")
-	if !s2.hasSavedWindowPreference(callerKey, unifiedKey) {
-		t.Fatal("expected hasSavedWindowPreference=true after restart so agent cold-start never downgrades to background")
+	if mode, err := s2.launchPreference(unifiedKey, callerKey); err != nil || mode != DefaultModeWindow {
+		t.Fatalf("window preference after restart: %q, %v", mode, err)
 	}
 
 	// Acquiring scope after restart restores window=true, background=false, manual=false
@@ -161,8 +161,8 @@ func TestBrowserModePersistBackgroundCorruptAndForgetCleanup(t *testing.T) {
 	if err != nil || !ok || pref.Mode != backgroundMode || pref.ProfileKey != "store-bg-7" {
 		t.Fatalf("expected persisted background preference with store-bg-7, got pref=%+v ok=%v err=%v", pref, ok, err)
 	}
-	if s2.hasSavedWindowPreference(key, canonicalKey(t, dir, "workstore_store-bg-7")) {
-		t.Fatal("explicit background preference on callerKey must not be treated as window preference")
+	if mode, err := s2.launchPreference(key, key); err != nil || mode != backgroundMode {
+		t.Fatalf("background preference after restart: %q, %v", mode, err)
 	}
 
 	// 2. Corrupt JSON preference is safely backed up instead of failing open into manual=true.

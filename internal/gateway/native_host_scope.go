@@ -109,13 +109,13 @@ func (d nativeHostDriver) BuildRequest(req agent.ModelRequest) (llm.StreamHTTPRe
 	if d.legacyScopes != nil {
 		d.applyLegacyScope(&req)
 	}
-	// The tagged v0.1.23 SDK predates the browser's network/snapshot
-	// options. Reuse the gateway schema only for an already exposed tool.
+	// Older SDKs lack network/snapshot or workflow script parameters.
+	// Reuse the gateway schema only for an already exposed tool.
 	for i, tool := range req.Tools {
 		switch tool.Name {
 		case "hoxi_browser":
 			props, _ := tool.Parameters["properties"].(map[string]any)
-			if props["minBodyBytes"] == nil {
+			if props["minBodyBytes"] == nil || props["scriptToken"] == nil {
 				req.Tools = slices.Clone(req.Tools)
 				req.Tools[i].Parameters = browserMCPToolDefinition()["inputSchema"].(map[string]any)
 			}
@@ -129,7 +129,7 @@ func (d nativeHostDriver) BuildRequest(req agent.ModelRequest) (llm.StreamHTTPRe
 func currentBrowserLoad(name string, result agent.ContentBlock) string {
 	const marker = "\ncall_host_tool name=hoxi_browser, args schema: "
 	text := result.Text
-	if result.IsError || name != "hoxi_browser" || strings.Contains(text, `"minBodyBytes"`) {
+	if result.IsError || name != "hoxi_browser" || (strings.Contains(text, `"minBodyBytes"`) && strings.Contains(text, `"scriptToken"`)) {
 		return text
 	}
 	prefix, rest, ok := strings.Cut(text, marker)

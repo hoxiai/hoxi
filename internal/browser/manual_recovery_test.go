@@ -53,8 +53,14 @@ func TestIdleClosedStoreCannotMaskLocalTakeover(t *testing.T) {
 			t.Fatalf("unexpected idle state: %v", st)
 		}
 	}
-	if !s.hasSavedWindowPreference(canonicalKey(t, dir, sid), key) {
-		t.Fatal("idle window without on-disk preferences would cold-start in another scope")
+	sc, err := s.acquire(t.Context(), key, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode := sc.mode()
+	<-sc.gate
+	if mode != DefaultModeWindow {
+		t.Fatalf("idle window without on-disk preferences would restart as %q", mode)
 	}
 }
 

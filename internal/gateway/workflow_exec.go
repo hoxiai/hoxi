@@ -48,6 +48,7 @@ type workflowCallAudit struct {
 	Domain     string `json:"domain,omitempty"`
 	Allowed    bool   `json:"allowed"`
 	Denied     bool   `json:"denied,omitempty"`
+	Redline    string `json:"redlineReason,omitempty"`
 	Error      string `json:"error,omitempty"`
 	DurationMs int64  `json:"durationMs"`
 }
@@ -393,6 +394,7 @@ func (g *Gateway) executeWorkflowCore(
 					Domain:     decision.Domain,
 					Allowed:    false,
 					Denied:     true,
+					Redline:    decision.RedlineReason,
 					Error:      decision.Reason,
 					DurationMs: time.Since(start).Milliseconds(),
 				})

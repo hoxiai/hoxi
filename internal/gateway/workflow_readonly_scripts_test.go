@@ -300,4 +300,51 @@ result = {
 	if !foundTamperDeny {
 		t.Fatalf("expected denied audit entry for tampered script, got %+v", audits)
 	}
+
+	t.Run("strict browser schema and workflow redlines", func(t *testing.T) {
+		schema := browserMCPToolDefinition()["inputSchema"].(map[string]any)
+		props := schema["properties"].(map[string]any)
+		if required := schema["required"].([]string); len(required) != 1 || required[0] != "action" {
+			t.Fatalf("workflow fields must remain optional: %v", required)
+		}
+		for _, name := range []string{"scriptToken", "appId", "kind", "scriptKind", "scriptSha256", "readOnly"} {
+			prop, _ := props[name].(map[string]any)
+			want := "string"
+			if name == "readOnly" {
+				want = "boolean"
+			}
+			if prop["type"] != want {
+				t.Fatalf("expected %s: %s, got %v", name, want, prop)
+			}
+		}
+		out := runScript(`
+spec = call_tool("1688_browser_script", mode="readonly")
+assert spec["readOnly"] is True
+args = dict(action="evaluate", text=spec["expression"], readOnly=spec["readOnly"],
+            appId=spec["appId"], scriptKind=spec["scriptKind"], scriptSha256=spec["scriptSha256"])
+result = call_tool("hoxi_browser", args)["result"]
+for bad in [dict(args, kind="different"), dict(args, text=args["text"] + "; 1"),
+            dict(action="evaluate", text="document.title")]:
+    try:
+        call_tool("hoxi_browser", bad)
+        raise AssertionError("unexpected evaluate success")
+    except ToolError as e:
+        assert e.denied
+`)
+		calls, _ := out["toolCalls"].([]any)
+		if out["ok"] != true || !strings.Contains(fmt.Sprint(out["result"]), "offer-1") || len(calls) != 5 {
+			t.Fatalf("unexpected workflow result: %v", out)
+		}
+		for _, raw := range calls[2:] {
+			call := raw.(map[string]any)
+			if call["tool"] != "hoxi_browser" || call["denied"] != true || call["redlineReason"] != "policy_or_exec_redline" {
+				t.Fatalf("expected browser policy redline: %v", call)
+			}
+		}
+		evalMu.Lock()
+		defer evalMu.Unlock()
+		if len(receivedBrowserPayloads) != gotCount+1 || receivedBrowserPayloads[gotCount]["text"] != validReadOnlyJS {
+			t.Fatal("only the original read-only expression should reach the browser")
+		}
+	})
 }

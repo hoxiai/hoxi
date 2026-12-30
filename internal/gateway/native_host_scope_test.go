@@ -149,7 +149,7 @@ func TestNativeBrowserSchemaOnWire(t *testing.T) {
 					t.Fatal("missing browser loader result or safety instructions")
 				}
 			}
-			for _, field := range []string{"scope", "maxControls", "frame", "maxTextChars", "saveTo", "waitForHiddenText", "waitForSelector", "resourceTypes", "excludeUrl", "minBodyBytes"} {
+			for _, field := range []string{"scope", "maxControls", "frame", "maxTextChars", "saveTo", "waitForHiddenText", "waitForSelector", "resourceTypes", "excludeUrl", "minBodyBytes", "scriptToken", "appId", "scriptKind", "kind", "scriptSha256", "readOnly"} {
 				if !strings.Contains(body, field) {
 					t.Errorf("missing browser parameter %s", field)
 				}
@@ -159,7 +159,7 @@ func TestNativeBrowserSchemaOnWire(t *testing.T) {
 }
 
 func TestBrowserLoadProjectionPreservesUnrelatedResults(t *testing.T) {
-	const text = "browser\ncall_host_tool name=hoxi_browser, args schema: {\"type\":\"object\"}\n\n<hoxi_tool_safety>keep</hoxi_tool_safety>"
+	const text = "browser\ncall_host_tool name=hoxi_browser, args schema: {\"type\":\"object\",\"properties\":{\"minBodyBytes\":{}}}\n\n<hoxi_tool_safety>keep</hoxi_tool_safety>"
 	load := agent.ContentBlock{Type: agent.ContentToolUse, ID: "load", Name: "load_host_tool", Input: json.RawMessage(`{"name":"hoxi_browser"}`)}
 	failed := load
 	failed.ID = "failed"
@@ -173,7 +173,7 @@ func TestBrowserLoadProjectionPreservesUnrelatedResults(t *testing.T) {
 		}},
 	}
 	got := projectHostLoads(history, currentBrowserLoad)[1].Content
-	if !strings.Contains(got[0].Text, `"minBodyBytes"`) || !strings.HasSuffix(got[0].Text, "<hoxi_tool_safety>keep</hoxi_tool_safety>") {
+	if !strings.Contains(got[0].Text, `"scriptToken"`) || !strings.HasSuffix(got[0].Text, "<hoxi_tool_safety>keep</hoxi_tool_safety>") {
 		t.Fatal("schema projection lost browser fields or safety instructions")
 	}
 	for i, b := range history[1].Content {

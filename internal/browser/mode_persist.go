@@ -155,28 +155,18 @@ func (s *Service) clearModePreference(key scopeKey) error {
 	return nil
 }
 
-// hasSavedWindowPreference reports whether callerKey or unifiedKey has a
-// persisted Desktop Window mode preference (and callerKey has not explicitly
-// opted into background mode).
-func (s *Service) hasSavedWindowPreference(callerKey, unifiedKey scopeKey) bool {
-	if s == nil || os.Getenv("HOXI_BROWSER_HEADLESS") == "1" {
-		return false
+// A session can have a window preference before the store binding exists.
+// Background preferences stay local; never apply one to a shared scope.
+func (s *Service) launchPreference(key, caller scopeKey) (string, error) {
+	pref, _, err := s.savedModePreference(key)
+	if err != nil || key == caller || pref.Mode == DefaultModeWindow {
+		return pref.Mode, err
 	}
-	if callerKey.session != "" {
-		if pref, ok, err := s.savedModePreference(callerKey); err == nil && ok {
-			return pref.Mode == DefaultModeWindow
-		}
+	local, _, err := s.savedModePreference(caller)
+	if local.Mode == DefaultModeWindow {
+		return local.Mode, nil
 	}
-	if unifiedKey.session != "" && unifiedKey != callerKey {
-		if pref, ok, err := s.savedModePreference(unifiedKey); err == nil && ok {
-			return pref.Mode == DefaultModeWindow
-		}
-	}
-	// An idle window is a restart, not a first launch. Its profile may not
-	// have had a writable preference store (or may predate persistence).
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.idleClosed[unifiedKey].window || s.idleClosed[callerKey].window
+	return pref.Mode, err
 }
 
 // effectiveProfileKey resolves the live store profile key for (sessionID, dir)
@@ -208,25 +198,19 @@ func (s *Service) effectiveProfileKey(sessionID, directory string) string {
 	return ""
 }
 
-// initialScopeMode computes the initial (window, background) launch mode for a
-// newly acquired scope using persisted preferences first and falling back to
-// global defaults.
-func (s *Service) initialScopeMode(key scopeKey, pref sessionModePreference, hasPref bool) (window, background bool) {
-	headlessForced := os.Getenv("HOXI_BROWSER_HEADLESS") == "1"
-	if hasPref {
-		switch pref.Mode {
-		case backgroundMode:
-			return false, true
-		case DefaultModeWindow:
-			if !headlessForced {
-				return true, false
-			}
-			return false, false
-		}
+// Idle diagnostics and scope creation share this decision. An idle window
+// may predate preference persistence; temporary mode has no wire value.
+func (s *Service) initialScopeModeLocked(key scopeKey, pref string) string {
+	switch {
+	case pref != "":
+		return pref
+	case s.idleClosed[key].window || s.effectiveDefaultModeLocked() == DefaultModeWindow:
+		return DefaultModeWindow
+	case s.defaultBackgroundForKeyLocked(key):
+		return backgroundMode
+	default:
+		return ""
 	}
-	background = s.defaultBackgroundForKeyLocked(key)
-	window = !background && s.effectiveDefaultModeLocked() == DefaultModeWindow
-	return window, background
 }
 
 // persistExplicitModeChange records a user UI action="mode" selection (and its

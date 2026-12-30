@@ -115,6 +115,16 @@ test("standalone browser plugin", async (t) => {
     }
   });
 
+  await t.test("workflow script fields are declared but never authorize standalone evaluate", async () => {
+    requests = []; asks = [];
+    for (const name of ["scriptToken", "appId", "scriptKind", "kind", "scriptSha256", "readOnly"]) {
+      assert.ok(hooks.tool.hoxi_browser.args[name]);
+    }
+    await assert.rejects(execute({ action: "evaluate", text: "document.title", scriptToken: "unverified" }, context), /hoxi_run_workflow/);
+    assert.equal(asks.length, 0);
+    assert.equal(requests.length, 0);
+  });
+
   await t.test("denied approvals cannot reach fetch", async () => {
     requests = [];
     await assert.rejects(execute({ action: "evaluate", text: "fetch('/delete')" }, {

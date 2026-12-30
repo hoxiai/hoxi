@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -28,27 +29,94 @@ func TestColdStartZeroTabHelpers(t *testing.T) {
 	if isNoBrowserOpenCDPError(errors.New("net::ERR_CONNECTION_REFUSED")) {
 		t.Fatal("unrelated error must not match isNoBrowserOpenCDPError")
 	}
+}
 
+func TestColdStartWindowUnavailableNeverFallsBack(t *testing.T) {
+	t.Setenv("HOXI_BROWSER_HEADLESS", "")
 	s := New()
 	defer s.Close()
-	root := filepath.Join(t.TempDir(), "browser-profile")
-	s.SetProfileRoot(root)
+	s.SetProfileRoot(filepath.Join(t.TempDir(), "browser-profile"))
+	s.SetAgentToken("secret")
+	s.SetDefaultWindowMode(true)
+	s.SetEngine(Settings{Engine: "custom", CustomExecutable: filepath.Join(t.TempDir(), "missing")})
+	s.SetProfileResolver(func(string, string) string { return "store-1688-default" })
 	dir := t.TempDir()
-	key := canonicalKey(t, dir, "workstore_store-demo-10")
-	if s.hasActiveScope(key) {
-		t.Fatal("uncreated scope must not be reported active")
+	const sid = "ses_no_window"
+	check := func(want string) {
+		t.Helper()
+		for _, action := range []string{"navigate", "tab_new"} {
+			st := decodeState(t, request(t, s, dir, sid, "action", `{"action":"diagnostics"}`, true))
+			if st["mode"] != "window" || st["manual"] != false || len(st["tabs"].([]any)) != 0 {
+				t.Fatalf("unexpected idle diagnostics: %v", st)
+			}
+			w := request(t, s, dir, sid, "action", `{"action":"`+action+`","url":"about:blank"}`, true)
+			if w.Code != 502 || !strings.Contains(w.Body.String(), "Desktop Window") || !strings.Contains(w.Body.String(), want) || len(s.scopes) != 0 {
+				t.Fatalf("%s: %d %s", action, w.Code, w.Body.String())
+			}
+		}
 	}
-	sc := &scope{service: s, sessionID: "ses_agent_cold", directory: dir}
-	if !sc.canAutoBackground() {
-		t.Fatal("expected normal session with profileRoot to allow auto background headless")
+	check(ErrEngineMissing.Error())
+	// A caller preference may predate its store binding and survive a daemon restart.
+	if err := s.saveModePreference(canonicalKey(t, dir, sid), DefaultModeWindow, ""); err != nil {
+		t.Fatal(err)
 	}
-	preview := &scope{service: s, sessionID: previewScopePrefix + "1", directory: dir}
-	if preview.canAutoBackground() {
-		t.Fatal("preview scope must not use persistent background profile")
+	t.Setenv("HOXI_BROWSER_HEADLESS", "1")
+	check("HOXI_BROWSER_HEADLESS=1")
+}
+
+func TestColdStartStoreWindowDiagnostics(t *testing.T) {
+	if os.Getenv("HOXI_BROWSER_TEST") != "1" {
+		t.Skip("set HOXI_BROWSER_TEST=1 for Desktop Window cold start")
+	}
+	t.Setenv("HOXI_BROWSER_HEADLESS", "")
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<title>Offers</title><script>document.title = localStorage.getItem('marker') || 'First'; localStorage.setItem('marker','Restored')</script>`))
+	}))
+	defer page.Close()
+	const store = "store-1688-default"
+	dir, root := t.TempDir(), filepath.Join(t.TempDir(), "browser-profile")
+	storeRoot := filepath.Join(root+"-stores", store)
+	for _, tc := range []struct{ sid, action, profileKey, profile, title string }{
+		{"ses_primary", "tab_new", "default", root, "First"},
+		{"ses_cold_window", "navigate", store, storeRoot, "First"},
+		{"ses_cold_window", "tab_new", store, storeRoot, "Restored"},
+	} {
+		sid, action := tc.sid, tc.action
+		s := New()
+		t.Cleanup(s.Close)
+		s.SetProfileRoot(root)
+		s.SetAgentToken("secret")
+		s.SetDefaultWindowMode(true)
+		s.SetProfileResolver(func(string, string) string { return tc.profileKey })
+		s.SetEnvironmentResolver(func(string, string) (StoreEnvConfig, error) { return StoreEnvConfig{StoreID: store}, nil })
+		call := func(body string) map[string]any {
+			t.Helper()
+			return decodeState(t, request(t, s, dir, sid, "action", body, true))
+		}
+		const probe = `{"action":"diagnostics"}`
+		if st := call(probe); st["mode"] != "window" || st["storeId"] != store || len(st["tabs"].([]any)) != 0 || len(s.scopes) != 0 {
+			t.Fatalf("cold diagnostics: %v", st)
+		}
+		nav := call(`{"action":"` + action + `","url":` + strconvQuote(page.URL) + `,"waitUntil":"load"}`)
+		diag := call(probe)
+		if diag["mode"] != "window" || diag["manual"] != false || diag["manualReason"] != nil || diag["storeId"] != store || diag["tabID"] == "" || len(diag["tabs"].([]any)) != 1 || diag["title"] != tc.title {
+			t.Fatalf("%s diagnostics: %v", action, diag)
+		}
+		for _, field := range []string{"mode", "manual", "manualReason", "storeId", "tabID", "tabs"} {
+			if !reflect.DeepEqual(nav[field], diag[field]) {
+				t.Fatalf("%s mismatch on %s: %v vs %v", action, field, nav, diag)
+			}
+		}
+		sc := liveScope(s, canonicalKey(t, dir, "workstore_"+tc.profileKey))
+		if sc == nil || !sc.window || sc.background || sc.pooled || !sc.persistentProfile || sc.profile != tc.profile || len(s.scopes) != 1 {
+			t.Fatal("expected only the persistent store Desktop Window")
+		}
+		s.Close()
 	}
 }
 
-func TestColdStartAutoLaunchesBackgroundHeadlessNavigateScreenshotSnapshot(t *testing.T) {
+func TestColdStartExplicitBackgroundNavigateScreenshotSnapshot(t *testing.T) {
 	if os.Getenv("HOXI_BROWSER_TEST") != "1" {
 		t.Skip("set HOXI_BROWSER_TEST=1 to run Chrome cold-start E2E test")
 	}
@@ -65,7 +133,9 @@ func TestColdStartAutoLaunchesBackgroundHeadlessNavigateScreenshotSnapshot(t *te
 	s.SetAgentToken("secret")
 	profileRoot := filepath.Join(t.TempDir(), "browser-profile")
 	s.SetProfileRoot(profileRoot)
-	s.SetDefaultWindowMode(true)
+	if err := s.SetDefaultMode(DefaultModeBackground); err != nil {
+		t.Fatal(err)
+	}
 	s.SetProfileResolver(func(sessionID, _ string) string {
 		if sessionID == "ses_cold_nav" || sessionID == "ses_cold_tabnew" || sessionID == "workstore_store-demo-10" {
 			return "store-demo-10"
@@ -91,11 +161,16 @@ func TestColdStartAutoLaunchesBackgroundHeadlessNavigateScreenshotSnapshot(t *te
 	if sc == nil {
 		t.Fatal("expected session-level scope to be created on cold start")
 	}
-	if sc.window {
-		t.Fatal("expected cold-start agent browser to launch headless (window=false) when desktop browser is not open")
-	}
-	if sc.background && sc.backgroundAccount != "store-demo-10" {
+	if sc.window || !sc.background || sc.backgroundAccount != "store-demo-10" {
 		t.Fatalf("expected background profile to inherit store-demo-10, got %q", sc.backgroundAccount)
+	}
+	rec, _ := s.TriggerHandoff(HandoffRequest{SessionID: "ses_cold_nav", Directory: dir, Reason: HandoffReasonNeedsLogin})
+	diag := decodeState(t, request(t, s, dir, "ses_cold_nav", "action", `{"action":"diagnostics"}`, true))
+	if rec.VisiblePromoted || diag["mode"] != "background" || diag["manual"] != true || diag["manualReason"] != HandoffReasonNeedsLogin {
+		t.Fatalf("handoff changed actual browser mode or lost manual reason: %v", diag)
+	}
+	if _, err := s.ResumeHandoff(rec.ID); err != nil {
+		t.Fatal(err)
 	}
 
 	// 2. Follow up immediately with screenshot.

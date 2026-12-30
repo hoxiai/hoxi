@@ -277,18 +277,9 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	// A newly started browser cannot contain the requested tab. This also
 	// disables the windowless-Chrome restart/replay path for pinned requests.
 	canColdStart := action.TabID == "" && (action.Action == "navigate" || action.Action == "tab_new")
-	autoBackground := false
-	if path == "action" && agent && canColdStart &&
-		strings.HasPrefix(key.session, "workstore_") && callerSession != "" && key.session != callerSession &&
-		s.DefaultMode() == DefaultModeWindow && !s.hasActiveScope(key) &&
-		!s.hasSavedWindowPreference(scopeKey{directory: callerDir, session: callerSession}, key) {
-		// No desktop browser or attached tab is open for this store/session,
-		// and this session has no persisted Desktop Window preference:
-		// lazy-launch a session-level background headless Chrome inheriting the
-		// Work App isolated profile instead of popping up an unwanted window.
-		key = scopeKey{directory: callerDir, session: callerSession}
-		autoBackground = true
-	}
+	// Probes and cold starts must use the same resolved scope, even before
+	// the first successful window launch has persisted a preference.
+	callerKey := scopeKey{directory: callerDir, session: callerSession}
 	reqTimeout := 30 * time.Second
 	if action.Action == "batch" {
 		reqTimeout = batchRequestTimeout(action.Steps)
@@ -316,7 +307,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	// probes (snapshot/screenshot) only inspect an already-open browser. Neither
 	// reserves a scope nor cold-starts Chrome at about:blank.
 	reserveScope := path == "action" && (canColdStart || action.Action == "control" || action.Action == "mode" || action.Action == "resize" || action.Action == "pair")
-	sc, err := s.acquire(ctx, key, reserveScope)
+	sc, err := s.acquireForCaller(ctx, key, callerKey, reserveScope)
 	if err != nil {
 		fail(w, 503, err)
 		return
@@ -334,7 +325,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 409, errors.New("browser not started; navigate to a URL first"))
 			return
 		}
-		writeJSON(w, 200, s.idleState(key))
+		s.writeIdleState(w, key, callerKey)
 		return
 	}
 	// Every request counts as use, including the inspector's state poll: it
@@ -384,7 +375,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.remove(key, sc)
-		writeJSON(w, 200, s.idleState(key))
+		s.writeIdleState(w, key, callerKey)
 		return
 	}
 	if path == "action" && action.Action == "pair" {
@@ -469,19 +460,9 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if action.Window != nil && sc.browser == nil && !sc.background {
 			sc.setMode(*action.Window, false)
-		} else if autoBackground && sc.browser == nil && !sc.background {
-			sc.setMode(false, sc.canAutoBackground())
 		}
 		wasStopped := sc.browser == nil
 		if err = sc.start(ctx); err != nil {
-			if autoBackground && sc.background && (errors.Is(err, errKeychainLocked) || errors.Is(err, errKeychainUnavailable) || errors.Is(err, errBackgroundBusy)) {
-				// Fallback to temporary headless Chrome if persistent background
-				// profile cannot acquire keychain/lock during agent cold start.
-				sc.setMode(false, false)
-				err = sc.start(ctx)
-			}
-		}
-		if err != nil {
 			updateMetricMode()
 			if errors.Is(err, errKeychainLocked) || errors.Is(err, errKeychainUnavailable) {
 				// No browser was launched. Preserve the selected mode and any
@@ -573,15 +554,9 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			if preState, preErr := sc.state(opctx); preErr != nil || len(preState.Tabs) == 0 {
 				sc.resetBrowser()
 				if startErr := sc.start(ctx); startErr != nil {
-					if agent && sc.background && (errors.Is(startErr, errKeychainLocked) || errors.Is(startErr, errKeychainUnavailable) || errors.Is(startErr, errBackgroundBusy)) {
-						sc.setMode(false, false)
-						startErr = sc.start(ctx)
-					}
-					if startErr != nil {
-						updateMetricMode()
-						fail(w, 502, startErr)
-						return
-					}
+					updateMetricMode()
+					fail(w, 502, startErr)
+					return
 				}
 				updateMetricMode()
 				stop()
@@ -642,7 +617,9 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		)
 		if err != nil && canColdStart && isNoBrowserOpenCDPError(err) {
 			sc.resetBrowser()
-			if startErr := sc.start(ctx); startErr == nil {
+			if startErr := sc.start(ctx); startErr != nil {
+				err = startErr
+			} else {
 				stop()
 				opcancel()
 				opctx, opcancel = context.WithCancel(sc.browser)

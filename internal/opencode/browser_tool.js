@@ -59,6 +59,12 @@ export function createBrowserTool() {
     files: tool.schema.array(tool.schema.string()).min(1).max(10).optional().describe("1..10 workspace-relative non-secret file paths for action='upload'"),
     steps: tool.schema.array(batchStepSchema).min(1).max(8).optional().describe("1..8 sequential same-page UI steps for action='batch' (click, type, select, key, hover, scroll, wait); stops early on error, dialog, popup, or URL change"),
     text: tool.schema.string().optional().describe("Text to type, option value/label for select, visible text for wait, method/status filter for network, filename filter for downloads, prompt reply for dialog, or sync/async JS expression for evaluate"),
+    scriptToken: tool.schema.string().optional().describe("hoxi_run_workflow evaluate only: host-issued token for the exact spec.expression passed as text"),
+    appId: tool.schema.string().optional().describe("Workflow evaluate: installed Work App ID"),
+    scriptKind: tool.schema.string().optional().describe("Workflow evaluate: registered Work App script kind"),
+    kind: tool.schema.string().optional().describe("Workflow evaluate: alias of scriptKind; both must match if supplied"),
+    scriptSha256: tool.schema.string().regex(/^[0-9a-fA-F]{64}$/).optional().describe("Workflow evaluate: original digest from the app with appId and kind; a hash alone never authorizes JS"),
+    readOnly: tool.schema.boolean().optional().describe("Workflow evaluate: optional true from the Work App spec; does not grant permission"),
     frame: tool.schema.string().max(512).optional().describe("Optional target frame for action='evaluate' (matches snapshot iframe:<host> label, URL substring, or exact frameId)"),
     saveTo: tool.schema.string().max(512).optional().describe("Optional workspace-relative path under .hoxi/tmp/ for action='evaluate' or action='network' to write redacted/large JSON to disk and return a compact summary"),
     maxTextChars: tool.schema.number().int().min(1).max(65536).optional().describe("Optional max visible text chars returned in snapshot.text (1..65536) without dropping controls"),
@@ -98,6 +104,9 @@ export function createBrowserTool() {
     async execute(input, context) {
       // Strip unknown fields, including any model-supplied scope or manual override.
       const action = schema.parse(input);
+      if (["scriptToken", "appId", "scriptKind", "kind", "scriptSha256", "readOnly"].some(key => action[key] !== undefined)) {
+        throw new Error("Work App script metadata is only valid inside hoxi_run_workflow");
+      }
       if (!context.sessionID || !context.directory) throw new Error("Browser session scope is required");
       const rawBase = process.env.HOXI_BROWSER_URL || process.env.HOXI_GATEWAY_URL;
       if (!rawBase || !process.env.HOXI_BROWSER_TOKEN) {
