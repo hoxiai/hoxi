@@ -345,13 +345,13 @@ func TestSessionDeniedToolReasonFoldedKeysAndComputerBatch(t *testing.T) {
 		{"mcp_call_tool targeting hoxi_app_invoke", "mcp_call_tool", map[string]interface{}{"server": "hoxi-app-mesh", "tool": "hoxi_app_invoke"}},
 		{"mcp__ prefixed hoxi_app_ask", "mcp__hoxi-app-mesh__hoxi_app_ask", map[string]interface{}{}},
 		{"call_mcp_tool colliding ToolName fails closed", "call_mcp_tool", map[string]interface{}{"ServerName": "hoxi-app-mesh", "ToolName": "safe_read", "toolName": "hoxi_app_ask"}},
-		{"call_mcp_tool targeting publish blocked by mcp:publish", "call_mcp_tool", map[string]interface{}{"ServerName": "shopark", "ToolName": "shopark_product_publish"}},
+		{"call_mcp_tool targeting publish blocked by mcp:publish", "call_mcp_tool", map[string]interface{}{"ServerName": "storeapp", "ToolName": "storeapp_product_publish"}},
 	} {
 		if _, denied := sessionDeniedToolReason(recDelegated, tc.tool, tc.args); !denied {
 			t.Errorf("%s: expected deny, got allow", tc.name)
 		}
 	}
-	if reason, denied := sessionDeniedToolReason(recDelegated, "call_mcp_tool", map[string]interface{}{"ServerName": "shopark", "ToolName": "shopark_orders_list"}); denied {
+	if reason, denied := sessionDeniedToolReason(recDelegated, "call_mcp_tool", map[string]interface{}{"ServerName": "storeapp", "ToolName": "storeapp_orders_list"}); denied {
 		t.Fatalf("expected non-denied read MCP tool to be allowed, got deny: %q", reason)
 	}
 }

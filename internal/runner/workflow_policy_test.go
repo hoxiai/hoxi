@@ -411,7 +411,7 @@ func TestWorkflowPolicyBrowserReadOnlyAndHardRedlineWithoutScope(t *testing.T) {
 
 	// 4. hoxi_app_ask is hard-denied inside workflow scripts to prevent recursive cross-app agent loops.
 	appAskMeta := WorkflowToolMetadata{Server: "hoxi-app-mesh", Name: "hoxi_app_ask"}
-	if d := svc.EvaluateWorkflowToolCallWithContext(info.ID, "build", appAskMeta, map[string]any{"targetAppId": "shopark", "goal": "list orders"}, noScopeSuspend); d.Allowed || d.RequiresApproval || d.RedlineReason != "policy_or_exec_redline" {
+	if d := svc.EvaluateWorkflowToolCallWithContext(info.ID, "build", appAskMeta, map[string]any{"targetAppId": "storeapp", "goal": "list orders"}, noScopeSuspend); d.Allowed || d.RequiresApproval || d.RedlineReason != "policy_or_exec_redline" {
 		t.Fatalf("expected hoxi_app_ask hard-denied inside workflow, got %+v", d)
 	}
 }

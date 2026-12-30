@@ -283,28 +283,28 @@ describe("MCP tool display", () => {
       input: {
         ServerName: "hoxi-app-mesh",
         ToolName: "hoxi_apps_discover",
-        Arguments: { appId: "shopark", capability: "commerce." },
+        Arguments: { appId: "storeapp", capability: "commerce." },
       },
     });
     assertEqual(formatToolDisplayName(appDiscoverCall.tool, appDiscoverCall), zh.actionAppDiscover);
-    assertEqual(extractDescription(appDiscoverCall), "shopark · commerce.");
+    assertEqual(extractDescription(appDiscoverCall), "storeapp · commerce.");
 
     const appInvokeCall = mkTool("mcp__hoxi-app-mesh__hoxi_app_invoke", {
       input: {
-        targetAppId: "shopark",
+        targetAppId: "storeapp",
         capability: "commerce.product.import",
         accountRef: "acct_0123456789abcdef",
       },
     });
     assertEqual(formatToolDisplayName(appInvokeCall.tool, appInvokeCall), zh.actionAppInvoke);
-    assertEqual(extractDescription(appInvokeCall), "shopark · commerce.product.import");
+    assertEqual(extractDescription(appInvokeCall), "storeapp · commerce.product.import");
 
     const appAskCall = mkTool("call_mcp_tool", {
       input: {
         ServerName: "hoxi-app-mesh",
         ToolName: "hoxi_app_ask",
         Arguments: {
-          targetAppId: "shopark",
+          targetAppId: "storeapp",
           accessMode: "read",
           goal: "Summarize yesterday unshipped orders",
         },
@@ -312,16 +312,16 @@ describe("MCP tool display", () => {
     });
     assertEqual(kiloToolIconName(appAskCall.tool, appAskCall), "task");
     assertEqual(formatToolDisplayName(appAskCall.tool, appAskCall), zh.actionAppAsk);
-    assertEqual(extractDescription(appAskCall), "shopark · read — Summarize yesterday unshipped orders");
+    assertEqual(extractDescription(appAskCall), "storeapp · read — Summarize yesterday unshipped orders");
   });
 
   it("parses structured hoxi-app-mesh tool results safely and supports extension @mention items", () => {
     const askPart = mkTool("call_mcp_tool", {
-      input: { ServerName: "hoxi-app-mesh", ToolName: "hoxi_app_ask", Arguments: { targetAppId: "shopark", goal: "check" } },
+      input: { ServerName: "hoxi-app-mesh", ToolName: "hoxi_app_ask", Arguments: { targetAppId: "storeapp", goal: "check" } },
       output: JSON.stringify({
         ok: true,
-        targetAppId: "shopark",
-        targetApp: "ShopArk",
+        targetAppId: "storeapp",
+        targetApp: "StoreApp",
         accountLabel: "US Store",
         targetSessionId: "ses_target_42",
         accessMode: "read",
@@ -333,46 +333,46 @@ describe("MCP tool display", () => {
     const parsedAsk = parseAppMeshToolPayload(askPart);
     assertTrue(parsedAsk !== null, "expected parsed hoxi_app_ask payload");
     assertEqual(parsedAsk!.kind, "hoxi_app_ask");
-    assertEqual(parsedAsk!.targetApp, "ShopArk");
+    assertEqual(parsedAsk!.targetApp, "StoreApp");
     assertEqual(parsedAsk!.accountLabel, "US Store");
     assertEqual(parsedAsk!.targetSessionId, "ses_target_42");
     assertEqual(parsedAsk!.pendingApprovalsCount, 1);
 
     const invokePart = mkTool("mcp__hoxi-app-mesh__hoxi_app_invoke", {
-      input: { targetAppId: "shopark", capability: "commerce.product.import" },
+      input: { targetAppId: "storeapp", capability: "commerce.product.import" },
       output: JSON.stringify({
         ok: true,
-        targetAppId: "shopark",
+        targetAppId: "storeapp",
         capability: "commerce.product.import",
         access: "write_draft",
-        uiTarget: { deepLink: "hoxi://app/shopark/products", tabId: "products" },
+        uiTarget: { deepLink: "hoxi://app/storeapp/products", tabId: "products" },
         entityUris: ["hoxi://workspace/product/lamp", "https://evil.example/ignored"],
         result: { draftId: "drf_1" },
       }),
     });
     const parsedInvoke = parseAppMeshToolPayload(invokePart);
     assertTrue(parsedInvoke !== null, "expected parsed hoxi_app_invoke payload");
-    assertEqual(parsedInvoke!.uiTarget?.appId, "shopark");
+    assertEqual(parsedInvoke!.uiTarget?.appId, "storeapp");
     assertEqual(parsedInvoke!.uiTarget?.tabId, "products");
     assertEqual(parsedInvoke!.entityUris?.length, 1);
 
     const evilLinkPart = mkTool("mcp__hoxi-app-mesh__hoxi_app_invoke", {
-      input: { targetAppId: "shopark", capability: "commerce.product.import" },
+      input: { targetAppId: "storeapp", capability: "commerce.product.import" },
       output: JSON.stringify({
         ok: true,
-        targetAppId: "shopark",
+        targetAppId: "storeapp",
         uiTarget: { deepLink: "javascript:alert(1)" },
       }),
     });
     assertEqual(parseAppMeshToolPayload(evilLinkPart)?.uiTarget, undefined);
 
     const suggestions = buildMentionSuggestions({
-      query: "shop",
+      query: "store",
       subagents: [],
-      extraItems: [{ type: "context", label: "@app:shopark", detail: "ShopArk", insertText: "@app:shopark " }],
+      extraItems: [{ type: "context", label: "@app:storeapp", detail: "StoreApp", insertText: "@app:storeapp " }],
       contextItems: [{ type: "context", label: "@changes", detail: "Changes", insertText: "@changes " }],
       files: [],
     });
-    assertEqual(suggestions[0]?.label, "@app:shopark");
+    assertEqual(suggestions[0]?.label, "@app:storeapp");
   });
 });
