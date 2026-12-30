@@ -31,6 +31,7 @@ const BUILTIN_MCP_TOOLS = new Set([
   "hoxi_browser",
   "hoxi_ask_question",
   "hoxi_run_workflow",
+  "hoxi_policy_status",
   "hoxi_code_index",
   "hoxi_computer",
   "hoxi_image",
@@ -531,6 +532,20 @@ function resolveBuiltinMcpDisplay(parsed: ParsedMcpToolCall): McpToolDisplay | n
         action: t("toolCard.actionWorkflow"),
         label,
         full: rawDesc || label,
+        server: parsed.server,
+        toolName: parsed.toolName,
+        builtinTool: parsed.builtinTool,
+      };
+    }
+    case "hoxi_policy_status": {
+      const target = [asTrimmedString(args.appId), asTrimmedString(args.storeId)]
+        .filter(Boolean)
+        .join(" · ");
+      return {
+        icon: "mcp",
+        action: t("toolCard.actionPolicyStatus"),
+        label: truncateText(target, 48),
+        full: target,
         server: parsed.server,
         toolName: parsed.toolName,
         builtinTool: parsed.builtinTool,

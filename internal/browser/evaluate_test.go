@@ -587,14 +587,18 @@ func TestChromeEvaluateCrossOriginIframeAndSaveTo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	childHostPort := childURL.Host
+	// Use localhost vs 127.0.0.1 so Chromium runs the child iframe in a genuine
+	// cross-site out-of-process iframe (OOPIF), exercising OOPIF attach/detach
+	// without closing the live iframe target across repeated evaluations.
+	childHostPort := "localhost:" + childURL.Port()
+	childOOPIFBase := "http://" + childHostPort
 
 	parentSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = fmt.Fprintf(w, `<!doctype html><html><body>
 			<h1>Work Shell</h1>
 			<iframe id="biz-frame" name="bizFrame" src="%s/orders?tab=pending" width="600" height="300"></iframe>
-		</body></html>`, childSrv.URL)
+		</body></html>`, childOOPIFBase)
 	}))
 	defer parentSrv.Close()
 

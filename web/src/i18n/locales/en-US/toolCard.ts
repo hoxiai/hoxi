@@ -61,6 +61,7 @@ export const toolCard = {
   actionAppDiscover: "Discover apps",
   actionAppInvoke: "Call app",
   actionAppAsk: "Ask app",
+  actionPolicyStatus: "Policy status",
   appMeshOpenSession: "Open target session",
   appMeshOpenTarget: "Open in app",
   appMeshPendingApprovals: "{count} pending approval",

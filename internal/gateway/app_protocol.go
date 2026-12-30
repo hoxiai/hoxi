@@ -86,6 +86,9 @@ func isDesktopOnlyManagementPath(p string) bool {
 	if p == "/api/hoxi/workflows" || strings.HasPrefix(p, "/api/hoxi/workflows/") {
 		return true
 	}
+	if p == "/api/hoxi/work/app-mesh" || strings.HasPrefix(p, "/api/hoxi/work/app-mesh/") {
+		return true
+	}
 	return false
 }
 

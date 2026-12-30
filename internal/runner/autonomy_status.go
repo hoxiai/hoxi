@@ -105,18 +105,45 @@ func (s *Service) AutonomyPolicyStatus(appID, storeID, pinnedLeaseID string) Aut
 	})
 
 	primary := matches[0]
+	// Only aggregate scopes/domains from active leases that still have usable
+	// daily quota (or fall back to the primary lease when all active leases are
+	// exhausted) so an exhausted lease's scopes never falsely authorize actions
+	// against a different active lease's remaining quota.
+	eligible := matches
+	if primary.remaining > 0 {
+		eligible = make([]activeMatch, 0, len(matches))
+		for _, m := range matches {
+			if m.remaining > 0 {
+				eligible = append(eligible, m)
+			}
+		}
+	} else {
+		eligible = matches[:1]
+	}
+
 	scopeSet := make(map[string]bool)
 	domainSet := make(map[string]bool)
-	for _, m := range matches {
+	browserAutoSubmit := false
+	interactiveMode := s.ApprovalPolicy().Mode != ApprovalModeUnattended
+	for _, m := range eligible {
+		leaseHasSubmit := false
+		leaseHasDomain := false
 		for _, act := range m.lease.AllowedActions {
 			if norm := strings.ToLower(strings.TrimSpace(act)); norm != "" {
 				scopeSet[norm] = true
+				if norm == "browser.click" || norm == "browser.submit" {
+					leaseHasSubmit = true
+				}
 			}
 		}
 		for _, dom := range m.lease.AllowedDomains {
 			if norm := strings.ToLower(strings.TrimSpace(dom)); norm != "" {
 				domainSet[norm] = true
+				leaseHasDomain = true
 			}
+		}
+		if interactiveMode && m.remaining > 0 && leaseHasDomain && leaseHasSubmit {
+			browserAutoSubmit = true
 		}
 	}
 
@@ -138,14 +165,6 @@ func (s *Service) AutonomyPolicyStatus(appID, storeID, pinnedLeaseID string) Aut
 	out.AllowedScopes = scopes
 	out.AllowedDomains = domains
 	out.RemainingDailyQuota = primary.remaining
-
-	// Browser auto-submit requires an active lease with remaining daily quota,
-	// non-empty domain allowlist, interactive policy mode (not unattended), and
-	// explicit click/submit browser scope authorization.
-	if out.RemainingDailyQuota > 0 && len(out.AllowedDomains) > 0 &&
-		s.ApprovalPolicy().Mode != ApprovalModeUnattended &&
-		(scopeSet["browser.click"] || scopeSet["browser.submit"]) {
-		out.BrowserAutoSubmitAuthorized = true
-	}
+	out.BrowserAutoSubmitAuthorized = browserAutoSubmit
 	return out
 }

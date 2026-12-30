@@ -357,17 +357,60 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 		}
 	}
 	if agent && path == "action" && (waitHiddenText != "" || waitSel != "") {
-		if waitHiddenText != "" {
-			_, _ = sc.extension.call(ctx, struct {
-				Action
-				Activity bool `json:"agentActivity,omitempty"`
-			}{Action{Action: "wait", Text: waitHiddenText, State: "hidden", TimeoutMs: a.TimeoutMs}, false})
-		}
-		if waitSel != "" {
-			_, _ = sc.extension.call(ctx, struct {
-				Action
-				Activity bool `json:"agentActivity,omitempty"`
-			}{Action{Action: "wait", Selector: waitSel, State: "visible", TimeoutMs: a.TimeoutMs}, false})
+		if sc.manual || sc.controlPending() {
+			result["postWait"] = map[string]any{"matched": false, "interrupted": true, "waitedMs": 0}
+		} else {
+			waitStart := time.Now()
+			budgetMs := a.TimeoutMs
+			if budgetMs <= 0 {
+				budgetMs = 5000
+			}
+			deadline := waitStart.Add(time.Duration(budgetMs) * time.Millisecond)
+			matched := true
+			runWaitStep := func(step Action) (bool, error) {
+				remMs := int(time.Until(deadline).Milliseconds())
+				if remMs <= 0 {
+					return false, nil
+				}
+				step.TimeoutMs = remMs
+				res, wErr := sc.extension.call(ctx, struct {
+					Action
+					Activity bool `json:"agentActivity,omitempty"`
+				}{step, false})
+				if wErr != nil {
+					return false, wErr
+				}
+				if wRes, ok := res["wait"].(map[string]any); ok {
+					if m, ok := wRes["matched"].(bool); ok {
+						return m, nil
+					}
+				}
+				return true, nil
+			}
+			if waitHiddenText != "" {
+				okStep, wErr := runWaitStep(Action{Action: "wait", Text: waitHiddenText, State: "hidden"})
+				if wErr != nil {
+					fail(w, 409, wErr)
+					return
+				}
+				matched = matched && okStep
+			}
+			if matched && waitSel != "" {
+				if sc.manual || sc.controlPending() {
+					matched = false
+				} else {
+					okStep, wErr := runWaitStep(Action{Action: "wait", Selector: waitSel, State: "visible"})
+					if wErr != nil {
+						fail(w, 409, wErr)
+						return
+					}
+					matched = matched && okStep
+				}
+			}
+			result["postWait"] = map[string]any{
+				"matched":  matched,
+				"waitedMs": int(time.Since(waitStart).Milliseconds()),
+			}
 		}
 	}
 	if cropRegion != nil {

@@ -141,6 +141,54 @@ func TestAutonomyPolicyStatusRedactionQuotaAndKillSwitch(t *testing.T) {
 		t.Fatalf("expected kill switch to report inactive+halted, got %+v", stKilled)
 	}
 
+	// 6b. Multi-lease regression: exhausted browser.click lease MUST NOT combine
+	// with a separate fresh browser.type lease to report browserAutoSubmitAuthorized=true.
+	leaseExhausted, err := svc.SignAutonomyLease(AutonomyLeaseInput{
+		AppID:          "1688",
+		StoreID:        "store-1688-multi",
+		AllowedDomains: []string{"*.1688.com"},
+		AllowedActions: []string{"browser.click"},
+		MaxItemsPerRun: 1,
+		MaxDailyWrites: 1,
+		ExpiresAt:      expires,
+	}, "desktop")
+	if err != nil {
+		t.Fatalf("SignAutonomyLease exhausted: %v", err)
+	}
+	decExhaust := svc.EvaluateAutonomyAction(AutonomyActionRequest{
+		SessionID: info.ID, Directory: wsDir, RunID: "run_multi_1",
+		AppID: "1688", StoreID: "store-1688-multi", LeaseID: leaseExhausted.ID,
+		Domain: "https://work.1688.com/offer/list",
+		Tool:   BuiltInBrowserMCPToolName,
+		Arguments: map[string]any{
+			"action": "click", "selector": "@e1",
+		},
+		ConsumeQuota: true,
+	})
+	if !decExhaust.Allowed {
+		t.Fatalf("expected initial click allowed: %+v", decExhaust)
+	}
+	if _, err := svc.SignAutonomyLease(AutonomyLeaseInput{
+		AppID:          "1688",
+		StoreID:        "store-1688-multi",
+		AllowedDomains: []string{"*.1688.com"},
+		AllowedActions: []string{"browser.type"},
+		MaxItemsPerRun: 5,
+		MaxDailyWrites: 10,
+		ExpiresAt:      expires,
+	}, "desktop"); err != nil {
+		t.Fatalf("SignAutonomyLease fresh type-only: %v", err)
+	}
+	stMulti := svc.AutonomyPolicyStatus("1688", "store-1688-multi", "")
+	if !stMulti.HasActiveLease || stMulti.RemainingDailyQuota != 10 || stMulti.BrowserAutoSubmitAuthorized {
+		t.Fatalf("exhausted click lease must not authorize browserAutoSubmit on fresh type-only lease: %+v", stMulti)
+	}
+	for _, sc := range stMulti.AllowedScopes {
+		if sc == "browser.click" {
+			t.Fatalf("exhausted lease scope leaked into active scopes: %+v", stMulti.AllowedScopes)
+		}
+	}
+
 	// 7. Scope ID validation rejects traversal/wildcards.
 	for _, bad := range []string{"", "../1688", "*", "1688/store", "store with space"} {
 		if IsValidAutonomyScopeID(bad) {

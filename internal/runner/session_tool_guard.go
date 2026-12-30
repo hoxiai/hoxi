@@ -192,15 +192,39 @@ func sessionDeniedToolReason(rec SessionRecord, toolName string, args map[string
 	if !actCollision {
 		act = strings.ToLower(strings.TrimSpace(foldedStringArg(effectiveArgs, "action")))
 	}
-	mcpTarget := strings.ToLower(strings.TrimSpace(foldedStringArg(args, "tool", "toolName", "tool_name", "name")))
+	isMCPWrapper := lowerTool == "mcp_call_tool" || lowerTool == "call_mcp_tool"
+	mcpTarget := ""
+	if isMCPWrapper {
+		mcpKeys := []string{"tool", "toolName", "tool_name", "name"}
+		for _, k := range mcpKeys {
+			if hasFoldedKeyCollision(args, k) {
+				return fmt.Sprintf("conflicting MCP tool arguments on %q are disabled for this session", toolName), true
+			}
+			if val := strings.ToLower(strings.TrimSpace(foldedStringArg(args, k))); val != "" {
+				if mcpTarget != "" && mcpTarget != val {
+					return fmt.Sprintf("conflicting MCP tool arguments on %q are disabled for this session", toolName), true
+				}
+				mcpTarget = val
+			}
+		}
+		if strings.HasPrefix(mcpTarget, "mcp__") {
+			if idx := strings.LastIndex(mcpTarget, "__"); idx >= 0 && idx+2 < len(mcpTarget) {
+				mcpTarget = mcpTarget[idx+2:]
+			}
+		}
+	}
 
 	for _, rule := range rec.DeniedTools {
 		r := strings.ToLower(strings.TrimSpace(rule))
 		if r == "" {
 			continue
 		}
-		if r == lowerTool || r == matchTool {
-			return fmt.Sprintf("tool %q is disabled for this session", toolName), true
+		if r == lowerTool || r == matchTool || (mcpTarget != "" && r == mcpTarget) {
+			deniedName := toolName
+			if mcpTarget != "" && r == mcpTarget {
+				deniedName = mcpTarget
+			}
+			return fmt.Sprintf("tool %q is disabled for this session", deniedName), true
 		}
 		matchedPrefix := ""
 		switch {
@@ -255,9 +279,9 @@ func sessionDeniedToolReason(rec SessionRecord, toolName string, args map[string
 				}
 			}
 		}
-		if r == "mcp:publish" && (lowerTool == "mcp_call_tool" || strings.HasPrefix(lowerTool, "mcp__")) {
+		if r == "mcp:publish" && (isMCPWrapper || strings.HasPrefix(lowerTool, "mcp__")) {
 			checkName := lowerTool
-			if lowerTool == "mcp_call_tool" && mcpTarget != "" {
+			if isMCPWrapper && mcpTarget != "" {
 				checkName = mcpTarget
 			}
 			if isHighRiskMCPToolName(checkName) {

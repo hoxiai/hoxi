@@ -331,4 +331,27 @@ func TestSessionDeniedToolReasonFoldedKeysAndComputerBatch(t *testing.T) {
 	if reason, denied := sessionDeniedToolReason(recNoType, "hoxi_computer", okBatch); denied {
 		t.Fatalf("expected non-type computer batch to be allowed, got deny: %q", reason)
 	}
+
+	// 3. DeniedTools enforces exact MCP tool targets and mcp:publish across call_mcp_tool & mcp_call_tool wrappers.
+	recDelegated := SessionRecord{
+		DeniedTools: normalizeDeniedTools([]string{"hoxi_apps_discover", "hoxi_app_invoke", "hoxi_app_ask", "mcp:publish"}),
+	}
+	for _, tc := range []struct {
+		name string
+		tool string
+		args map[string]interface{}
+	}{
+		{"call_mcp_tool targeting hoxi_app_ask", "call_mcp_tool", map[string]interface{}{"ServerName": "hoxi-app-mesh", "ToolName": "hoxi_app_ask"}},
+		{"mcp_call_tool targeting hoxi_app_invoke", "mcp_call_tool", map[string]interface{}{"server": "hoxi-app-mesh", "tool": "hoxi_app_invoke"}},
+		{"mcp__ prefixed hoxi_app_ask", "mcp__hoxi-app-mesh__hoxi_app_ask", map[string]interface{}{}},
+		{"call_mcp_tool colliding ToolName fails closed", "call_mcp_tool", map[string]interface{}{"ServerName": "hoxi-app-mesh", "ToolName": "safe_read", "toolName": "hoxi_app_ask"}},
+		{"call_mcp_tool targeting publish blocked by mcp:publish", "call_mcp_tool", map[string]interface{}{"ServerName": "shopark", "ToolName": "shopark_product_publish"}},
+	} {
+		if _, denied := sessionDeniedToolReason(recDelegated, tc.tool, tc.args); !denied {
+			t.Errorf("%s: expected deny, got allow", tc.name)
+		}
+	}
+	if reason, denied := sessionDeniedToolReason(recDelegated, "call_mcp_tool", map[string]interface{}{"ServerName": "shopark", "ToolName": "shopark_orders_list"}); denied {
+		t.Fatalf("expected non-denied read MCP tool to be allowed, got deny: %q", reason)
+	}
 }

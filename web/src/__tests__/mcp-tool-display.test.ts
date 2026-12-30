@@ -269,6 +269,16 @@ describe("MCP tool display", () => {
     assertEqual(formatToolDisplayName(questionCall.tool, questionCall), zh.actionQuestion);
     assertEqual(extractDescription(questionCall), "Store currency");
 
+    const policyCall = mkTool("call_mcp_tool", {
+      input: {
+        ServerName: "hoxi-workflow",
+        ToolName: "hoxi_policy_status",
+        Arguments: { appId: "1688", storeId: "store-1688-default" },
+      },
+    });
+    assertEqual(formatToolDisplayName(policyCall.tool, policyCall), zh.actionPolicyStatus);
+    assertEqual(extractDescription(policyCall), "1688 · store-1688-default");
+
     const appDiscoverCall = mkTool("call_mcp_tool", {
       input: {
         ServerName: "hoxi-app-mesh",

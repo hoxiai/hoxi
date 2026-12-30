@@ -384,6 +384,10 @@ func TestGuardAppProtocolFromRemoteBlocksDesktopOnlyMCPAndManagementRoutes(t *te
 		"/api/hoxi/foo/../workflows/runs",
 		"/api/hoxi/browser/handoff",
 		"/api/hoxi/browser/handoff/bhf_1/resume",
+		"/api/hoxi/work/app-mesh/mcp",
+		"/api/hoxi/work/app-mesh/peers",
+		"/api/hoxi/work/app-mesh/preauthorize",
+		"/api/hoxi/foo/../work/app-mesh/mcp",
 	}
 	for _, target := range blocked {
 		rec := httptest.NewRecorder()

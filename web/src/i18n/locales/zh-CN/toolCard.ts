@@ -62,6 +62,7 @@ export const toolCard: ToolCardI18n = {
   actionAppDiscover: "发现应用",
   actionAppInvoke: "调用应用",
   actionAppAsk: "委托应用",
+  actionPolicyStatus: "权限状态",
   appMeshOpenSession: "查看目标会话",
   appMeshOpenTarget: "打开目标页面",
   appMeshPendingApprovals: "待审批 ({count})",

@@ -505,16 +505,17 @@ export function focusFirstRunningSession(targetSessionID?: string, directory?: s
 }
 
 type OpenAppIntent = (intent: DesktopIntent) => void;
-let activeOpenAppIntent: OpenAppIntent | undefined;
+const [activeOpenAppIntent, setActiveOpenAppIntent] = createSignal<OpenAppIntent | undefined>(undefined);
 
 export function canOpenAppDeepLink(): boolean {
-  return Boolean(activeOpenAppIntent);
+  return Boolean(activeOpenAppIntent());
 }
 
 export function openAppDeepLink(appID: string, tab?: string): boolean {
   const target = appID.trim();
-  if (!target || !activeOpenAppIntent) return false;
-  activeOpenAppIntent({ action: "open-app", appID: target, ...(tab?.trim() ? { tab: tab.trim() } : {}) });
+  const handler = activeOpenAppIntent();
+  if (!target || !handler) return false;
+  handler({ action: "open-app", appID: target, ...(tab?.trim() ? { tab: tab.trim() } : {}) });
   return true;
 }
 
@@ -661,7 +662,7 @@ async function consumeAndOpenDesktopIntent(openApp?: OpenAppIntent): Promise<voi
  * re-resolves the pending link as sessions load. Returns a disposer.
  */
 export function startDeepLinkNavigation(openApp?: OpenAppIntent): () => void {
-  activeOpenAppIntent = openApp;
+  setActiveOpenAppIntent(() => openApp);
   const disposeRoot = createRoot((dispose) => {
     createEffect(() => {
       const queuedDir = pendingFocusDirectory();
@@ -704,7 +705,7 @@ export function startDeepLinkNavigation(openApp?: OpenAppIntent): () => void {
   const unsubscribe = onDesktopIntent(() => void consumeAndOpenDesktopIntent(openApp));
   void consumeAndOpenDesktopIntent(openApp);
   return () => {
-    if (activeOpenAppIntent === openApp) activeOpenAppIntent = undefined;
+    setActiveOpenAppIntent((cur) => (cur === openApp ? undefined : cur));
     unsubscribe();
     setAppLinkConfirmation(undefined);
     disposeRoot();
