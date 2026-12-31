@@ -10,7 +10,7 @@ import {
 import { t } from "../../i18n";
 
 export interface AutocompleteItem {
-  type: "file" | "command" | "context" | "subagent" | "profile";
+  type: "file" | "command" | "context" | "subagent" | "profile" | "app";
   label: string;
   detail?: string;
   insertText: string;
@@ -28,6 +28,17 @@ export interface AutocompleteItem {
     kind: DataProfileKind;
     readOnly: boolean;
     isGoPanel?: boolean;
+  };
+  app?: {
+    id: string;
+    name: string;
+    iconUrl?: string;
+    iconBg?: string;
+    iconGlyph?: string;
+    delegateEnabled?: boolean;
+    capabilityCount?: number;
+    accountCount?: number;
+    requiresAccount?: boolean;
   };
 }
 

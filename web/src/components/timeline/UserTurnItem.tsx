@@ -1,11 +1,12 @@
 // web/src/components/timeline/UserTurnItem.tsx
-import { createMemo, createSignal, Index, onCleanup, Show } from "solid-js";
+import { createMemo, createSignal, For, Index, onCleanup, Show } from "solid-js";
 import type { MessagePart } from "../../services/sse-types";
 import type { MessageTurn } from "../../store/workspace";
 import {
   canForkSession,
   canRevertSession,
   copyMessageToClipboard,
+  extractUserTurnAppMentions,
   extractUserTurnSubagent,
   forkFromMessage,
   formatContextPromptForClipboard,
@@ -24,6 +25,7 @@ import {
   workspace,
 } from "../../store/workspace";
 import { FileIcon, Icon } from "../icons";
+import { DelegatedAppBadge } from "./AppMentionPill";
 import { DelegatedAgentBadge } from "./DelegatedAgentBadge";
 import {
   ActionIconButton,
@@ -183,6 +185,7 @@ export function UserTurnItem(props: {
   };
 
   const delegatedSubagent = createMemo(() => extractUserTurnSubagent(props.turn.parts));
+  const delegatedApps = createMemo(() => extractUserTurnAppMentions(props.turn.parts));
 
   const turnSkillStatus = createMemo(() =>
     resolveTurnSkillStatus(props.allTurns, props.globalIndex, props.isSessionBusy)
@@ -201,7 +204,7 @@ export function UserTurnItem(props: {
       }`}
     >
       <div class={bubbleClass()}>
-        <Show when={Boolean(delegatedSubagent()) || Boolean(turnSkillStatus())}>
+        <Show when={Boolean(delegatedSubagent()) || delegatedApps().length > 0 || Boolean(turnSkillStatus())}>
           <div class="flex flex-wrap items-center gap-1.5">
             <Show when={delegatedSubagent()}>
               {(sub) => (
@@ -213,6 +216,9 @@ export function UserTurnItem(props: {
                 />
               )}
             </Show>
+            <For each={delegatedApps()}>
+              {(appId) => <DelegatedAppBadge appId={appId} size="sm" />}
+            </For>
             <Show when={turnSkillStatus()}>
               {(skillInfo) => {
                 const statusLabel = () => {

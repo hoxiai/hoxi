@@ -17,6 +17,15 @@ import { resolveMcpToolDisplay } from "../components/timeline/mcp-tool-display";
 import { parseAppMeshToolPayload } from "../components/timeline/AppMeshToolBody";
 import { buildMentionSuggestions } from "../components/timeline/composer-mention-helpers";
 import { summarizeStepTarget } from "../components/timeline/context-activity-summary";
+import {
+  extractRawAppMentionIds,
+  extractUserTurnAppMentions,
+  hasAppMentionSyntax,
+  registerAppMentionVisualResolver,
+  resolveAppMentionVisual,
+  serializeContextEnvelopes,
+  splitTextWithAppMentions,
+} from "../store/workspace";
 import type { MessagePart } from "../services/sse-types";
 
 type ToolPart = Extract<MessagePart, { type: "tool" }>;
@@ -369,10 +378,70 @@ describe("MCP tool display", () => {
     const suggestions = buildMentionSuggestions({
       query: "store",
       subagents: [],
-      extraItems: [{ type: "context", label: "@app:storeapp", detail: "StoreApp", insertText: "@app:storeapp " }],
+      extraItems: [
+        {
+          type: "app",
+          label: "@app:storeapp",
+          detail: "StoreApp",
+          insertText: "@app:storeapp ",
+          app: { id: "storeapp", name: "StoreApp", delegateEnabled: true, capabilityCount: 2 },
+        },
+      ],
       contextItems: [{ type: "context", label: "@changes", detail: "Changes", insertText: "@changes " }],
       files: [],
     });
+    assertEqual(suggestions[0]?.type, "app");
     assertEqual(suggestions[0]?.label, "@app:storeapp");
+    assertEqual(suggestions[0]?.app?.delegateEnabled, true);
+  });
+
+  it("splits and resolves @app:<id> mentions across ASCII/CJK boundaries while ignoring emails and quotes", () => {
+    const cjkLet = "\u8ba9";
+    const cjkEdit = "\u5e2e\u6211\u526a\u8f91\uff0c\u518d\u770b";
+    const cjkPlease = "\u8bf7";
+    const cjkSync = "\u526a\u7247\u5e76\u540c\u6b65";
+    const cjkDelegate = "\u59d4\u6258";
+    const cjkHandle = "\u5904\u7406";
+    assertTrue(hasAppMentionSyntax(`${cjkLet}@app:videoapp${cjkEdit}@app:storeapp.`));
+    assertTrue(!hasAppMentionSyntax("contact user@app:storeapp or foo@bar.com"));
+
+    assertEqual(
+      extractRawAppMentionIds(`${cjkLet}@app:videoapp${cjkEdit}@app:storeapp. ${cjkLet}@app:videoapp`).join(","),
+      "videoapp,storeapp"
+    );
+
+    const segments = splitTextWithAppMentions(`${cjkPlease}@app:videoapp${cjkSync}@app:storeapp.`);
+    assertEqual(segments.length, 5);
+    assertEqual(segments[0].type, "text");
+    assertEqual(segments[0].text, cjkPlease);
+    assertEqual(segments[1].type, "app");
+    assertEqual(segments[1].text, "@app:videoapp");
+    assertEqual(segments[1].appId, "videoapp");
+    assertEqual(segments[2].text, cjkSync);
+    assertEqual(segments[3].type, "app");
+    assertEqual(segments[3].text, "@app:storeapp");
+    assertEqual(segments[4].text, ".");
+
+    const quotedPrompt = serializeContextEnvelopes(
+      [{ version: 1, items: [{ kind: "quote", title: "Note", content: "@app:quotedapp should be ignored" }] }],
+      `${cjkDelegate}@app:videoapp${cjkHandle}`
+    );
+    const turnApps = extractUserTurnAppMentions([
+      { id: "p1", sessionID: "ses_1", messageID: "msg_1", type: "text", text: quotedPrompt },
+    ]);
+    assertEqual(turnApps.join(","), "videoapp");
+
+    const unregister = registerAppMentionVisualResolver("test-resolver", (appId) =>
+      appId === "videoapp"
+        ? { appId: "videoapp", name: "VideoApp", iconGlyph: "V", delegateEnabled: true, status: "ready" }
+        : null
+    );
+    try {
+      assertEqual(resolveAppMentionVisual("videoapp")?.name, "VideoApp");
+      assertEqual(resolveAppMentionVisual("unknown"), null);
+    } finally {
+      unregister();
+    }
+    assertEqual(resolveAppMentionVisual("videoapp"), null);
   });
 });

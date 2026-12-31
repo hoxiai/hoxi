@@ -48,6 +48,7 @@ import {
 } from "./MediaAttachmentPlayer";
 import { CollabPromptCard } from "./CollabPromptCard";
 import { UserContextBlocks } from "./UserContextBlocks";
+import { AppMentionInlineText } from "./AppMentionPill";
 import { FileIcon, Icon } from "../icons";
 import { t } from "../../i18n";
 import { formatSimpleDateTime } from "../../i18n/format";
@@ -506,7 +507,7 @@ export function UserTextPartView(props: {
                   }`}
                   style={{ "font-size": "var(--app-chat-text-size)" }}
                 >
-                  <Show when={slashCommand()} fallback={bodyText()}>
+                  <Show when={slashCommand()} fallback={<AppMentionInlineText text={bodyText()} />}>
                     {(cmd) => (
                       <>
                         <span
@@ -518,7 +519,7 @@ export function UserTextPartView(props: {
                           <Terminal size={11} class="shrink-0" />
                           <span>{cmd().command.rawToken}</span>
                         </span>
-                        {cmd().restText}
+                        <AppMentionInlineText text={cmd().restText} />
                       </>
                     )}
                   </Show>

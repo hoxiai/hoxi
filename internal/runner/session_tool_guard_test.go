@@ -58,6 +58,48 @@ func TestSessionDeniedToolReason(t *testing.T) {
 	if _, denied := sessionDeniedToolReason(recAgy, "hoxi_browser", map[string]interface{}{"Action": "click"}); !denied {
 		t.Fatal("expected PascalCase Action=click to be denied under hoxi_browser:write rule")
 	}
+
+	recReadOnlyMCP := SessionRecord{
+		DeniedTools: normalizeDeniedTools([]string{"mcp:write", "mcp:publish"}),
+	}
+	for _, allowed := range []struct {
+		tool string
+		args map[string]interface{}
+	}{
+		{"mcp_call_tool", map[string]interface{}{"tool": "commerce.order.overview"}},
+		{"mcp_call_tool", map[string]interface{}{"tool": "commerce.store.status"}},
+		{"mcp_call_tool", map[string]interface{}{"tool": "mediaapp_list_models"}},
+		{"mcp_call_tool", map[string]interface{}{"tool": "mediaapp_inspect_media", "arguments": map[string]interface{}{"filePath": "a.mp4"}}},
+		{"mcp_call_tool", map[string]interface{}{"tool": "mediaapp_describe_tool"}},
+		{"mcp_call_tool", map[string]interface{}{"tool": "app_status", "arguments": map[string]interface{}{"action": "get"}}},
+		{"mcp__work-local-app__app_get_job", map[string]interface{}{"id": "job_1"}},
+		{"mcp_list_tools", map[string]interface{}{"server": "work-local-app"}},
+	} {
+		if reason, denied := sessionDeniedToolReason(recReadOnlyMCP, allowed.tool, allowed.args); denied {
+			t.Fatalf("expected read-only MCP call %s (%+v) to be allowed, got denied: %s", allowed.tool, allowed.args, reason)
+		}
+	}
+	for _, blocked := range []struct {
+		tool string
+		args map[string]interface{}
+	}{
+		{"mcp_call_tool", map[string]interface{}{"tool": "mediaapp_create_edit_job"}},
+		{"mcp_call_tool", map[string]interface{}{"tool": "mediaapp_patch_plan"}},
+		{"mcp_call_tool", map[string]interface{}{"tool": "commerce.product.intake_draft"}},
+		{"mcp_call_tool", map[string]interface{}{"tool": "commerce.draft.publish"}},
+		{"mcp_call_tool", map[string]interface{}{"tool": "mediaapp_analyze_project"}},
+		{"mcp_call_tool", map[string]interface{}{"tool": "opaque_custom_action"}},
+		{"mcp_call_tool", map[string]interface{}{}},
+		{"mcp_call_tool", map[string]interface{}{"tool": "app_status", "arguments": map[string]interface{}{"action": "delete"}}},
+		{"mcp_call_tool", map[string]interface{}{"tool": "app_status", "arguments": map[string]interface{}{"action": "get", "Action": "delete"}}},
+		{"mcp_call_tool", map[string]interface{}{"tool": "app_status", "arguments": map[string]interface{}{"action": "get"}, "Arguments": map[string]interface{}{"action": "delete"}}},
+		{"mcp__work-local-app__app_start_job", map[string]interface{}{}},
+		{"mcp__work-local-app__app_status", map[string]interface{}{"action": "update"}},
+	} {
+		if _, denied := sessionDeniedToolReason(recReadOnlyMCP, blocked.tool, blocked.args); !denied {
+			t.Fatalf("expected mutating/unverified MCP call %s (%+v) to be denied under mcp:write", blocked.tool, blocked.args)
+		}
+	}
 }
 
 func TestClaudeAndGeminiHooksEnforceSessionDeniedTools(t *testing.T) {

@@ -64,10 +64,14 @@ function loadMentionData(
 
 export interface ContextMentionChipInfo {
   token: string;
-  kind: "terminal" | "changes" | "session" | "worktree" | "profile";
+  kind: "terminal" | "changes" | "session" | "worktree" | "profile" | "app";
   label: string;
   summary: string;
   status: "ready" | "truncated" | "empty" | "error";
+  iconUrl?: string;
+  iconBg?: string;
+  iconGlyph?: string;
+  title?: string;
 }
 
 const PROFILE_MENTION_RE =

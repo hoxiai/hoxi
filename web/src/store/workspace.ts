@@ -72,6 +72,7 @@ export type {
 } from "../services/provider-api";
 export * from "./skills";
 export * from "./terminal-context";
+export * from "./app-mention-registry";
 export * from "./telemetry";
 export * from "./session-capabilities";
 export * from "./session-transcripts";

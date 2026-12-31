@@ -6,6 +6,7 @@ import {
   canSpawnQueuedSubtask,
   canSteerSession,
   editQueuedPrompt,
+  extractRawAppMentionIds,
   isSessionBusy,
   isSessionTaskActive,
   openAttachmentContextMenu,
@@ -31,6 +32,7 @@ import {
   MediaAttachmentPlayer,
 } from "./message-stream-parts";
 import { ActionIconButton } from "./tool-card-helpers";
+import { AppMentionInlineText, DelegatedAppBadge } from "./AppMentionPill";
 import { DelegatedAgentBadge } from "./DelegatedAgentBadge";
 
 /**
@@ -61,23 +63,32 @@ export default function QueuedPromptsList(props: {
                 class="flex flex-col items-end rounded-xl transition-all"
               >
                 <div class="max-w-[85%] rounded-2xl border border-dashed border-[var(--accent-border)] bg-[var(--bg-elevated)]/85 px-4 py-3 shadow-2xs space-y-2 opacity-90">
-                  <Show when={Boolean(item.subagent) || Boolean(item.skillSelection)}>
-                    <div class="flex flex-wrap items-center gap-1.5">
-                      <Show when={item.subagent}>
-                        {(subID) => (
-                          <DelegatedAgentBadge agent={subID()} size="xs" />
-                        )}
-                      </Show>
-                      <Show when={item.skillSelection}>
-                        {(sk) => (
-                          <div class="inline-flex items-center gap-1.5 rounded-md border border-[var(--accent-border)] bg-[var(--accent-surface)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--accent-text)]">
-                            <Sparkles size={11} class="shrink-0 text-[var(--accent-primary)]" />
-                            <span>{t("skills.composerPillPrefix")}: {sk().name}</span>
+                  {(() => {
+                    const folderParsed = parseFolderReferencesFromPrompt(item.text || "", workspace.rootDir);
+                    const parsed = parseHoxiContextPrompt(folderParsed.bodyText);
+                    const queuedApps = extractRawAppMentionIds(parsed.bodyText);
+                    return (
+                      <>
+                        <Show when={Boolean(item.subagent) || queuedApps.length > 0 || Boolean(item.skillSelection)}>
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <Show when={item.subagent}>
+                              {(subID) => (
+                                <DelegatedAgentBadge agent={subID()} size="xs" />
+                              )}
+                            </Show>
+                            <For each={queuedApps}>
+                              {(appId) => <DelegatedAppBadge appId={appId} size="xs" />}
+                            </For>
+                            <Show when={item.skillSelection}>
+                              {(sk) => (
+                                <div class="inline-flex items-center gap-1.5 rounded-md border border-[var(--accent-border)] bg-[var(--accent-surface)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--accent-text)]">
+                                  <Sparkles size={11} class="shrink-0 text-[var(--accent-primary)]" />
+                                  <span>{t("skills.composerPillPrefix")}: {sk().name}</span>
+                                </div>
+                              )}
+                            </Show>
                           </div>
-                        )}
-                      </Show>
-                    </div>
-                  </Show>
+                        </Show>
                   <Show when={item.attachments.length > 0}>
                     <div class="flex flex-wrap gap-2">
                       <For each={item.attachments}>
@@ -187,35 +198,32 @@ export default function QueuedPromptsList(props: {
                   </Show>
 
                   <Show when={item.text}>
-                    {(() => {
-                      const folderParsed = parseFolderReferencesFromPrompt(item.text, workspace.rootDir);
-                      const parsed = parseHoxiContextPrompt(folderParsed.bodyText);
-                      return (
-                        <>
-                          <Show when={folderParsed.hasFolders}>
-                            <UserFolderReferenceChips
-                              folders={folderParsed.folders}
-                              activeDirectory={workspace.rootDir}
-                            />
-                          </Show>
-                          <Show when={parsed.hasContext}>
-                            <UserContextBlocks
-                              envelopes={parsed.envelopes}
-                              partId={`queued_${item.id}`}
-                            />
-                          </Show>
-                          <Show when={Boolean(parsed.bodyText)}>
-                            <div
-                              class="whitespace-pre-wrap break-words leading-[1.65] text-[var(--text-primary)] selectable-text"
-                              style={{ "font-size": "var(--app-chat-text-size)" }}
-                            >
-                              {parsed.bodyText}
-                            </div>
-                          </Show>
-                        </>
-                      );
-                    })()}
+                    <>
+                      <Show when={folderParsed.hasFolders}>
+                        <UserFolderReferenceChips
+                          folders={folderParsed.folders}
+                          activeDirectory={workspace.rootDir}
+                        />
+                      </Show>
+                      <Show when={parsed.hasContext}>
+                        <UserContextBlocks
+                          envelopes={parsed.envelopes}
+                          partId={`queued_${item.id}`}
+                        />
+                      </Show>
+                      <Show when={Boolean(parsed.bodyText)}>
+                        <div
+                          class="whitespace-pre-wrap break-words leading-[1.65] text-[var(--text-primary)] selectable-text"
+                          style={{ "font-size": "var(--app-chat-text-size)" }}
+                        >
+                          <AppMentionInlineText text={parsed.bodyText} />
+                        </div>
+                      </Show>
+                    </>
                   </Show>
+                      </>
+                    );
+                  })()}
                 </div>
 
                 {/* Queued Status & Action Bar: Queued | Send Now | Edit | Delete */}

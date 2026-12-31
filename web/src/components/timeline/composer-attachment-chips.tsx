@@ -22,6 +22,7 @@ import { t } from "../../i18n";
 import type { SkillSelection } from "../../services/api";
 import { ComposerFileChips } from "./ComposerFileChips";
 import { ComposerFolderChips } from "./ComposerFolderChips";
+import { AppMentionAvatar } from "./AppMentionPill";
 import { resolveSubagentVisual, SubagentAvatar } from "./SubagentAvatar";
 import type {
   ActiveSlashCommandInfo,
@@ -88,6 +89,8 @@ export function ComposerAutocompletePopover(props: {
                 switch (item.type) {
                   case "subagent":
                     return t("timeline.mentionGroupSubagents");
+                  case "app":
+                    return t("toolCard.appMeshMentionGroup");
                   case "profile":
                     return t("timeline.mentionGroupProfiles");
                   case "context":
@@ -129,6 +132,15 @@ export function ComposerAutocompletePopover(props: {
                     <span class="flex w-full items-center gap-2 min-w-0 font-mono">
                       {item.type === "subagent" ? (
                         <SubagentAvatar agent={item.subagent?.id || item.label} size="xs" />
+                      ) : item.type === "app" ? (
+                        <AppMentionAvatar
+                          appId={item.app?.id || item.label.replace(/^@app:/i, "")}
+                          name={item.app?.name}
+                          iconUrl={item.app?.iconUrl}
+                          iconBg={item.app?.iconBg}
+                          iconGlyph={item.app?.iconGlyph}
+                          size={16}
+                        />
                       ) : item.type === "profile" ? (
                         item.profile?.kind === "ssh" ? (
                           <Terminal size={12} class="text-[var(--accent-primary)] shrink-0" />
@@ -152,12 +164,46 @@ export function ComposerAutocompletePopover(props: {
                           class="w-3.5 h-3.5 shrink-0"
                         />
                       ) : null}
-                      <span class="truncate">
-                        {item.type === "context" ? item.label.replace(/^@/, "") : item.label}
-                      </span>
+                      <Show
+                        when={item.type === "app" && item.app}
+                        fallback={
+                          <span class="truncate">
+                            {item.type === "context" ? item.label.replace(/^@/, "") : item.label}
+                          </span>
+                        }
+                      >
+                        <span class="truncate font-sans font-medium">{item.app!.name}</span>
+                        <span class="shrink-0 font-mono text-[11px] text-[var(--text-faint)]">
+                          {item.label}
+                        </span>
+                      </Show>
                       <Show when={item.hints && item.hints.length > 0}>
                         <span class="shrink-0 font-sans text-[11px] text-[var(--text-faint)]">
                           {item.hints!.join(" ")}
+                        </span>
+                      </Show>
+                      <Show when={item.type === "app" && item.app}>
+                        <span class="ml-auto flex shrink-0 items-center gap-1 font-sans">
+                          <Show when={item.app!.delegateEnabled}>
+                            <span class="rounded bg-[var(--ok-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ok-text)]">
+                              {t("toolCard.appMeshDelegateReady")}
+                            </span>
+                          </Show>
+                          <Show when={(item.app!.capabilityCount ?? 0) > 0}>
+                            <span class="rounded bg-[var(--bg-inset)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                              {t("toolCard.appMeshCapabilityCount", { count: item.app!.capabilityCount! })}
+                            </span>
+                          </Show>
+                          <Show when={item.app!.requiresAccount && (item.app!.accountCount ?? 0) === 0}>
+                            <span class="rounded bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                              {t("toolCard.appMeshMentionUnboundAccount")}
+                            </span>
+                          </Show>
+                          <Show when={item.app!.requiresAccount && (item.app!.accountCount ?? 0) > 1}>
+                            <span class="rounded bg-[var(--bg-inset)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-faint)]">
+                              {t("toolCard.appMeshMentionAccountCount", { count: item.app!.accountCount! })}
+                            </span>
+                          </Show>
                         </span>
                       </Show>
                       <Show when={item.type === "profile" && item.profile}>
@@ -368,22 +414,62 @@ export function ComposerAttachmentChips(props: {
           <For each={props.contextMentions ?? []}>
             {(m) => (
               <div
-                class={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] ${
+                data-mention-kind={m.kind}
+                data-mention-token={m.token}
+                title={m.title || `${m.label} · ${m.summary}`}
+                class={`inline-flex max-w-full items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] ${
                   m.status === "error"
                     ? "border-[var(--danger-border)] bg-[var(--danger-surface)] text-[var(--danger-text)]"
                     : m.status === "empty"
-                      ? "border-amber-500/30 bg-amber-500/10 text-amber-500"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+                      ? "border-amber-500/35 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                      : m.kind === "app"
+                        ? "border-[var(--accent-border)] bg-[var(--accent-surface)] text-[var(--accent-text)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
                 }`}
               >
                 <Show
-                  when={m.kind === "profile"}
-                  fallback={<Slash size={11} class="shrink-0 text-[var(--accent-primary)]" />}
+                  when={m.kind === "app"}
+                  fallback={
+                    <Show
+                      when={m.kind === "profile"}
+                      fallback={<Slash size={11} class="shrink-0 text-[var(--accent-primary)]" />}
+                    >
+                      <Database size={11} class="shrink-0 text-[var(--accent-primary)]" />
+                    </Show>
+                  }
                 >
-                  <Database size={11} class="shrink-0 text-[var(--accent-primary)]" />
+                  <AppMentionAvatar
+                    appId={m.token.replace(/^@app:/i, "")}
+                    name={m.label}
+                    iconUrl={m.iconUrl}
+                    iconBg={m.iconBg}
+                    iconGlyph={m.iconGlyph}
+                    size={14}
+                  />
                 </Show>
-                <span class="font-mono font-medium text-[var(--text-primary)]">{m.label}</span>
-                <span class="text-[11px] text-[var(--text-muted)]">· {m.summary}</span>
+                <span
+                  class={
+                    m.kind === "app"
+                      ? "truncate font-medium"
+                      : "font-mono font-medium text-[var(--text-primary)]"
+                  }
+                >
+                  {m.label}
+                </span>
+                <Show when={m.kind === "app" && m.label !== m.token}>
+                  <span class="shrink-0 font-mono text-[10.5px] opacity-75">{m.token}</span>
+                </Show>
+                <span
+                  class={`truncate text-[11px] ${
+                    m.status === "error" || m.status === "empty"
+                      ? "opacity-90"
+                      : m.kind === "app"
+                        ? "text-[var(--text-secondary)]"
+                        : "text-[var(--text-muted)]"
+                  }`}
+                >
+                  · {m.summary}
+                </span>
                 <Show when={m.status === "truncated"}>
                   <span class="rounded bg-amber-500/15 px-1 py-0.5 text-[11px] font-medium text-amber-500">
                     {t("timeline.mentionStatusTruncated")}
@@ -393,7 +479,7 @@ export function ComposerAttachmentChips(props: {
                   <button
                     type="button"
                     onClick={() => props.onRemoveMention?.(m.token)}
-                    class="text-[var(--text-muted)] hover:text-[var(--danger-text)] cursor-pointer"
+                    class="shrink-0 text-[var(--text-muted)] hover:text-[var(--danger-text)] cursor-pointer"
                   >
                     <X size={11} />
                   </button>

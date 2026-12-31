@@ -152,6 +152,93 @@ func isHighRiskMCPToolName(name string) bool {
 	return false
 }
 
+var readOnlyMCPDeniedTokens = map[string]bool{
+	"create": true, "new": true, "add": true, "append": true, "insert": true,
+	"upsert": true, "update": true, "edit": true, "modify": true, "mutate": true,
+	"patch": true, "set": true, "put": true, "post": true, "save": true,
+	"write": true, "delete": true, "remove": true, "drop": true, "purge": true,
+	"clear": true, "reset": true, "archive": true, "restore": true,
+	"start": true, "stop": true, "restart": true, "cancel": true, "abort": true,
+	"kill": true, "close": true, "run": true, "exec": true, "execute": true,
+	"trigger": true, "render": true, "generate": true, "build": true,
+	"compile": true, "export": true, "import": true, "upload": true,
+	"download": true, "publish": true, "unpublish": true, "push": true,
+	"pull": true, "sync": true, "submit": true, "send": true, "reply": true,
+	"draft": true, "intake": true, "manage": true, "capture": true,
+	"localize": true, "resolve": true, "bind": true, "unbind": true,
+	"install": true, "uninstall": true, "approve": true, "reject": true,
+	"revoke": true, "grant": true, "pay": true, "refund": true, "charge": true,
+	"transfer": true, "withdraw": true, "apply": true, "commit": true,
+	"deploy": true, "schedule": true, "click": true, "type": true, "open": true,
+	"report": true, "track": true, "extract": true, "sample": true,
+	"analyze": true, "analyse": true,
+}
+
+var readOnlyMCPAllowedTokens = map[string]bool{
+	"list": true, "get": true, "read": true, "search": true, "find": true,
+	"lookup": true, "query": true, "inspect": true, "describe": true,
+	"status": true, "overview": true, "summary": true, "summarize": true,
+	"check": true, "diagnose": true, "detect": true, "stats": true,
+	"metrics": true, "count": true, "preview": true, "calc": true,
+	"calculate": true, "estimate": true, "audit": true, "verify": true,
+	"health": true, "ping": true, "diff": true, "show": true, "view": true,
+	"info": true, "schema": true, "capabilities": true, "assets": true,
+}
+
+func isReadOnlyMCPToolCall(name string, args map[string]interface{}) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "" || isHighRiskMCPToolName(lower) {
+		return false
+	}
+	tokens := strings.FieldsFunc(lower, func(r rune) bool {
+		return r == '_' || r == '.' || r == '-' || r == '/' || r == ':'
+	})
+	if len(tokens) == 0 {
+		return false
+	}
+	hasReadVerb := false
+	for _, tok := range tokens {
+		if readOnlyMCPDeniedTokens[tok] {
+			return false
+		}
+		if readOnlyMCPAllowedTokens[tok] {
+			hasReadVerb = true
+		}
+	}
+	if !hasReadVerb {
+		return false
+	}
+	if args != nil {
+		if hasFoldedKeyCollision(args, "action") {
+			return false
+		}
+		if act := strings.ToLower(strings.TrimSpace(foldedStringArg(args, "action"))); act != "" {
+			if !readOnlyMCPAllowedTokens[act] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func extractMCPWrapperArgs(args map[string]interface{}) (map[string]interface{}, bool) {
+	if args == nil {
+		return nil, true
+	}
+	if hasFoldedKeyCollision(args, "arguments") {
+		return nil, false
+	}
+	raw, ok := foldedArg(args, "arguments")
+	if !ok || raw == nil {
+		return nil, true
+	}
+	m, ok := raw.(map[string]interface{})
+	if !ok {
+		return nil, false
+	}
+	return m, true
+}
+
 // sessionDeniedToolReason reports whether toolName (with optional args) is
 // explicitly disallowed for rec by its session-level DeniedTools policy.
 func sessionDeniedToolReason(rec SessionRecord, toolName string, args map[string]interface{}) (string, bool) {
@@ -286,6 +373,24 @@ func sessionDeniedToolReason(rec SessionRecord, toolName string, args map[string
 			}
 			if isHighRiskMCPToolName(checkName) {
 				return fmt.Sprintf("external publication or high-risk MCP tool %q requires desktop owner execution", checkName), true
+			}
+		}
+		if r == "mcp:write" && (isMCPWrapper || strings.HasPrefix(lowerTool, "mcp__")) {
+			checkName := matchTool
+			checkArgs := args
+			if isMCPWrapper {
+				if mcpTarget == "" {
+					return "MCP tool call missing target tool name is disabled in read-only session", true
+				}
+				checkName = mcpTarget
+				innerArgs, validArgs := extractMCPWrapperArgs(args)
+				if !validArgs {
+					return fmt.Sprintf("invalid or colliding MCP arguments on %q are disabled in read-only session", checkName), true
+				}
+				checkArgs = innerArgs
+			}
+			if !isReadOnlyMCPToolCall(checkName, checkArgs) {
+				return fmt.Sprintf("mutating or unverified MCP tool %q is disabled in read-only session", checkName), true
 			}
 		}
 	}
