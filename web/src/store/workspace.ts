@@ -184,6 +184,7 @@ export * from "./folder-prompt";
 export * from "./side-chat";
 export * from "./turn-undo";
 export * from "./mcp-guard";
+export * from "./mcp-scope-upgrade";
 export * from "./thread-width";
 export * from "./time-format";
 export type {

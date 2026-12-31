@@ -355,6 +355,27 @@ func TestSaveAndDeleteTokenPreservesUnrelatedAndNonObjectKeys(t *testing.T) {
 	}
 }
 
+func TestSetOnChangeFiresOnCredentialMutations(t *testing.T) {
+	authPath := filepath.Join(t.TempDir(), "auth.json")
+	svc := NewService(authPath, nil)
+	var changed []string
+	svc.SetOnChange(func(serverID string) {
+		changed = append(changed, serverID)
+	})
+	if err := svc.SaveToken("acme-mcp", "https://acme.example.com/mcp", "tok-1", "read"); err != nil {
+		t.Fatalf("SaveToken failed: %v", err)
+	}
+	if err := svc.SaveToken("acme-mcp", "https://acme.example.com/mcp", "tok-2", "read write"); err != nil {
+		t.Fatalf("SaveToken update failed: %v", err)
+	}
+	if err := svc.DeleteToken("acme-mcp"); err != nil {
+		t.Fatalf("DeleteToken failed: %v", err)
+	}
+	if len(changed) != 3 || changed[0] != "acme-mcp" || changed[1] != "acme-mcp" || changed[2] != "acme-mcp" {
+		t.Fatalf("expected 3 onChange callbacks for acme-mcp, got %+v", changed)
+	}
+}
+
 func newReadCloser(s string) *bytesReadCloser {
 	return &bytesReadCloser{Reader: strings.NewReader(s)}
 }

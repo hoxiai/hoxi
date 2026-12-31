@@ -108,6 +108,7 @@ type Service struct {
 	authPath    string
 	httpClient  *http.Client
 	openBrowser func(string)
+	onChange    func(serverID string)
 
 	mu       sync.Mutex
 	sessions map[string]*oauthSession
@@ -147,6 +148,29 @@ func (s *Service) SetOpenBrowserForTest(fn func(string)) {
 	s.mu.Lock()
 	s.openBrowser = fn
 	s.mu.Unlock()
+}
+
+// SetOnChange registers a callback invoked after any stored MCP credential is
+// created, updated, or deleted so the host can invalidate cached MCP sessions.
+func (s *Service) SetOnChange(fn func(serverID string)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.onChange = fn
+	s.mu.Unlock()
+}
+
+func (s *Service) notifyChanged(serverID string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	fn := s.onChange
+	s.mu.Unlock()
+	if fn != nil {
+		fn(strings.TrimSpace(serverID))
+	}
 }
 
 // Close shuts down all active loopback OAuth callback servers owned by this Service.
@@ -610,7 +634,7 @@ func (s *Service) DeleteToken(serverID string) error {
 	if id == "" {
 		return errors.New("server id is required")
 	}
-	return ocstate.UpdateEngineAuthMap(s.resolvedAuthPath(), true, func(doc map[string]any) (bool, error) {
+	if err := ocstate.UpdateEngineAuthMap(s.resolvedAuthPath(), true, func(doc map[string]any) (bool, error) {
 		changed := false
 		for k := range doc {
 			if strings.EqualFold(k, "mcp:"+id) {
@@ -619,7 +643,11 @@ func (s *Service) DeleteToken(serverID string) error {
 			}
 		}
 		return changed, nil
-	})
+	}); err != nil {
+		return err
+	}
+	s.notifyChanged(id)
+	return nil
 }
 
 // ListAuthStatus returns sanitized status entries for all stored "mcp:*" credentials.
@@ -679,7 +707,7 @@ func (s *Service) persistTokenEntry(serverID, authType, accessToken, scope, serv
 	if expiresMs > 0 {
 		entry["expires"] = expiresMs
 	}
-	return ocstate.UpdateEngineAuthMap(s.resolvedAuthPath(), true, func(doc map[string]any) (bool, error) {
+	if err := ocstate.UpdateEngineAuthMap(s.resolvedAuthPath(), true, func(doc map[string]any) (bool, error) {
 		for k := range doc {
 			if strings.EqualFold(k, "mcp:"+serverID) {
 				delete(doc, k)
@@ -687,7 +715,11 @@ func (s *Service) persistTokenEntry(serverID, authType, accessToken, scope, serv
 		}
 		doc["mcp:"+serverID] = entry
 		return true, nil
-	})
+	}); err != nil {
+		return err
+	}
+	s.notifyChanged(serverID)
+	return nil
 }
 
 func generatePKCE() (verifier, challenge, state string, err error) {

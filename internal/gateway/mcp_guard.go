@@ -70,6 +70,9 @@ func (g *Gateway) initMCPGuard() {
 	)
 	g.mcpGuard = guard
 	g.mcpAuth = mcpauth.NewService(hoxipaths.EngineAuthPath(), nil)
+	g.mcpAuth.SetOnChange(func(_ string) {
+		g.InvalidateMCPSessions()
+	})
 	if g.runner != nil {
 		g.runner.SetMCPGuardGate(g.checkNativeMCPGuard, g.acceptNativeMCPGuard)
 		guard.SetAlertHook(func(alert mcpguard.PendingAlert) {

@@ -151,4 +151,12 @@ export const toolCard = {
   showMoreOutput: "Show all ({chars} chars)",
   showLessOutput: "Collapse output",
   outputTruncatedNotice: "Output truncated ({chars} more chars omitted to save memory)",
+  mcpScopeMissingHint: "Connection \"{target}\" is missing required scope ({scope})",
+  mcpScopeMissingHintGeneric: "Missing required scope ({scope})",
+  mcpScopeUpgradeBtn: "Upgrade authorization ({scope})",
+  mcpScopeUpgradingBtn: "Waiting for browser authorization…",
+  mcpScopeUpgradedNotice: "Authorization upgraded ({scope}). Decide whether to continue or retry the action",
+  mcpScopeUpgradeCanceled: "Authorization upgrade canceled; existing credentials remain unchanged",
+  mcpScopeManualGuidance: "Missing scope ({scope}). Update token permissions in the service settings before retrying",
+  mcpScopeManualGuidanceWithPath: "Missing scope ({scope}). Update permissions at {path} before retrying",
 };

@@ -152,4 +152,12 @@ export const toolCard: ToolCardI18n = {
   showMoreOutput: "展开全部输出（共 {chars} 字符）",
   showLessOutput: "收起输出",
   outputTruncatedNotice: "输出已截断（为节省内存已省略其余 {chars} 个字符）",
+  mcpScopeMissingHint: "当前连接「{target}」缺少所需权限（{scope}）",
+  mcpScopeMissingHintGeneric: "当前连接缺少所需权限（{scope}）",
+  mcpScopeUpgradeBtn: "升级授权（{scope}）",
+  mcpScopeUpgradingBtn: "等待浏览器授权…",
+  mcpScopeUpgradedNotice: "已升级授权（{scope}），请自行决定是否继续或重新发起操作",
+  mcpScopeUpgradeCanceled: "已取消升级授权，原有凭据不受影响",
+  mcpScopeManualGuidance: "缺少权限（{scope}），请在对应服务或连接设置中更新令牌权限后重试",
+  mcpScopeManualGuidanceWithPath: "缺少权限（{scope}），请前往 {path} 更新权限后重试",
 };

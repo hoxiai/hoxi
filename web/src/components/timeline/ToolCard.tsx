@@ -46,6 +46,7 @@ import { FileTargetHeader, SkillReadRow } from "./tool-card-headers";
 import { isSkillTool } from "./tool-taxonomy";
 import { extractToolErrorText, firstShellDiagnostic, resolveCollapsedToolErrorBadge } from "./ToolOutputView";
 import ToolMissingMediaCard from "./ToolMissingMediaCard";
+import ToolMcpScopeUpgradeCard from "./ToolMcpScopeUpgradeCard";
 import BrowserEnginePicker from "../inspector/BrowserEnginePicker";
 import {
   extractTargetFiles, resolveLoadedContextFiles, resolveReadLineRange, resolveTaskModel, resolveTaskSubagentType, resolveToolArgPills,
@@ -711,6 +712,7 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
         </div>
 
         <ToolMissingMediaCard part={props.part} />
+        <ToolMcpScopeUpgradeCard part={props.part} />
         <Show when={isBrowserTool(props.part.tool, props.part) && props.part.state.status === "error" && isBrowserEngineMissing(props.part.state.error)}>
           <BrowserEnginePicker recovery />
         </Show>

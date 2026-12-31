@@ -131,6 +131,7 @@ import "../src/__tests__/file-save.test";
 import "../src/__tests__/data-profiles.test";
 import "../src/__tests__/mcp-auth.test";
 import "../src/__tests__/mcp-guard.test";
+import "../src/__tests__/mcp-scope-upgrade.test";
 import "../src/__tests__/custom-endpoint-autosave.test";
 import "../src/__tests__/session-steer.test";
 import "../src/__tests__/session-stream.test";
